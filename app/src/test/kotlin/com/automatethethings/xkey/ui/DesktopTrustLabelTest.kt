@@ -19,7 +19,7 @@ import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/** Only a completed ceremony with a certificate in date reads as verified by this phone. */
+/** Only a completed ceremony with a certificate in date and no rejected check since reads as verified by this phone. */
 class DesktopTrustLabelTest {
 
     private companion object {
@@ -68,6 +68,16 @@ class DesktopTrustLabelTest {
         for (level in listOf(null, "", "android-ca", "external-ca", "untrusted", "attested", CEREMONY.uppercase())) {
             assertLabel(DesktopTrustLabel.NOT_VERIFIED, desktop(trustLevel = level))
             assertLabel(DesktopTrustLabel.NOT_VERIFIED, desktop(trustLevel = level, notAfter = NOW - 1))
+        }
+    }
+
+    @Test
+    fun `a desktop whose last check was rejected is not verified, its certificate in date or not`() {
+        for (notAfter in listOf(NOW + 1, NOW - 1, null)) {
+            assertLabel(
+                DesktopTrustLabel.NOT_VERIFIED,
+                desktop(notAfter = notAfter).copy(lastRejectedCheckTime = NOW - 1, lastRejectedCheckReason = "quote")
+            )
         }
     }
 }

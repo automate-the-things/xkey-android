@@ -1,6 +1,6 @@
 # Passkey provider architecture
 
-> **Status: REFERENCE** · Scope: the Android Credential Provider service for passkeys · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the Android Credential Provider service for passkeys · Last verified: 2026-12-27
 > As-built description of xKey's Android Credential Provider service.
 
 ## Summary
@@ -94,17 +94,19 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/credential/`
    when the caller gave no hash.
 5. It decides user verification before building authenticator data, because
    the UV bit is signed. Verification happens when the key is auth-bound, or
-   when the RP asks `required` or `preferred` and a strong biometric is
-   available. The `keys` row says whether the key is auth-bound; with no
-   readable row it is treated as not auth-bound.
+   when the RP asks `required` or `preferred` and a strong biometric or a
+   screen lock (PIN, pattern or password) is available. The `keys` row says
+   whether the key is auth-bound; with no readable row it is treated as not
+   auth-bound.
 6. A verified assertion runs in one turn of the prompt queue
    (`BiometricHelper.inOneTurn`), and the signature inside it runs through
    `KeyPolicyStore.withKeyUseInOneTurn`. A key that needs authentication for
-   every use is unlocked by its own signing prompt. For any other key,
-   including one with the 5-second window, the handler first shows an explicit
-   prompt (title "Sign In"), so UV=1 is never claimed for a silent signature.
-   That prompt accepts the device credential only when the key is auth-bound.
-   An unverified assertion uses `signWithoutBiometric`; if the key turns out
+   every use is unlocked by its own signing prompt. That prompt accepts the
+   screen lock only when no strong biometric is available and the key was made
+   to allow it. For any other key, including one with the 5-second window, the
+   handler first shows an explicit prompt (title "Sign In"), so UV=1 is never
+   claimed for a silent signature. The explicit prompt accepts the screen lock
+   when the key is auth-bound or no strong biometric is available. An unverified assertion uses `signWithoutBiometric`; if the key turns out
    to be auth-bound the assertion fails instead of signing. A key deleted in
    the meantime is a `NoCredentialsFoundException` on both paths.
 7. The counter comes from `PasskeySignCounter.next` inside the signing step.
@@ -122,11 +124,12 @@ that ends any other way (the system dismissed it, it timed out, a lockout, or
 its turn in the prompt queue expired) ends with
 `CreateCredentialInterruptedException` or
 `GetCredentialInterruptedException`, which the caller may retry. The create
-and signing prompts agree: a temporary or permanent lockout, or any other
-prompt error, at either prompt is an interruption. Only a real failure (a
-Keystore or signing error after the user authenticated, or no usable
-authenticator for a key that needs one) is reported as an unknown-type
-failure.
+and signing prompts agree on a temporary or permanent lockout and on most
+other prompt errors: each is an interruption. They differ when the prompt
+itself reports no usable authenticator (none enrolled, no hardware, hardware
+unavailable, or a security update required): the create prompt answers an
+interruption, the signing prompt an unknown-type failure. A Keystore or
+signing error after the user authenticated is an unknown-type failure too.
 
 ## User verification
 
@@ -160,7 +163,9 @@ attestation carries no signature, so a supplied hash is not used.
 
 `BrowserAllowlist` lists Chrome (stable, beta, dev, canary), Firefox (release,
 beta, Fenix nightly), Samsung Internet, Microsoft Edge and Vanadium, each with
-its SHA-256 signing certificate fingerprint.
+its SHA-256 signing certificate fingerprint. The fingerprints are upper-case
+hex pairs joined by colons, because `CallingAppInfo.getOrigin` writes the
+caller's fingerprint that way and compares the two as text.
 
 ## Signature counter
 
@@ -188,9 +193,10 @@ empty response and the handlers are not called, so the system picker shows no
 xKey entry and no new final phase starts. Turning it back on takes
 effect on the next request. Stored passkeys are kept either way.
 
-While the app is sealed (`AppSeal.sealedForRequest`), both begin calls answer
-an empty response before the switch is read. `CredentialSelectorActivity` is
-exempt from the app lock screen (`AppLockGate`).
+While the app is sealed (`appSealed` in `lock/AppSealState.kt`), both begin
+calls answer an empty response before the switch is read.
+`CredentialSelectorActivity` is exempt from the app lock screen and the unseal
+screen (`AppLockGate.EXEMPT`).
 
 ## Tables
 
@@ -238,7 +244,7 @@ false and 0).
 
 - Unit (`app/src/test`):
   - Service, settings and errors: `XKeyCredentialServiceTest`, `XKeyCredentialServiceSealTest`, `CredentialProviderEnableGateTest`, `CredentialProviderSettingsUnitTest`, `CredentialProviderErrorsTest`, `CredentialsLibraryUpgradeTest`.
-  - Ceremonies: `PasskeyCallerOriginTest`, `RelyingPartyOriginTest`, `BrowserAllowlistTest`, `UserVerificationComplianceTest`, `PasskeyTimeWindowUvTest`, `AttestationObjectCborLengthTest`, `CredentialPendingIntentHelperTest`.
+  - Ceremonies: `PasskeyCeremonyTest` (a whole registration and the sign-ins after it, checked as a relying party checks them), `PasskeyCallerOriginTest`, `RelyingPartyOriginTest`, `BrowserAllowlistTest`, `BrowserAllowlistMatchTest`, `UserVerificationComplianceTest`, `PasskeyTimeWindowUvTest`, `PasskeyScreenLockTest`, `AttestationObjectCborLengthTest`, `CredentialPendingIntentHelperTest`. The callers in these tests are real `CallingAppInfo` objects, and the library's own check decides whether their origin counts.
   - Counter and storage: `PasskeySignCounterTest`, `PasskeySignCounterHandlerTest`, `AssertionSignCountTest`, `CredentialMetadataEntityTest`.
   - Activity: `CredentialSelectorRotationTest`, `CredentialSelectorStopTest`.
 - Instrumented (`app/src/androidTest`): `CreateCredentialHandlerTest`, `GetCredentialHandlerTest`, `CredentialHandlerResidueTest`, `CredentialProviderSettingsRepositoryTest`, `CredentialSelectorErrorPathTest`, `CredentialSelectorActivityTest`, `WebAuthnE2ETest` (drives the system picker and turns the switch on in its setup).

@@ -34,6 +34,9 @@
     <string name="enterprise_policy_status_none">No organization policy</string>
     <string name="enterprise_policy_status_applied">%1$s (%2$s)\nSerial %3$d</string>
     <string name="enterprise_policy_status_unreadable">The stored organization policy cannot be read. It is treated as in force, not as absent.</string>
+    <!-- How PINs and vault passphrases are derived; also in the confirmation of an import -->
+    <string name="enterprise_policy_derivation_pbkdf2">PINs and vault passphrases: PBKDF2, required by your organization. Approved algorithm; the code that computes it is not a validated module</string>
+    <string name="enterprise_policy_derivation_argon2id">PINs and vault passphrases: Argon2id</string>
     <string name="enterprise_policy_import_button">Import policy file</string>
     <string name="enterprise_policy_scan_button">Scan policy QR</string>
 

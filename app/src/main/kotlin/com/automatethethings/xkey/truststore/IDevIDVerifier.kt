@@ -18,6 +18,7 @@ import android.util.Log
 import java.io.ByteArrayInputStream
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import kotlinx.coroutines.CancellationException
 
 /**
  * Result of IDevID certificate verification.
@@ -114,6 +115,9 @@ class IDevIDVerifier(
                     IDevIDVerificationResult.Untrusted("No trusted CA certificates configured")
                 }
             }
+        } catch (e: CancellationException) {
+            // The caller stopped waiting: that says nothing about the certificate.
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "IDevID verification failed", e)
             return IDevIDVerificationResult.Error(e.message ?: "Unknown error")

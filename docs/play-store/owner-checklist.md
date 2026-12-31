@@ -1,6 +1,6 @@
 # Google Play pre-release: owner checklist
 
-> **Status: REFERENCE** · Scope: the owner's steps for a Google Play testing track · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the owner's steps for a Google Play testing track · Last verified: 2026-12-27
 > The manual steps to put xKey on a Google Play testing track. They need the
 > publisher's Play Console account; the release workflow uploads nothing to
 > Play.
@@ -79,14 +79,17 @@ The steps start from an existing Play Console account.
   installed the APK from a GitHub release cannot update it from Play (and the
   other way round): Play installs carry Google's app signing key, not the
   upload key. Testers should use one source.
-- [ ] **Publish the privacy policy at a public URL** and enter that URL in the
-  console (App content → Privacy policy). [privacy-policy.md](privacy-policy.md)
-  is the draft; fill in its placeholders first.
+- [ ] **Enter the privacy policy's address in the console** (App content →
+  Privacy policy): <https://automatethethings.com/privacy/xkey-android/>. Its text is in
+  [privacy-policy.md](privacy-policy.md); check that the published page has the
+  same text, with the placeholders filled in.
 - [ ] **Review and submit the store listing, graphics, content rating
   questionnaire and data-safety form.** The drafts are in this folder; the
   content rating questionnaire is answered in the console (xKey has no
   user-generated content shared with others, no ads, no purchases and no
-  location sharing).
+  location sharing). The data-safety answers hold from the first release that
+  carries [#860](https://github.com/automate-the-things/xkey-android/issues/860):
+  upload no earlier bundle.
 - [ ] **Choose the testing track (internal or closed) and its testers, upload
   the first `.aab` and roll out.** The `.aab` is attached to each GitHub
   pre-release. Internal testing reaches up to 100 testers named by email,

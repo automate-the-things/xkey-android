@@ -1,5 +1,7 @@
 # xkey-android threat model
 
+> **Status: REFERENCE** · Scope: the assets, actors, entry points and threats of the phone app · Last verified: 2026-12-27
+
 xkey-android is a phone authenticator and companion for go-xkey. It:
 
 - serves keystore operations from the phone to a paired desktop (`local.*`);
@@ -43,10 +45,11 @@ This threat model describes the product design. The release notes for your versi
 | The DAK | The phone's identity. |
 | Keystore and StrongBox keys | They are non-exportable. |
 | Exportable symmetric keys | They are software-backed. |
+| Software ML-DSA keys | They are non-exportable. The app signs with them in software and stores them sealed under Keystore keys. |
 | The pairing record | The fingerprint, held on both sides. |
-| Reach into go-xkms through `remote.*` | List keys, sign, decrypt, derive, generate, delete, attest. |
-| Synced data | TOTP seeds, certificates, backups. |
-| The pinned security officer (SO) key | It decides which enterprise policy the phone accepts. |
+| Reach into go-xkms through `remote.*` | List keys, sign, verify, encrypt, decrypt, derive, generate, delete, attest, share keys, and list and sign with PIV slots. |
+| Synced data | TOTP seeds, certificates, passwords, backups. |
+| The pinned security officer (SO) key | It decides which enterprise policy the phone accepts. A policy signed by the pinned key can name the next one (`next_so_key_spki`). |
 | The stored enterprise policy | The policy in force and its serial, sealed under a Keystore key. |
 
 ### Actors
@@ -78,6 +81,7 @@ This threat model describes the product design. The release notes for your versi
 ### Entry points
 
 - The BLE GATT service.
+- The FIDO2 (CTAP2) BLE GATT service, which needs a bonded, encrypted link.
 - The USB accessory.
 - TCP port 8444, when the toggle is on.
 - The pairing confirmation dialog (`pairing.confirm`).
@@ -87,6 +91,8 @@ This threat model describes the product design. The release notes for your versi
 - Managed configuration from the organization's device management.
 - Import of an enterprise policy from a file or a QR code.
 - Push of an enterprise policy from a paired desktop (`local.setPolicy`).
+- The Android Credential Manager provider, for passkey requests from apps on the phone.
+- Files that other apps share to the app or open in it.
 
 ## Threats
 
@@ -96,7 +102,7 @@ T11 is not in the table: the number was withdrawn and is not used again.
 |---|---|---|---|---|---|
 | T1 | Spoofing | A device pairs without proving that it is genuine hardware. | Attested pairing (attestation v2) records the DAK fingerprint. | The desktop asks for the attestation. A desktop that does not ask pairs without this proof. | Use the attested pairing flow, and compare the short authentication string shown on the phone and on the desktop. |
 | T2 | Spoofing | A key imported into secure hardware is presented as the DAK. | The chain must lead to an Android hardware root, at TEE level or above. | The proof is as strong as the phone's secure hardware; see T4. | None. |
-| T3 | Spoofing | An attestation is relayed into a parallel session that uses the same static keys. | The signed transcript carries a nonce, the purpose, the fingerprint and the domain. | Whoever holds the desktop's pairing key can connect as that desktop. | Protect the desktop's pairing key, which go-xkey keeps under its barrier. |
+| T3 | Spoofing | An attestation is relayed into a parallel session that uses the same static keys. | The signed transcript carries a nonce, the purpose, the fingerprint, the domain and a channel binding, which is a hash over both static keys and the handshake prologue. | Whoever holds the desktop's pairing key can connect as that desktop. | Protect the desktop's pairing key, which go-xkey keeps under its barrier. |
 | T4 | Elevation of privilege | A rooted phone, or one with an unlocked bootloader, poses as trusted. | The verifier requires a hardware root of trust, a locked bootloader and a verified boot state. | A vulnerability in the device's own TEE or StrongBox is outside the app's control. | Keep phones on supported, patched Android releases. |
 | T5 | Tampering | The protocol is downgraded to an older version. | Downgrade is refused in both directions. | An older desktop that skips the identity step still connects, without the identity-bound prologue. | None. |
 | T6 | Spoofing | A hostile app on the phone uses the loopback TCP server. | Loopback only, behind a toggle that is off by default. The server runs only while USB debugging is on, and is protected by the Noise_XX handshake. | While the toggle and USB debugging are on, any app on the phone can connect and ask to pair. | Leave the TCP toggle off unless you are debugging. |

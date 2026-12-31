@@ -372,7 +372,9 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
     }
 
     /**
-     * Get an enrolled device by its public key hex.
+     * Get an enrolled device by its public key hex. A store that cannot be
+     * read, or whose list does not decode, throws, so null always means "not
+     * enrolled".
      */
     fun getDeviceByPublicKey(publicKeyHex: String): EnrolledDevice? {
         return getAllDevices().find { sameKey(it.publicKeyHex, publicKeyHex) }
@@ -392,31 +394,32 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
         updateDevice(deviceId) { it.copy(lastVerifiedAt = at) }
 
     /**
-     * Stores the result of a check that verified a quote under [iakPublicArea],
-     * the key the desktop [publicKeyHex] enrolled with in [pairing].
+     * Stores the result of a check under [iakPublicArea], the key the desktop
+     * [publicKeyHex] enrolled with in [pairing], certified by [iakCertificate].
      *
-     * [record] writes the result to the paired-device store. It runs only while
-     * the stored enrollment still has that key and that pairing, and under the
-     * store lock, so no other enrollment lands between the comparison and the
-     * write. With [verifiedAt] set, a stored result also becomes the desktop's
-     * last verification here.
+     * [record] writes the result to the paired-device store. The paired record
+     * is the one authority for a check: nothing about it is written here, so
+     * the two stores cannot disagree. [record] runs only while the stored
+     * enrollment still has that key, that certificate and that pairing, and
+     * under the store lock, so no other enrollment lands between the
+     * comparison and the write. A ceremony that enrolls the same key again
+     * issues a new certificate, and a result from before it is not stored.
      *
      * @return whether [record] ran and stored the result
      */
     internal fun recordCheck(
         publicKeyHex: String,
         iakPublicArea: ByteArray,
+        iakCertificate: ByteArray,
         pairing: Long,
-        verifiedAt: Long?,
         record: () -> Boolean
     ): Boolean = synchronized(storeLock) {
-        val device = requireReadable(publicKeyHex)
+        val device = getDeviceByPublicKey(publicKeyHex)
         val unchanged = device != null &&
             device.enrolledInPairing == pairing &&
-            device.iakPublicArea.contentEquals(iakPublicArea)
-        if (!unchanged || !record()) return@synchronized false
-        verifiedAt?.let { updateLastVerified(device.deviceId, it) }
-        true
+            device.iakPublicArea.contentEquals(iakPublicArea) &&
+            device.iakCertificateDER.contentEquals(iakCertificate)
+        unchanged && record()
     }
 
     /**
@@ -466,12 +469,35 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
 
     /**
      * Remove an enrolled device, and its refusal with it.
+     *
+     * Only this function clears the stored refusal: [removeRecordOfPairing]
+     * removes the record of one pairing and keeps it.
      */
     fun removeDevice(deviceId: String): Unit = synchronized(storeLock) {
         store(
             devices = getAllDevices().filterNot { sameKey(it.deviceId, deviceId) },
             refusals = refusalsWithout { sameKey(it.deviceId, deviceId) }
         )
+    }
+
+    /**
+     * Removes the enrolled record of [deviceId] only if it was written in
+     * [pairing]; null matches only a record that names no pairing. The
+     * comparison and the removal are one step under the store lock, so the
+     * record of a later pairing is never removed.
+     *
+     * A stored refusal stays; only [removeDevice] clears it. [enroll] cleared
+     * the device's refusal, so one stored since is newer than the record and
+     * may be a later pairing's.
+     *
+     * @return whether the record was removed; when false, nothing was written
+     */
+    fun removeRecordOfPairing(deviceId: String, pairing: Long?): Boolean = synchronized(storeLock) {
+        val devices = getAllDevices()
+        val device = devices.find { sameKey(it.deviceId, deviceId) }
+        if (device == null || device.enrolledInPairing != pairing) return@synchronized false
+        store(devices = devices - device)
+        true
     }
 
     // -------------------------------------------------------------------------
@@ -512,19 +538,15 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
 
     /**
      * Every refusal on record, newest attempt per device. A store that cannot
-     * be read throws: a write must never take it for an empty one and erase
-     * what it holds. A screen uses [readRefusals].
+     * be read, or whose list does not decode, throws: a write must never take
+     * it for an empty one and erase what it holds. A screen uses [readRefusals].
      */
     fun getAllRefusals(): List<EnrollmentRefusalRecord> {
         val jsonStr = prefs.getString(KEY_REFUSALS, null) ?: return emptyList()
-        return try {
-            val arr = JSONArray(jsonStr)
-            (0 until arr.length())
-                .mapNotNull { EnrollmentRefusalRecord.fromJson(arr.getJSONObject(it)) }
-                .lastPerKey { it.deviceId }
-        } catch (e: Exception) {
-            emptyList()
-        }
+        val arr = JSONArray(jsonStr)
+        return (0 until arr.length())
+            .mapNotNull { EnrollmentRefusalRecord.fromJson(arr.getJSONObject(it)) }
+            .lastPerKey { it.deviceId }
     }
 
     /** [getAllRefusals] for a screen: it never throws, and an unreadable store is not an empty one. */
@@ -535,30 +557,12 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
     }
 
     /**
-     * Get all enrolled devices. A store that cannot be read throws, as in
-     * [getAllRefusals].
+     * Get all enrolled devices. A store that cannot be read, or whose list
+     * does not decode, throws, as in [getAllRefusals].
      */
     fun getAllDevices(): List<EnrolledDevice> {
         val jsonStr = prefs.getString(KEY_DEVICES, null) ?: return emptyList()
-        return try {
-            parseDevices(jsonStr)
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
-
-    /**
-     * The enrolled device with [publicKeyHex], or null when none is enrolled.
-     * Unlike [getDeviceByPublicKey] it also throws when the stored list does
-     * not parse, so null always means "not enrolled".
-     */
-    internal fun requireReadable(publicKeyHex: String): EnrolledDevice? =
-        prefs.getString(KEY_DEVICES, null)
-            ?.let(::parseDevices)
-            ?.find { sameKey(it.publicKeyHex, publicKeyHex) }
-
-    private fun parseDevices(json: String): List<EnrolledDevice> {
-        val arr = JSONArray(json)
+        val arr = JSONArray(jsonStr)
         return (0 until arr.length())
             .map { EnrolledDevice.fromJson(arr.getJSONObject(it)) }
             .lastPerKey { it.deviceId }
@@ -599,8 +603,10 @@ class EnrolledDeviceRepository internal constructor(private val prefs: SharedPre
 
     /**
      * The one write of either list; null leaves that list as it is. Both go
-     * through one editor, so a device is never enrolled with a stale refusal
-     * or removed without it. Call under [storeLock], with every read done.
+     * through one editor, so a device is never enrolled with a stale refusal,
+     * and a change of both lists is stored whole. Only the removal of one
+     * pairing's record leaves the device's refusal in place. Call under
+     * [storeLock], with every read done.
      */
     private fun store(
         devices: List<EnrolledDevice>? = null,

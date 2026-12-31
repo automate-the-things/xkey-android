@@ -61,7 +61,7 @@ class PinLockoutPersistenceTest {
             val repository = PinSettingsRepository(context)
             original = repository.getSettings()
             repository.updateSettings(PinSettingsData(backoffEnabled = true))
-            val manager = PinManager(repository, clock)
+            val manager = PinManager(repository, { false }, clock)
             manager.setSOPIN(currentSOPIN = null, newSOPIN = SO_PIN)
             manager.setUserPIN(soPIN = SO_PIN, newUserPIN = USER_PIN)
         }
@@ -73,7 +73,7 @@ class PinLockoutPersistenceTest {
     }
 
     /** A manager over a freshly built repository: what a restarted process gets. */
-    private fun restarted() = PinManager(PinSettingsRepository(context), clock)
+    private fun restarted() = PinManager(PinSettingsRepository(context), { false }, clock)
 
     private fun wrongUserPin(manager: PinManager): Throwable? =
         runBlocking { runCatching { manager.verifyUserPIN(WRONG_PIN) }.exceptionOrNull() }

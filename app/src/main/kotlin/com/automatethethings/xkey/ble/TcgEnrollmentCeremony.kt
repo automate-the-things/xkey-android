@@ -50,6 +50,7 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Sends one enrollment request to the desktop being enrolled and returns the
@@ -61,6 +62,14 @@ fun interface EnrollmentRequester {
 }
 
 /**
+ * Ends a ceremony because an xkms server is configured as the certificate
+ * authority: this phone issues a desktop nothing and records nothing for it.
+ */
+class XkmsServerConfiguredException : IllegalStateException(
+    "an xkms server is configured as the certificate authority, so this phone cannot enroll the desktop"
+)
+
+/**
  * The TCG IAK and IDevID enrollment of a freshly paired desktop, run by this
  * phone as its certificate authority (steps 1 to 7 of the ceremony
  * [GattServer] starts after pairing).
@@ -70,11 +79,22 @@ fun interface EnrollmentRequester {
  * session the desktop was paired on is still live and its peer still paired;
  * nothing is issued or recorded once it answers false.
  *
+ * [xkmsServerConfigured] answers whether an xkms server is configured as the
+ * certificate authority. It is asked before anything is issued, again before
+ * the certificates are sent and again before anything is recorded; once it
+ * answers true the ceremony ends with [XkmsServerConfiguredException]. A
+ * settings read that fails ends the ceremony with its own cause.
+ *
  * [onboardingRequired] is set when trusted computing requires a trusted IDevID
  * or full attestation: the desktop is then trusted only once the ceremony has
  * completed, so any failure of it refuses the desktop. Its paired record (and
  * an enrolled record, if one was written) is removed, and a failure that is
  * not already a refusal is audited and recorded as one.
+ *
+ * A failure acts only on the pairing the ceremony ran in: when the desktop was
+ * unpaired and paired again meanwhile, a refusal is audited but not recorded,
+ * and the later pairing and an enrolled record of it stay; the record this
+ * ceremony wrote is removed all the same. A ceremony runs once.
  */
 class TcgEnrollmentCeremony(
     private val requester: EnrollmentRequester,
@@ -83,8 +103,15 @@ class TcgEnrollmentCeremony(
     private val pairedRepo: PairedDeviceRepository?,
     private val idevidVerifier: IDevIDVerifier?,
     private val isCurrent: () -> Boolean,
+    private val xkmsServerConfigured: suspend () -> Boolean,
     private val onboardingRequired: Boolean = false
 ) {
+    /** The pairing [run] started in, or null while it is not known. */
+    private var pairingAtStart: Long? = null
+
+    /** Set by the first [run]: [pairingAtStart] is that run's and no other's. */
+    private val started = AtomicBoolean(false)
+
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
 
     internal companion object {
@@ -182,13 +209,21 @@ class TcgEnrollmentCeremony(
      *
      * @throws EnrollmentRefusedException when a verification step refuses
      * @throws PeerNotPairedException when the desktop is unpaired before issue
+     * @throws XkmsServerConfiguredException when an xkms server is configured
+     *   before the certificates are issued, before they are sent or before they
+     *   are recorded
+     * @throws IllegalStateException when this ceremony has been run before
      */
     suspend fun run(publicKeyHex: String, deviceName: String) {
+        // Outside the try: a second call is a caller's error, not a failed
+        // ceremony, so it refuses and removes nothing.
+        check(started.compareAndSet(false, true)) { "an enrollment ceremony runs only once" }
         var enrolled = false
         try {
             // The pairing this ceremony runs in, read before anything is asked:
             // what it proves belongs to this pairing and to no later one.
             val pairing = pairedRepo?.pairingGeneration(publicKeyHex)
+            pairingAtStart = pairing
 
             // Step 1: the enrollment package. Both public keys and the EK
             // certificate arrive here, which is why the ceremony needs no
@@ -374,7 +409,9 @@ class TcgEnrollmentCeremony(
 
             // Step 6: issue. Everything above has passed, so this device has
             // proved it is the TPM its certificate names. A desktop unpaired
-            // during the ceremony is issued nothing.
+            // during the ceremony is issued nothing. With an xkms server
+            // configured this phone issues no desktop anything.
+            if (xkmsServerConfigured()) throw XkmsServerConfiguredException()
             if (!isCurrent()) throw PeerNotPairedException(publicKeyHex)
             val iakCertificate = ca.issueForPublicKey(
                 publicKey = iak.publicKey,
@@ -394,7 +431,9 @@ class TcgEnrollmentCeremony(
             // refused and recorded like a fault at steps 1, 3 and 4, and
             // nothing is enrolled. A well-formed reply carrying stored = false
             // is refused the same way: a desktop that has not provisioned its
-            // certificates is not enrolled.
+            // certificates is not enrolled. With an xkms server configured by
+            // now the desktop is sent nothing.
+            if (xkmsServerConfigured()) throw XkmsServerConfiguredException()
             val stored = requester.ask(
                 MethodNames.REMOTE_STORE_ENROLLMENT_CERTS,
                 RemoteStoreEnrollmentCertsParams(
@@ -444,6 +483,7 @@ class TcgEnrollmentCeremony(
                 enrolledAt = System.currentTimeMillis(),
                 trustLevel = TRUST_LEVEL_FULL_ATTESTATION
             )
+            if (xkmsServerConfigured()) throw XkmsServerConfiguredException()
             if (!isCurrent()) throw PeerNotPairedException(publicKeyHex)
             enrolledRepo.enroll(enrolledDevice)
             enrolled = true
@@ -463,7 +503,8 @@ class TcgEnrollmentCeremony(
         } catch (e: EnrollmentRefusedException) {
             Log.e(TAG, "Enrollment refused for $deviceName: ${e.message}")
             // Every refusal precedes the enrolled write, and is already
-            // audited, and recorded unless the store failed.
+            // audited, and recorded unless the store failed or the desktop is
+            // in a later pairing.
             if (onboardingRequired) unpairRefused(publicKeyHex, deviceName, e)
             throw e
         } catch (e: Exception) {
@@ -471,19 +512,24 @@ class TcgEnrollmentCeremony(
             // the desktop all the same. The original exception is rethrown.
             Log.e(TAG, "Enrollment failed for $deviceName", e)
             if (onboardingRequired) {
-                // Removing the enrolled record clears the device's refusal, so
-                // it goes first; the unpairing goes last, so a screen that
-                // follows the paired devices finds the reason. Each step fails
-                // on its own: neither a lost refusal nor a desktop left paired
-                // may follow from another step's failure.
+                // The enrolled record goes first, so a refusal is never stored
+                // beside the enrollment it ends; the unpairing goes last, so a
+                // screen that follows the paired devices finds the reason. Each
+                // step fails on its own: neither a lost refusal nor a desktop
+                // left paired may follow from another step's failure.
+                //
+                // The record this ceremony wrote names the pairing it ran in
+                // and goes in every case. One of a later pairing names that
+                // pairing, so the store keeps it, and no refusal is stored.
+                val pairedAgain = isPairedAgain(publicKeyHex)
                 try {
-                    if (enrolled) enrolledRepo.removeDevice(publicKeyHex)
+                    if (enrolled) enrolledRepo.removeRecordOfPairing(publicKeyHex, pairingAtStart)
                 } catch (storeFailure: Exception) {
                     Log.e(TAG, "The enrolled record of $deviceName could not be removed", storeFailure)
                 }
                 try {
                     recordRefusal(
-                        enrolledRepo, publicKeyHex, deviceName,
+                        enrolledRepo.takeUnless { pairedAgain }, publicKeyHex, deviceName,
                         EnrollmentRefusal.ActivationUnsupported(
                             "the enrollment ceremony did not complete: " +
                                 (e.message ?: e.javaClass.simpleName).take(DESKTOP_MESSAGE_LIMIT)
@@ -500,14 +546,37 @@ class TcgEnrollmentCeremony(
     }
 
     /**
+     * Whether the desktop is paired under another number now than when [run]
+     * started. False when either number is not known: a failure is then handled
+     * as one of the current pairing, so it never leaves a desktop paired.
+     */
+    private fun isPairedAgain(publicKeyHex: String): Boolean {
+        val start = pairingAtStart ?: return false
+        val current = try {
+            pairedRepo?.pairingGeneration(publicKeyHex)
+        } catch (e: Exception) {
+            Log.e(TAG, "The current pairing could not be read", e)
+            null
+        }
+        return current != null && current != start
+    }
+
+    /**
      * Removes the paired record of a desktop that trusted computing refuses
      * because its ceremony did not complete, which also ends its live session.
+     * A later pairing of the desktop stays; the store decides that in the same
+     * step as the removal. A pairing not known at the start is removed by key.
      * A failure is logged and attached to [cause], which the caller rethrows.
      */
     private fun unpairRefused(publicKeyHex: String, deviceName: String, cause: Exception) {
         Log.w(TAG, "Trusted computing requires a completed enrollment; unpairing $deviceName")
         try {
-            pairedRepo?.removeDevice(publicKeyHex)
+            val pairing = pairingAtStart
+            if (pairing == null) {
+                pairedRepo?.removeDevice(publicKeyHex)
+            } else if (pairedRepo?.removeDevice(publicKeyHex, pairing) == false) {
+                Log.w(TAG, "$deviceName was paired again during its enrollment; the later pairing stays")
+            }
         } catch (unpairFailure: Exception) {
             Log.e(TAG, "$deviceName could not be unpaired", unpairFailure)
             // An exception cannot suppress itself.
@@ -515,12 +584,17 @@ class TcgEnrollmentCeremony(
         }
     }
 
-    /** Ends enrollment with [refusal], recorded beside this ceremony's enrollment list. */
+    /**
+     * Ends enrollment with [refusal], recorded beside this ceremony's
+     * enrollment list, or only audited when the desktop is in a later pairing.
+     */
     internal fun refuseEnrollment(
         deviceId: String,
         deviceName: String,
         refusal: EnrollmentRefusal
-    ): Nothing = refuseEnrollment(enrolledRepo, deviceId, deviceName, refusal)
+    ): Nothing = refuseEnrollment(
+        enrolledRepo.takeUnless { isPairedAgain(deviceId) }, deviceId, deviceName, refusal
+    )
 
     /**
      * Resolves and checks the endorsement key certificate for [csr].

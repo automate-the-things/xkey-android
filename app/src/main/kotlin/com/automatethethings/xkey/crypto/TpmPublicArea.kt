@@ -127,17 +127,42 @@ class TpmPublicArea private constructor(
      * TPM 2.0 Library Specification Part 1, Section 16 ("Names").
      */
     fun name(): ByteArray {
-        val digestName = TpmAlg.digestName(nameAlg)
-            ?: throw TpmStructureException("public area names itself with unsupported hash 0x%04x".format(nameAlg))
-        val digest = MessageDigest.getInstance(digestName).digest(raw)
-        val out = ByteArrayOutputStream(2 + digest.size)
-        out.write((nameAlg ushr 8) and 0xFF)
-        out.write(nameAlg and 0xFF)
-        out.write(digest)
-        return out.toByteArray()
+        return algorithmAndDigest(nameAlg, raw)
     }
 
+    /**
+     * The Qualified Name of this object as a primary key of the endorsement
+     * hierarchy, which is what a TPM writes as `qualifiedSigner` when such a key
+     * signs an attestation.
+     */
+    fun endorsementQualifiedName(): ByteArray = qualifiedName(nameAlg, ENDORSEMENT_HIERARCHY, name())
+
     companion object {
+        /** TPM_RH_ENDORSEMENT as a TPM hashes it: the handle is its own Name. */
+        internal val ENDORSEMENT_HIERARCHY: ByteArray get() = byteArrayOf(0x40, 0x00, 0x00, 0x0B)
+
+        /**
+         * The Qualified Name of an object: [nameAlg] in big-endian followed by
+         * the digest, under that algorithm, of the parent's Qualified Name
+         * ([parent]) and the object's own [name]. A primary key's parent is its
+         * hierarchy, whose Name is its 4-byte handle.
+         *
+         * TPM 2.0 Library Specification Part 1, Section 16 ("Names").
+         */
+        internal fun qualifiedName(nameAlg: Int, parent: ByteArray, name: ByteArray): ByteArray =
+            algorithmAndDigest(nameAlg, parent + name)
+
+        private fun algorithmAndDigest(nameAlg: Int, data: ByteArray): ByteArray {
+            val digestName = TpmAlg.digestName(nameAlg)
+                ?: throw TpmStructureException("public area names itself with unsupported hash 0x%04x".format(nameAlg))
+            val digest = MessageDigest.getInstance(digestName).digest(data)
+            val out = ByteArrayOutputStream(2 + digest.size)
+            out.write((nameAlg ushr 8) and 0xFF)
+            out.write(nameAlg and 0xFF)
+            out.write(digest)
+            return out.toByteArray()
+        }
+
         /**
          * Parses a TPMT_PUBLIC. [bytes] must be the bare structure with no
          * TPM2B size prefix, which is how the TCG-CSR-IDEVID and the

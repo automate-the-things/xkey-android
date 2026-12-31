@@ -17,10 +17,10 @@ package com.automatethethings.xkey.credential.handler
 
 import android.app.Application
 import androidx.credentials.GetPublicKeyCredentialOption
-import androidx.credentials.provider.CallingAppInfo
 import androidx.credentials.provider.ProviderGetCredentialRequest
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.credential.NoCredentialsFoundException
+import com.automatethethings.xkey.credential.TestCallers
 import com.automatethethings.xkey.crypto.BiometricHelper
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.settings.BiometricSettingsData
@@ -120,6 +120,7 @@ class AssertionSignCountTest {
         every { XKeyDatabase.getInstance(any()) } returns database
         mockkObject(AuditLogger)
         every { AuditLogger.logFido2Authentication(any(), any(), any(), any(), any(), any()) } returns Unit
+        TestCallers.shipTestList()
 
         helper = mockk(relaxed = true)
         every { helper.isBiometricAvailable() } returns true
@@ -400,10 +401,7 @@ class AssertionSignCountTest {
             .toString()
         val option = GetPublicKeyCredentialOption(json, clientDataHash = ByteArray(32))
         // A caller-supplied hash is taken only from a privileged browser on the RP.
-        val browser = mockk<CallingAppInfo>(relaxed = true) {
-            every { isOriginPopulated() } returns true
-            every { getOrigin(any()) } returns "https://$RP_ID"
-        }
+        val browser = TestCallers.listedBrowser("https://$RP_ID")
         return mockk(relaxed = true) {
             every { credentialOptions } returns listOf(option)
             every { callingAppInfo } returns browser

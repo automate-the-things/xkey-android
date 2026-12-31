@@ -19,6 +19,7 @@ import android.app.Activity
 import android.app.Application
 import android.content.DialogInterface
 import android.os.Looper
+import android.view.MotionEvent
 import androidx.appcompat.app.AlertDialog
 import androidx.room.Room
 import com.automatethethings.xkey.R
@@ -134,6 +135,39 @@ class AppSealGateTest {
 
         assertTrue(starts().contains(UnsealActivity::class.java.name))
         assertTrue(AppLock.machine.isLocked)
+    }
+
+    /** The lock's own timeout is longer here, so only the seal's has passed. */
+    @Test
+    fun aTouchFromTheSealDeadlineOnSeals() {
+        var now = 0L
+        AppSeal.start(AppSealState(clock = { now }, bootCount = { 1 }))
+        AppSeal.state.markUnsealed()
+        AppSeal.sealTimeoutMs = 60_000L
+        AppLock.resetForTest { now }
+        AppLock.machine.unlocked()
+        val activity = launch(Activity::class.java).get()
+
+        now = 59_999L
+        touch(activity)
+        now = 60_000L
+        touch(activity)
+        assertFalse("a touch before the deadline starts the timer again", AppSeal.isSealed)
+
+        now = 120_000L
+        touch(activity)
+        shadowOf(Looper.getMainLooper()).idle()
+
+        assertTrue(AppSeal.isSealed)
+        assertEquals(SealReason.TIMEOUT, AppSeal.state.reason)
+        assertTrue(AppLock.machine.isLocked)
+        assertTrue(starts().contains(UnsealActivity::class.java.name))
+    }
+
+    private fun touch(activity: Activity) {
+        val down = MotionEvent.obtain(0L, 0L, MotionEvent.ACTION_DOWN, 1f, 1f, 0)
+        activity.window.callback.dispatchTouchEvent(down)
+        down.recycle()
     }
 
     @Test

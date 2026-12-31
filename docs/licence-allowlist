@@ -23,6 +23,10 @@
 # its name. Fields are separated by ' | ', so a name may contain spaces.
 # Example, not an entry:
 #   exception | com.example:codec | Example Licence 1.0 | app, release APK | approved 2026-01-31: no alternative
+#
+# scripts/licence-check.sh reads the name 'Bouncy Castle Licence' as MIT for
+# bcprov-jdk18on, bcpkix-jdk18on and bcutil-jdk18on of group org.bouncycastle,
+# because its text is the MIT licence. They need no entry of their own.
 
 MIT
 BSD-2-Clause

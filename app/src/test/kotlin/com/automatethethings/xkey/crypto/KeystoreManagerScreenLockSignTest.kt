@@ -19,7 +19,8 @@ import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.security.keystore.UserNotAuthenticatedException
 import android.util.Log
-import com.automatethethings.xkey.testing.releaseMocks
+import androidx.biometric.BiometricPrompt
+import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
@@ -35,7 +36,10 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 /**
@@ -46,16 +50,64 @@ import org.junit.Test
  */
 class KeystoreManagerScreenLockSignTest {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     private val keyStore = mockk<KeyStore>(relaxed = true)
     private val biometricHelper = mockk<BiometricHelper>()
-    private val signature = mockk<Signature>(relaxed = true)
-    private val signed = byteArrayOf(1, 2, 3)
-    private val publicKeyDer = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
-        .generateKeyPair().public.encoded
+    private val pair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }
+        .generateKeyPair()
+    private val publicKeyDer = pair.public.encoded
     private val data = ByteArray(32) { 7 }
 
     /** Each prompt shown, by its kind and whether it accepted the screen lock. */
     private val prompts = mutableListOf<Pair<String, Boolean>>()
+
+    /** Taken before [Signature.getInstance] is replaced: checks what the manager returned. */
+    private val checker = Signature.getInstance(JCA)
+
+    /** The signature inside each CryptoObject a prompt was given, in order. */
+    private val prompted = mutableListOf<Signature?>()
+
+    /** What Keystore does at a handle's `initSign`, before the provider's own work. */
+    private var atInitSign: () -> Unit = {}
+
+    /** The same at `sign`: a per-use key signs only with the handle a prompt was given. */
+    private var atSign: (KeystoreHandle) -> Unit = { handle ->
+        check(handle.unlocked) { "signed with a handle no prompt has unlocked" }
+    }
+
+    /** A signature and the handle that made it. */
+    private class Made(val by: Signature, val signature: ByteArray)
+
+    /** Every signature a handle made, in order. */
+    private val made = mutableListOf<Made>()
+
+    /** The provider's own handle [real], behind the refusals Keystore adds to it. */
+    private inner class KeystoreHandle(private val real: Signature) : Signature(JCA) {
+        /** Whether a prompt was given this handle since its last `initSign`. */
+        var unlocked = false
+
+        override fun engineInitVerify(publicKey: PublicKey) = real.initVerify(publicKey)
+        override fun engineInitSign(privateKey: PrivateKey) {
+            unlocked = false
+            atInitSign()
+            real.initSign(privateKey)
+        }
+        override fun engineUpdate(b: Byte) = real.update(b)
+        override fun engineUpdate(b: ByteArray, off: Int, len: Int) = real.update(b, off, len)
+        override fun engineSign(): ByteArray {
+            atSign(this)
+            return real.sign().also { made += Made(this, it) }
+        }
+        override fun engineVerify(sigBytes: ByteArray): Boolean = real.verify(sigBytes)
+
+        @Deprecated("Deprecated in Java")
+        override fun engineSetParameter(param: String, value: Any) = throw UnsupportedOperationException()
+
+        @Deprecated("Deprecated in Java")
+        override fun engineGetParameter(param: String): Any = throw UnsupportedOperationException()
+    }
 
     @Before
     fun setUp() {
@@ -68,7 +120,7 @@ class KeystoreManagerScreenLockSignTest {
         every { Log.e(any(), any<String>(), any()) } returns 0
 
         every { keyStore.containsAlias(ALIAS) } returns true
-        every { keyStore.getKey(ALIAS, null) } returns mockk<PrivateKey>()
+        every { keyStore.getKey(ALIAS, null) } returns pair.private
         every { keyStore.getCertificate(ALIAS) } returns mockk<Certificate> {
             every { publicKey } returns mockk<PublicKey> { every { encoded } returns publicKeyDer }
         }
@@ -76,12 +128,13 @@ class KeystoreManagerScreenLockSignTest {
         every { KeyStore.getInstance("AndroidKeyStore") } returns keyStore
 
         mockkStatic(Signature::class)
-        every { Signature.getInstance(any<String>()) } returns signature
-        every { signature.sign() } returns signed
-        every { signature.verify(any<ByteArray>()) } returns true
+        every { Signature.getInstance(any<String>()) } answers { KeystoreHandle(callOriginal()) }
 
         coEvery { biometricHelper.authenticate(any(), any(), any(), any(), any(), any()) } answers {
             prompts += CRYPTO to arg(5)
+            val bound = firstArg<BiometricPrompt.CryptoObject>().signature
+            prompted += bound
+            (bound as? KeystoreHandle)?.unlocked = true
         }
         coEvery { biometricHelper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) } answers {
             prompts += WINDOW to arg(4)
@@ -91,14 +144,13 @@ class KeystoreManagerScreenLockSignTest {
     @After
     fun tearDown() {
         PqcSoftwareKeyStore.clearSharedForTest()
-        releaseMocks()
     }
 
     @Test
     fun `a per-use key that allows the screen lock is signed after a prompt that accepts it`() {
         val manager = manager { keyInfo(validity = 0, types = BOTH) }
 
-        assertArrayEquals(signed, sign(manager, allowDeviceCredential = true))
+        assertSigned(sign(manager, allowDeviceCredential = true))
 
         assertEquals(listOf(CRYPTO to true), prompts)
     }
@@ -108,7 +160,7 @@ class KeystoreManagerScreenLockSignTest {
         refuseUntilPrompted()
         val manager = manager { keyInfo(validity = 5, types = BOTH) }
 
-        assertArrayEquals(signed, sign(manager, allowDeviceCredential = true))
+        assertSigned(sign(manager, allowDeviceCredential = true))
 
         assertEquals(listOf(WINDOW to true), prompts)
     }
@@ -118,7 +170,7 @@ class KeystoreManagerScreenLockSignTest {
         refuseUntilPrompted()
         val manager = manager { keyInfo(validity = 0, types = BOTH, authenticationRequired = false) }
 
-        assertArrayEquals(signed, sign(manager, allowDeviceCredential = true))
+        assertSigned(sign(manager, allowDeviceCredential = true))
 
         assertEquals(listOf(WINDOW to true), prompts)
     }
@@ -166,24 +218,24 @@ class KeystoreManagerScreenLockSignTest {
     @Test
     fun `sign with its defaults keeps the biometric-only prompt`() {
         val perUse = manager { keyInfo(validity = 0, types = BOTH) }
-        runBlocking { perUse.sign(CREDENTIAL_ID, UserKeyKind.CREDENTIAL, data, biometricHelper) }
+        assertSigned(runBlocking { perUse.sign(CREDENTIAL_ID, UserKeyKind.CREDENTIAL, data, biometricHelper) })
         assertEquals(listOf(CRYPTO to false), prompts)
 
         prompts.clear()
         refuseUntilPrompted()
         val timeWindow = manager { keyInfo(validity = 5, types = BOTH) }
-        runBlocking { timeWindow.sign(CREDENTIAL_ID, UserKeyKind.CREDENTIAL, data, biometricHelper) }
+        assertSigned(runBlocking { timeWindow.sign(CREDENTIAL_ID, UserKeyKind.CREDENTIAL, data, biometricHelper) })
         assertEquals(listOf(WINDOW to false), prompts)
     }
 
     @Test
     fun `signApprovedWithPrompt keeps the biometric-only prompt`() {
-        signApproved(manager { keyInfo(validity = 0, types = BOTH) })
+        assertSigned(signApproved(manager { keyInfo(validity = 0, types = BOTH) }))
         assertEquals(listOf(CRYPTO to false), prompts)
 
         prompts.clear()
         refuseUntilPrompted()
-        signApproved(manager { keyInfo(validity = 5, types = BOTH) })
+        assertSigned(signApproved(manager { keyInfo(validity = 5, types = BOTH) }))
         assertEquals(listOf(WINDOW to false), prompts)
     }
 
@@ -194,15 +246,33 @@ class KeystoreManagerScreenLockSignTest {
         )
     }
 
-    private fun signApproved(manager: KeystoreManager) = runBlocking {
+    private fun signApproved(manager: KeystoreManager): ByteArray = runBlocking {
         manager.signApprovedWithPrompt(
-            ALIAS, publicKeyDer, data, "SHA256withECDSA", biometricHelper, "Sign File", "Verify"
+            ALIAS, publicKeyDer, data, JCA, biometricHelper, "Sign File", "Verify"
         )
     }
 
-    /** Keystore refuses `initSign` until a prompt without a CryptoObject has run. */
+    /**
+     * [result] is the signature the last handle made, and the key's own over
+     * [data]. After a prompt with a CryptoObject, that handle is the one inside it.
+     */
+    private fun assertSigned(result: ByteArray) {
+        assertArrayEquals(made.last().signature, result)
+        if (prompts.last().first == CRYPTO) {
+            assertSame("the prompt's own signature object signed", prompted.last(), made.last().by)
+        }
+        checker.initVerify(pair.public)
+        checker.update(data)
+        assertTrue("the signature is the key's own over the data", checker.verify(result))
+    }
+
+    /**
+     * Keystore refuses `initSign` until a prompt without a CryptoObject has
+     * run; inside the window that opens, any handle signs.
+     */
     private fun refuseUntilPrompted() {
-        every { signature.initSign(any<PrivateKey>()) } answers {
+        atSign = {}
+        atInitSign = {
             if (prompts.none { it.first == WINDOW }) {
                 throw mockk<UserNotAuthenticatedException>(relaxed = true) { every { cause } returns null }
             }
@@ -223,6 +293,7 @@ class KeystoreManagerScreenLockSignTest {
     private companion object {
         const val CREDENTIAL_ID = "c"
         const val ALIAS = "xkey_credential_c"
+        const val JCA = "SHA256withECDSA"
         const val CRYPTO = "bound to the signature"
         const val WINDOW = "without a CryptoObject"
         const val BIOMETRIC = KeyProperties.AUTH_BIOMETRIC_STRONG

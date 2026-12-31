@@ -1,6 +1,6 @@
 # Store listing draft
 
-> **Status: REFERENCE** · Scope: the text of the Google Play store listing · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the text of the Google Play store listing · Last verified: 2026-12-27
 > The Google Play store listing for xKey, for the owner to review and enter in
 > the Play Console (Grow → Store presence → Main store listing). Placeholders
 > are in angle brackets.
@@ -62,8 +62,7 @@ PHOTOS AND VIDEOS
   other phones, and view media with the check of each signature.
 
 PRIVATE BY DESIGN
-• No account, no sign-up, no ads. The QR scanner's Google library (ML Kit)
-  sends diagnostics to Google.
+• No account, no sign-up, no ads. QR codes are read on the phone.
 • Keys and contacts stay on the phone, unless you share a key with your own
   paired computer. A sync copies vault entries and one-time-password secrets
   to that computer. Backups are encrypted with your password by that computer
@@ -90,7 +89,7 @@ between versions.
 | Email (required, public) | `<support email>` |
 | Website | `<project website>` |
 | Phone | `<optional>` |
-| Privacy policy URL | `<public URL of privacy-policy.md once published>` |
+| Privacy policy URL | <https://automatethethings.com/privacy/xkey-android/> |
 
 ## Graphics
 

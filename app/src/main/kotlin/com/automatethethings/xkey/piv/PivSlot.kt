@@ -17,8 +17,9 @@ package com.automatethethings.xkey.piv
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
 
 /**
- * The PIV (Personal Identity Verification) smart card key slots: the 24 key
- * references of NIST SP 800-73-5, and the attestation slot of YubiKey devices.
+ * The PIV (Personal Identity Verification) smart card key slots shown here: the
+ * 24 standard certificate slots of NIST SP 800-73-5, and the attestation slot
+ * of YubiKey devices.
  *
  * - **Primary slots** (9A, 9C, 9D, 9E): authentication, digital signature, key
  *   management and card authentication, as in SP 800-73-5.

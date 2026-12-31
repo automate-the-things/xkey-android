@@ -1,6 +1,6 @@
 # Audit log architecture
 
-> **Status: REFERENCE** · Scope: how the `audit_logs` table is written, kept and shown · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: how the `audit_logs` table is written, kept and shown · Last verified: 2026-12-27
 
 The `audit_logs` table is in the xKey Room database
 (`storage/XKeyDatabase.kt`, schema version 16). `MIGRATION_4_5` creates the
@@ -26,13 +26,16 @@ reaches the keystore writes one `KEY_ATTESTED` entry with the key id, label,
 type (`unknown` for a key with no stored row), the duration and, on success,
 the attestation security level. The entry is a failed one when the keystore throws, returns
 no certificate chain (the reply is then `ATTESTATION_FAILED`) or returns a
-chain that cannot be read. A request refused before the keystore is asked
+chain that cannot be read, and when the request's nonce is not valid Base64.
+Any other request refused before the keystore is asked
 (missing parameters, a stale device attestation, a refused user-presence
 check) records none.
 
 Key-use requests write one entry per successful operation, naming the key,
 the requesting device and the duration; the output and the inputs (data,
-MAC, shared secret, peer key) are never logged:
+MAC, shared secret, peer key) are never logged. The entry is written before the
+last check that releases the output, so it stays when that check refuses the
+request (the key was deleted or replaced while the prompt was shown):
 
 | Request | Operation type | Writer |
 |---------|----------------|--------|
@@ -84,7 +87,9 @@ passes its own device or captures the caller late.
 A transfer that a paired desktop requests through the methods below is audited
 as the table describes. Its entries carry `device_id` (the peer's static key,
 hex) and `device_name` (its pairing name). A key sent from the phone's sharing
-sheet records no entry. No entry carries key material.
+sheet is described under
+[Actions started on the phone](#actions-started-on-the-phone). No entry carries
+key material.
 
 | Method | Operation type | Details |
 |--------|----------------|---------|
@@ -100,6 +105,24 @@ device name comes from `RequestHandler.auditPeerName`: when
 the paired-device store cannot be read the entry still lands, with a null
 `device_name`.
 
+### Actions started on the phone
+
+These entries carry the desktop's `device_id` where one is involved, and no
+`device_name`. An error is a fixed text or an exception's class name, never the
+desktop's text.
+
+| Action | Operation type | When it is written |
+|--------|----------------|--------------------|
+| A key sent from the sharing sheet (`RemoteShareClient`) | `KEY_EXPORTED`, `format`: `pem` | One entry once the transport has admitted the send, and none before that. It is a failed entry when the desktop declines the key, the send fails or it is cancelled. |
+| A backup kept on the phone (`XKeyGattService.createDesktopBackup`) | `BACKUP_CREATED`, `startedOn`: `phone` | One entry as soon as the backup is stored. It is a failed entry when nothing was stored. A cancel after the backup is stored leaves the successful entry. A refusal by the enterprise policy writes only `POLICY_DENIED`. |
+| A stored backup sent back to the desktop (`XKeyGattService.restoreDesktopBackup`) | `BACKUP_RESTORED`, `startedOn`: `phone` | One entry when the desktop has answered. It is a failed entry when the restore does not finish. |
+| A certificate deleted on the certificate list, its detail screen or the trust store screen (`recordCertificateDeletion`) | `CERTIFICATE_DELETED` with `serialNumber` and `subjectDN` | One entry for each `certificates` row removed. It is a failed entry when the row could not be deleted. A certificate without a row writes none. |
+
+A trusted certificate also gets the trust store's own `TRUST_STORE_DELETE`
+entry. When the trust store keeps the certificate, its row stays too: the trust
+store screen then writes only the failed `TRUST_STORE_DELETE` entry, and the
+other two screens a failed `CERTIFICATE_DELETED` entry beside it.
+
 ### Sync events
 
 Operation types are stored by name (the type converter in `XKeyDatabase.kt`),
@@ -111,10 +134,14 @@ so a new type needs no migration.
 | `PASSWORD_SYNC_PERFORMED` | `AuditLogger.logPasswordSyncPerformed` | each `local.syncPasswords` (`RequestHandler.handleSyncPasswords`) and `remote.syncPasswords` (`RemoteSyncClient.syncPasswords`) | `direction`, `passwordCount` (sent to the peer), `added`, `updated`, `skipped`; never a password, site or user name |
 | `TRUST_STORE_SYNC_PERFORMED` | `AuditLogger.logTrustStoreSyncPerformed` | each `local.syncTrustStore` (`RequestHandler.handleSyncTrustStore`) and `remote.syncTrustStore` (`RemoteSyncClient.syncTrustStore`) | `direction`, `certificateCount` (sent to the peer), `added`, `skipped` |
 
+The count of an inbound sync is the number of items returned to the desktop.
+The count of an outbound sync is the number the desktop added or updated, not
+the number offered.
+
 A failed sync, a locked password vault included, records one entry with
 `success = false` and `error_message` set, and zero merge counts. Its count is
-0 when nothing reached the peer; an outbound sync whose local merge fails after
-the desktop answered keeps the count the desktop acknowledged. A sync the
+0, except that an outbound sync whose local merge fails after the desktop
+answered keeps the count the desktop acknowledged. A sync the
 enterprise policy forbids records one `POLICY_DENIED` entry and no sync entry.
 An OATH credential whose merge conflicts records its own failed
 `OATH_SYNC_PERFORMED` entry (`AuditLogger.logOathSyncConflict`) with the
@@ -164,6 +191,10 @@ JSON or CSV, and deletion. The operation filter, the key-type filter and the
 date range limit the list and both exports. The search matches the key label
 or the device name and limits the list only.
 
+When the log cannot be read, the screen says so (`StoredListNotice`) and keeps
+the entries it already shows. If no read has succeeded, it hides the count card
+and does not show the empty-log text.
+
 #### Export
 
 The JSON export escapes every value through `JSONObject`. The CSV export
@@ -209,7 +240,10 @@ maps the entries to rows, newest first, at most the limit:
 - how long ago, against an injected `java.time.Clock`: just now, minutes,
   hours or days.
 
-No entries give a single "No recent activity" row.
+No entries give a single "No recent activity" row. When the entries or the
+stored key labels cannot be read, `observe` gives the single row "Not
+available" (`RecentActivityRow.Unavailable`). `MainActivity` shows it only when
+no earlier read succeeded; otherwise the rows already shown stay.
 
 ## Retention
 
@@ -252,9 +286,10 @@ The delete and its entry are one database transaction: both commit or neither
 does, so a cleared log always holds the record of its clearing. The entry's
 details hold the number deleted (`deleted`) and, for Delete older, the cutoff
 (`olderThan`). The screen shows the number deleted after Delete older only.
+When the transaction fails, the screen says that nothing was deleted.
 The prompt step (`AuditLogActivity.deleteConfirmation`) is swappable so
-instrumented tests (`AuditLogMenuTest`, `AuditLogFlowTest`) can confirm or
-refuse it.
+tests (`AuditLogMenuTest`, instrumented, and `PasswordAuditWriteFailureTest`,
+JVM) can replace it.
 
 ### Tests
 

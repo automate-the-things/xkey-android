@@ -15,10 +15,13 @@
 package com.automatethethings.xkey.bootstrap
 
 import android.util.Log
+import com.automatethethings.xkey.bootstrap.TlsPolicy.narrowedToTls13
 import com.automatethethings.xkey.bootstrap.TlsPolicy.tls13Only
 import com.automatethethings.xkey.ble.X25519
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
+import com.automatethethings.xkey.truststore.PemCertificates
+import com.automatethethings.xkey.truststore.parsePemCertificates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -26,7 +29,6 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -35,7 +37,6 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -74,17 +75,22 @@ import javax.net.ssl.X509TrustManager
  * ```
  *
  * @property settings The bootstrap configuration.
- * @property httpClient Optional custom OkHttpClient instance.
+ * @param httpClient Optional custom OkHttpClient instance. Its TLS connections are
+ *   restricted to TLS 1.3 ([TlsPolicy]); the rest of it is used as supplied.
  */
 class BootstrapClient(
     private val settings: BootstrapSettingsData,
-    private val httpClient: OkHttpClient = defaultHttpClient(settings.timeoutSeconds)
+    httpClient: OkHttpClient = defaultHttpClient(settings.timeoutSeconds)
 ) {
+    /**
+     * Narrowed here, so that no path can use the client as it was supplied. The
+     * DANE and SPKI clients are built from it and inherit its connection specs.
+     */
+    private val httpClient: OkHttpClient = httpClient.narrowedToTls13()
+
     companion object {
         private const val TAG = "BootstrapClient"
         private const val BOOTSTRAP_PATH = "/v1/ca/bootstrap"
-        private const val PEM_CERT_BEGIN = "-----BEGIN CERTIFICATE-----"
-        private const val PEM_CERT_END = "-----END CERTIFICATE-----"
         private const val MAX_RESPONSE_SIZE = 1 * 1024 * 1024 // 1 MB
         private const val READ_CHUNK_SIZE = 8192
         private const val FRAME_HEADER_SIZE = 2
@@ -113,56 +119,18 @@ class BootstrapClient(
         /**
          * Parses every PEM certificate block in [pemData]. Bundles declaring
          * more than [maxCertificates] blocks are rejected before any parsing
-         * work is done; individual blocks that fail to decode are skipped, and
-         * callers treat an empty result as a failure.
+         * work is done; blocks that fail to decode are counted, and callers
+         * treat a result without a certificate as a failure.
          */
         internal fun parsePemBundle(
             pemData: ByteArray,
             maxCertificates: Int = MAX_BUNDLE_CERTIFICATES
-        ): List<X509Certificate> {
-            val pemString = String(pemData, Charsets.UTF_8)
-            val blocks = countPemBlocks(pemString)
+        ): PemCertificates = parsePemCertificates(String(pemData, Charsets.UTF_8)) { blocks ->
             if (blocks > maxCertificates) {
                 throw CertificateParseException(
                     "bundle contains $blocks certificates, limit is $maxCertificates"
                 )
             }
-
-            val certFactory = CertificateFactory.getInstance("X.509")
-            val certificates = mutableListOf<X509Certificate>()
-            var startIndex = 0
-            while (true) {
-                val beginIndex = pemString.indexOf(PEM_CERT_BEGIN, startIndex)
-                if (beginIndex == -1) break
-
-                val endIndex = pemString.indexOf(PEM_CERT_END, beginIndex)
-                if (endIndex == -1) break
-
-                val certPem = pemString.substring(beginIndex, endIndex + PEM_CERT_END.length)
-                try {
-                    certificates.add(
-                        certFactory.generateCertificate(
-                            ByteArrayInputStream(certPem.toByteArray(Charsets.UTF_8))
-                        ) as X509Certificate
-                    )
-                } catch (_: Exception) {
-                    // Undecodable block; the caller fails if nothing parses.
-                }
-
-                startIndex = endIndex + PEM_CERT_END.length
-            }
-
-            return certificates
-        }
-
-        private fun countPemBlocks(pem: String): Int {
-            var count = 0
-            var index = pem.indexOf(PEM_CERT_BEGIN)
-            while (index >= 0) {
-                count++
-                index = pem.indexOf(PEM_CERT_BEGIN, index + PEM_CERT_BEGIN.length)
-            }
-            return count
         }
     }
 
@@ -281,15 +249,16 @@ class BootstrapClient(
 
             val body = readBoundedBody(resp) { DANEException("$it from $url") }
 
-            val certificates = parsePEMCertificates(body)
-            if (certificates.isEmpty()) {
+            val parsed = parsePEMCertificates(body)
+            if (parsed.certificates.isEmpty()) {
                 throw DANEException("No valid certificates in response")
             }
 
             CABundleResult(
                 bundlePEM = body,
-                certificates = certificates.map { it.encoded },
-                method = BootstrapMethod.DANE
+                certificates = parsed.certificates.map { it.encoded },
+                method = BootstrapMethod.DANE,
+                malformed = parsed.malformed
             )
         }
     }
@@ -374,6 +343,7 @@ class BootstrapClient(
             val certsArray = response.optJSONArray("certificates")
 
             val derCerts = mutableListOf<ByteArray>()
+            var malformed = 0
             if (certsArray != null) {
                 if (certsArray.length() > MAX_BUNDLE_CERTIFICATES) {
                     throw NoiseBootstrapException(
@@ -386,6 +356,7 @@ class BootstrapClient(
                     try {
                         derCerts.add(Base64.getDecoder().decode(certB64))
                     } catch (e: Exception) {
+                        malformed++
                         Log.w(TAG, "Skipping malformed certificate at index $i")
                     }
                 }
@@ -394,7 +365,8 @@ class BootstrapClient(
             CABundleResult(
                 bundlePEM = bundlePEM.toByteArray(),
                 certificates = derCerts,
-                method = BootstrapMethod.NOISE
+                method = BootstrapMethod.NOISE,
+                malformed = malformed
             )
         } catch (e: BootstrapException) {
             throw e
@@ -462,15 +434,16 @@ class BootstrapClient(
 
             val body = readBoundedBody(resp) { DirectException("$it from $url") }
 
-            val certificates = parsePEMCertificates(body)
-            if (certificates.isEmpty()) {
+            val parsed = parsePEMCertificates(body)
+            if (parsed.certificates.isEmpty()) {
                 throw CertificateParseException("No valid certificates in response")
             }
 
             CABundleResult(
                 bundlePEM = body,
-                certificates = certificates.map { it.encoded },
-                method = BootstrapMethod.SPKI
+                certificates = parsed.certificates.map { it.encoded },
+                method = BootstrapMethod.SPKI,
+                malformed = parsed.malformed
             )
         }
     }
@@ -506,15 +479,16 @@ class BootstrapClient(
 
             val body = readBoundedBody(resp) { DirectException("$it from $url") }
 
-            val certificates = parsePEMCertificates(body)
-            if (certificates.isEmpty()) {
+            val parsed = parsePEMCertificates(body)
+            if (parsed.certificates.isEmpty()) {
                 throw CertificateParseException("No valid certificates in response")
             }
 
             CABundleResult(
                 bundlePEM = body,
-                certificates = certificates.map { it.encoded },
-                method = BootstrapMethod.DIRECT
+                certificates = parsed.certificates.map { it.encoded },
+                method = BootstrapMethod.DIRECT,
+                malformed = parsed.malformed
             )
         }
     }
@@ -550,13 +524,12 @@ class BootstrapClient(
      * Parse PEM-encoded certificates from raw bytes, bounded by
      * [MAX_BUNDLE_CERTIFICATES].
      */
-    private fun parsePEMCertificates(pemData: ByteArray): List<X509Certificate> {
-        val certificates = parsePemBundle(pemData)
-        val blocks = countPemBlocks(String(pemData, Charsets.UTF_8))
-        if (certificates.size < blocks) {
-            Log.w(TAG, "Skipped ${blocks - certificates.size} malformed certificate(s) in bundle")
+    private fun parsePEMCertificates(pemData: ByteArray): PemCertificates {
+        val parsed = parsePemBundle(pemData)
+        if (parsed.malformed > 0) {
+            Log.w(TAG, "Skipped ${parsed.malformed} malformed certificate(s) in bundle")
         }
-        return certificates
+        return parsed
     }
 
     /**
@@ -571,7 +544,6 @@ class BootstrapClient(
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(daneTrustManager), SecureRandom())
         return httpClient.newBuilder()
-            .tls13Only()
             .sslSocketFactory(sslContext.socketFactory, daneTrustManager)
             .hostnameVerifier { _, _ -> true }
             .build()
@@ -608,7 +580,6 @@ class BootstrapClient(
         sslContext.init(null, arrayOf<TrustManager>(spkiTrustManager), SecureRandom())
 
         return httpClient.newBuilder()
-            .tls13Only()
             .sslSocketFactory(sslContext.socketFactory, spkiTrustManager)
             .build()
     }

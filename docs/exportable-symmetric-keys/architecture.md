@@ -1,12 +1,12 @@
 # Exportable symmetric keys architecture
 
-> **Status: REFERENCE** · Scope: software-backed AES and HMAC keys that may leave the phone · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: software-backed AES and HMAC keys that may leave the phone · Last verified: 2026-12-27
 > This page describes software-backed (exportable) AES and HMAC keys: how `local.generateKey` with `exportable` creates them, where their material lives, and when it may leave the phone.
 
 ## Overview
 
 Keys made in the Android Keystore never expose their material. A caller that
-needs a symmetric key it can share or sync passes `exportable: true` to
+needs a symmetric key it can share passes `exportable: true` to
 `local.generateKey`. The phone then generates random AES or HMAC material in
 software, stores it encrypted at rest in `SoftwareKeyStore`, and stores a row
 in the unified key table (`KeyEntity`, `exportable = true`, `strongBoxBacked =
@@ -57,10 +57,14 @@ row; not in this repository). Material crosses the Noise-encrypted pairing
 channel as-is, with no extra wrapping layer, although the field is named
 `wrapped_key`.
 
-`local.symmetricEncrypt`, `local.symmetricDecrypt` and `local.hmac` need a
-current device attestation. They ask for
-[user verification](../user-verification/architecture.md) when the key's row
-requires it.
+`local.symmetricEncrypt`, `local.symmetricDecrypt` and `local.hmac` are served
+only to a paired desktop. They need a current device attestation when that
+desktop's `requireAttestationForKeyUse` setting is on (off by default). They
+ask for [user verification](../user-verification/architecture.md) when the
+key's row has an authentication window (`authDurationSeconds` of 0 or more), or
+when the key was made with `requireUserVerification` and user verification is
+not disabled in the settings. An open session or time window that covers the
+key counts as the check.
 
 ## Main flow
 
@@ -112,10 +116,11 @@ began (`SharePermissionLedger`).
 
 | Condition | Result |
 |-----------|--------|
+| Any method while the app is sealed | `ErrorCodes.OPERATION_DENIED` ("App is sealed") |
 | `exportable: true` with an asymmetric algorithm | `ErrorCodes.INVALID_PARAMS`: "Exportable asymmetric keys are not supported; ..." (never downgraded silently). An ML-DSA algorithm gets "... keys are not exportable" |
 | `local.generateKey` for an id already in use | `ErrorCodes.KEY_EXISTS` |
 | The enterprise policy forbids the creation, the sharing or the export | `ErrorCodes.OPERATION_DENIED` |
-| Encrypt, decrypt or HMAC without a current device attestation | `ErrorCodes.DEVICE_ATTESTATION_REQUIRED` |
+| Encrypt, decrypt or HMAC from a peer that is not paired, or without a current device attestation when the desktop's setting requires one | `ErrorCodes.DEVICE_ATTESTATION_REQUIRED` |
 | Encrypt, decrypt or HMAC when the required user check is refused or unavailable | `ErrorCodes.OPERATION_DENIED` |
 | An AES key used for HMAC, or an HMAC key used for AES | `ErrorCodes.KEY_NOT_FOUND` ("... cannot be used for ...") |
 | Encrypt, decrypt or HMAC with a software key whose stored algorithm that operation does not run | `ErrorCodes.INVALID_PARAMS` ("Key ... has algorithm ..., which ... does not support"). The AES or HMAC type check in the row above comes first |

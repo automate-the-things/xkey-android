@@ -147,7 +147,7 @@ desktop may not use. `local.getPublicKey` answers `KEY_NOT_FOUND` for them.
 | `local.verifyUser` | in | `protocolVersion` (`2`), `nonce` (32 bytes) | `protocolVersion`, `certificateChain`, `signature`, `signatureAlgorithm` | `INVALID_PARAMS`, `ATTESTATION_FAILED`, `SIGNING_FAILED`, `BIOMETRIC_FAILED` | [user-verification](../user-verification/architecture.md) |
 | `local.setPolicy` | in | `envelope` (at most 64 KiB), `soKeySpki?` | `applied`, `policySerial?`, `keyRotated?` (only when applied), `unchanged?` (only when nothing changes) | `INVALID_PARAMS`, `FEATURE_UNAVAILABLE`, `OPERATION_DENIED` | [enterprise-policy](../enterprise-policy/architecture.md) |
 | `local.getDeviceEnrollmentRequest` | in | `nonce`, `subject?` | `format`, `csr`, `attestationChain`, `securityLevel`, `platformModel?` | `INVALID_PARAMS`, `ATTESTATION_FAILED` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
-| `local.storeDeviceCredential` | in | `certificate`, `chain?` | `stored`, `fingerprint`, `notAfter` | `INVALID_PARAMS` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
+| `local.storeDeviceCredential` | in | `certificate`, `chain?` | `stored`, `fingerprint`, `notAfter` | `INVALID_PARAMS`, `INTERNAL_ERROR` | [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
 | `local.biometricPending` | out | `operation`, `rpName?`, `timeoutSecs` | none: the phone reads no answer, although the message carries an `id`. Sent only while the phone is locked | none | [user-verification](../user-verification/architecture.md) |
 
 `local.attestDevice` is also the one method the phone answers on a BLE
@@ -372,6 +372,14 @@ sends them and answers them with `METHOD_NOT_FOUND`.
 | -32043 | `PAIRING_REQUIRED` |
 | -32044 | `VAULT_NOT_INITIALIZED` |
 | -32045 | `VAULT_CREDENTIAL_REJECTED` |
+| -32046 | `VAULT_INVALID_CREDENTIAL` |
+| -32047 | `VAULT_FACTOR_NOT_FOUND` |
+| -32048 | `VAULT_LAST_FACTOR` |
+| -32049 | `VAULT_RECOVERY_FACTOR` |
+| -32050 | `VAULT_PASSKEY_EXISTS` |
+| -32051 | `VAULT_KEY_EXISTS` |
+| -32052 | `VAULT_RELYING_PARTY_MISMATCH` |
+| -32053 | `VAULT_PASSKEY_UNAVAILABLE` |
 | -32054 | `PASSWORD_STORE_LOCKED` |
 | -32055 | `KEY_GENERATION_FAILED` |
 | -32056 | `SIGNING_FAILED` |

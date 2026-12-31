@@ -1,6 +1,6 @@
 # App lock architecture
 
-> **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-25
+> **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-27
 
 Code paths are relative to
 `app/src/main/kotlin/com/automatethethings/xkey/`.
@@ -51,7 +51,12 @@ Work items, each a shipped [SPEC.md](../SPEC.md) row:
   `CryptoSigningActivity` and `CredentialSelectorActivity`.
 - **Idle timeout:** default 5 minutes, range 1 to 60 minutes, set by the user
   in Settings. The enterprise policy can cap it (L4). A touch or a key press in
-  the app starts it again; a paired-desktop request does not.
+  the app, its dialogs and its drop-down lists starts it again, and so does
+  closing a popup menu; a paired-desktop request does not. A touch or key
+  event in one of these places, or a choice in a popup menu, that comes after
+  the timeout has passed locks the app and does not start the time again. It
+  does not reach what is on the screen, except that a touch under way is
+  cancelled.
 - **Screen-off:** the app locks when the screen turns off (on by default; the
   user may turn it off unless the policy forces it on).
 - **On demand:** a Lock action in the main screen's app bar and a
@@ -77,8 +82,8 @@ settings in the DataStore `app_lock_settings`. A change applies at once.
 - In-memory secrets are wiped on lock: `LockWipeRegistry` runs every registered
   wipe each time the app goes from unlocked to locked. The OATH list stops
   computing codes and drops those it shows, the OATH credential detail screen
-  closes, dialogs shown through `SecureScreens` close, and the password vault
-  of each USB session locks. On the managed heap this is best-effort, as
+  closes, dialogs shown through `SecureScreens` and an open popup menu close,
+  and the password vault of each USB session locks. On the managed heap this is best-effort, as
   described in [protected-memory](../protected-memory/architecture.md).
 - Recents shows a blank screen for each screen that shows a secret:
   `SecureScreens.protect` (`ui/SecureScreens.kt`) sets `FLAG_SECURE` on the
@@ -107,6 +112,13 @@ Requests from a paired desktop still arrive while the app is locked:
 | USB password store and seal store: `PasswordGet`, `PasswordList`, `PasswordStoreUnlock`, `SealStoreGet`, `SealStoreList` | Refused | Served |
 | USB password store and seal store: `PasswordStoreStatus`, `PasswordStoreLock`, `SealStoreStatus` | Served | Served |
 | USB password store and seal store: every other method | Refused | Refused |
+
+"Served" means that the app lock lets the request through. The password vault
+has a lock of its own (`password/PasswordVault.kt`), which can still refuse
+password reads and `local.syncPasswords` with `PASSWORD_STORE_LOCKED`. A
+desktop connected over USB opens its vault with `PasswordStoreUnlock`. On the
+other transports no vault can be opened, so `local.syncPasswords` is refused
+once any desktop's vault has a factor that unlocks it.
 
 Each request the policy lets through is audited as
 `APP_LOCKED_REQUEST_ALLOWED`. `RequestHandler` (`protocol/Handler.kt`) holds
@@ -160,8 +172,10 @@ unmarked, its old records still read, and the next run tries it again.
 
 These are fields of the signed policy
 ([enterprise-policy](../enterprise-policy/architecture.md)). `PhonePolicy`
-(`policy/PolicyPayload.kt`) parses them and `settings/AppLockPolicy.kt` applies
-them.
+(`policy/PolicyPayload.kt`) parses them, `AppLockPolicy`
+(`settings/AppLockPolicy.kt`) checks their ranges, and
+`AppLockSettingsData.effective` (`settings/AppLockSettings.kt`) applies them to
+the user's settings.
 
 | Field | Effect |
 |---|---|

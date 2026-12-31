@@ -1,6 +1,6 @@
 # Contacts
 
-> **Status: REFERENCE** · Scope: how contacts' public keys are imported, checked and used · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: how contacts' public keys are imported, checked and used · Last verified: 2026-12-27
 > How the phone stores other people's public keys and where it uses them.
 > The table itself is in [architecture.md](architecture.md).
 
@@ -10,6 +10,8 @@ places:
 - `FileOperationActivity` lists them as encryption recipients. Every contact
   is listed, but only a P-256 (`ES256`) one works: `FileEncryptor` agrees a
   key with a P-256 ephemeral key, so encrypting to any other contact fails.
+  If the keys and contacts cannot be read, the screen says so and Process
+  reads them again.
 - `VerifiedMediaViewerActivity` and `FileOperationActivity` look up a
   signature's key fingerprint in contacts to name the signer and check the
   signature (see [signer lookup](#signer-lookup)).
@@ -48,7 +50,7 @@ same name prompt and the same insert (`insertContact`), which also records a
 file's bytes go to `ContactKeyParser`. Source `file`.
 
 **Scan QR Code.** Asks for the camera permission, then opens a camera preview
-in a dialog (`QrCodeScannerHelper`: CameraX with ML Kit). The decoded text is
+in a dialog (`QrCodeScannerHelper`: CameraX with ZXing). The decoded text is
 handled by `ContactImportCandidate.fromScannedPayload`. Text starting with `{`
 is read as an xKey contact envelope; anything else is read as PEM. A payload
 with no usable key shows `contact_qr_invalid`. Source `qr`.
@@ -94,7 +96,8 @@ public key the phone can read (`loadOwnPublicKeys`, via
 `KeystoreManager.readOwnPublicKey` in `storage/ShareableKeyRead.kt`), so
 symmetric keys and keys held on a paired desktop are left out. With one such
 key its code opens at once. With none, a dialog says there is no key to
-share, or "Public key not available" when a key store could not be read.
+share, or "Public key not available" when the list of keys, a key or a key
+store could not be read.
 
 The list is not limited to the algorithms a contact can have: an Ed25519 or
 ML-DSA key can be listed, but `ContactKeyParser` on the other phone refuses
@@ -138,6 +141,11 @@ embedded name differs from the contact or key name, the row is named by the
 stored name, and the media viewer adds a line with the embedded name as a
 claim.
 
+If the contacts or own keys cannot be read, `SignerVerification.verify` is not
+called. Both screens then mark the signature "Could not be checked", under the
+embedded name or fingerprint prefix, or failed when the content hash does not
+match.
+
 ## ContactDao
 
 | Method | Query |
@@ -155,10 +163,16 @@ claim.
 `ContactManagementActivity` builds its views in code. From the top: a header,
 a summary card with the contact count, the list (or an empty state when there
 are none), and the add button, which hides when you scroll
-down and returns when you scroll up.
+down and returns when you scroll up. The empty state has a button that opens
+the same bottom sheet.
+
+If the contacts cannot be read, a line under the summary card says so and
+tells you to open the screen again. The summary card is hidden and no empty
+state shows when no read has succeeded yet; otherwise the last list stays.
 
 Each list card shows the name, algorithm, the start of the fingerprint and
 the import date. Tapping one opens a dialog with the full fingerprint, the
 algorithm, the source and the import date, plus a delete button. Delete asks
 again, then removes the row by fingerprint (`deleteContactAudited`) and
-records `CONTACT_DELETED` if a row was removed.
+records `CONTACT_DELETED` if a row was removed. If the delete fails, the
+screen says the contact could not be deleted and is still in the list.

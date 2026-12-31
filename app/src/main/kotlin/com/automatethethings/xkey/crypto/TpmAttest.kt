@@ -48,9 +48,14 @@ class TpmPcrSelection(val hashAlg: Int, val indices: Set<Int>)
  * || attested`. Only a quote is understood here; the other attestation types
  * carry a differently shaped `attested` union.
  *
- * @property qualifiedSigner The Name of the key that signed. Comparing this to
- *   the IAK's own Name is what stops a quote signed by some other key in the
- *   same TPM from passing.
+ * @property qualifiedSigner The Qualified Name of the key that signed: a digest
+ *   over its parent's Qualified Name and its own Name. Comparing this to the
+ *   IAK's is what stops a quote signed by some other key in the same TPM from
+ *   passing. The IAK is taken as a primary key of the endorsement hierarchy
+ *   ([TpmPublicArea.endorsementQualifiedName]), where the TCG's device identity
+ *   template puts it. No other parent is accepted: the Qualified Name of a
+ *   child key needs its parent's, which this phone does not have, and nothing
+ *   the desktop sends proves another hierarchy.
  * @property extraData The caller's nonce, as the TPM signed it. The echoed
  *   `nonce` field on the wire is unauthenticated; this one is not.
  */
@@ -341,9 +346,8 @@ object TpmQuoteVerifier {
 
         val attest = TpmAttest.parse(quoted)
 
-        val iakName = iak.name()
-        if (!MessageDigest.isEqual(attest.qualifiedSigner, iakName)) {
-            throw TpmQuoteException("quote names a signer that is not the IAK")
+        if (!MessageDigest.isEqual(attest.qualifiedSigner, iak.endorsementQualifiedName())) {
+            throw TpmQuoteException("quote names a signer that is not the IAK in the endorsement hierarchy")
         }
         if (!MessageDigest.isEqual(attest.extraData, expectedNonce)) {
             throw TpmQuoteException("quote is not bound to the nonce this CA sent")
@@ -542,8 +546,10 @@ object TpmCertifyVerifier {
         // Signed by the key we think signed it, before anything inside is read.
         TpmQuoteVerifier.verifySignature(attester, certifyInfo, signature, "certification")
 
-        if (!MessageDigest.isEqual(attest.qualifiedSigner, attester.name())) {
-            throw TpmQuoteException("the certification names a signer that is not the attestation key")
+        if (!MessageDigest.isEqual(attest.qualifiedSigner, attester.endorsementQualifiedName())) {
+            throw TpmQuoteException(
+                "the certification names a signer that is not the attestation key in the endorsement hierarchy"
+            )
         }
 
         // The binding. The Name is a digest over the whole public area, so a

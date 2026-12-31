@@ -526,7 +526,7 @@ done
 # marked to fail. sleep is a function that stops the run: the gate waits for
 # nothing.
 extract gjob "${WORKFLOW}" $'\n  gate:\n' $'\n    steps:\n' "the gate job"
-check "F the gate's timeout is 10 minutes" "$(yn contains "${gjob}" $'\n    timeout-minutes: 10\n')" yes
+check "F the gate's timeout is 25 minutes" "$(yn contains "${gjob}" $'\n    timeout-minutes: 25\n')" yes
 GATE_START=$'\n      - name: Require a Codex approval of the head, or a no-review change\n        run: |\n'
 GATE_END=$'other than the author (REVIEW_APPROVERS, ruling 590): $why" ;;\n          esac\n'   # v5.14.5: the true cause; v5.16.0: the allowlist
 extract gate "${WORKFLOW}" "${GATE_START}" "${GATE_END}" "the gate step"

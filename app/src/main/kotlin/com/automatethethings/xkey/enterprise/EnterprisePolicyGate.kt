@@ -16,6 +16,8 @@
 package com.automatethethings.xkey.enterprise
 
 import com.automatethethings.xkey.crypto.KeySecurityLevel
+import com.automatethethings.xkey.policy.PhonePolicy
+import java.security.cert.X509Certificate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
@@ -40,9 +42,20 @@ import kotlinx.coroutines.withContext
  * `OPERATION_DENIED` answer, with the requesting peer, so a refusal there is
  * never recorded twice.
  *
- * A null field locks nothing. An [EffectivePolicy.Unreadable] store fails
- * closed: no key is created, nothing is exported, synced or backed up, and
- * only the private sharing policy may be set.
+ * A null field locks nothing, with one exception: a policy in which
+ * `phone_allow_unprompted_read` is absent does not allow a read of the phone's
+ * own vault without a prompt ([allowsUnpromptedRead]). An
+ * [EffectivePolicy.Unreadable] store fails closed: no key is created, nothing
+ * is exported, synced or backed up, that read is not allowed, and only the
+ * private sharing policy may be set.
+ *
+ * [requiresApprovedAlgorithms] refuses nothing itself: it answers how a PIN or
+ * a vault passphrase is derived (`phone_require_approved_algorithms`). An
+ * unreadable store asks for the approved algorithm.
+ *
+ * [vaultFactorRule] refuses nothing itself: it answers which factors may open
+ * a desktop's vault. For an unreadable store that is the strict rule with no
+ * roots.
  */
 class EnterprisePolicyGate(
     private val policy: Flow<EffectivePolicy>,
@@ -51,6 +64,13 @@ class EnterprisePolicyGate(
 
     /** Why an operation is refused: the [field] that forbids it, the [reason] and the audit [operation]. */
     data class Refusal(val field: String, val reason: String, val operation: String)
+
+    /**
+     * Which factors may open a desktop's vault: every kind, or with
+     * [keyWithPin] only a key that is used with its PIN, as a maker under one
+     * of the [roots] states.
+     */
+    data class VaultFactorPolicy(val keyWithPin: Boolean, val roots: List<X509Certificate>)
 
     /**
      * Refuses creating a key of [algorithm] (the name the request uses, such
@@ -98,6 +118,9 @@ class EnterprisePolicyGate(
 
     /** The policy in force now; the store's first read may touch the Keystore, so it runs off the main thread. */
     suspend fun current(): EffectivePolicy = withContext(Dispatchers.IO) { policy.first() }
+
+    /** Whether the policy in force now asks for approved algorithms ([Companion.requiresApprovedAlgorithms]). */
+    suspend fun requiresApprovedAlgorithms(): Boolean = requiresApprovedAlgorithms(current())
 
     private fun refuseIf(refusal: Refusal?) {
         if (refusal == null) return
@@ -157,6 +180,47 @@ class EnterprisePolicyGate(
             EffectivePolicy.None -> false
             EffectivePolicy.Unreadable -> true
             is EffectivePolicy.Applied -> policy.policy.phone.phoneRequireStrongbox == true
+        }
+
+        /**
+         * True when [policy] requires PINs and vault passphrases to be derived
+         * with an approved algorithm, PBKDF2 (an unreadable policy does).
+         */
+        fun requiresApprovedAlgorithms(policy: EffectivePolicy): Boolean = when (policy) {
+            EffectivePolicy.None -> false
+            EffectivePolicy.Unreadable -> true
+            is EffectivePolicy.Applied -> policy.policy.phone.phoneRequireApprovedAlgorithms == true
+        }
+
+        /**
+         * True when [policy] lets the phone give a desktop an entry of the
+         * phone's own password vault without a prompt
+         * (`phone_allow_unprompted_read`). Without a policy the user decides,
+         * so it is allowed. Under a policy only the field `true` allows it:
+         * an absent field does not, and neither does an unreadable policy.
+         */
+        fun allowsUnpromptedRead(policy: EffectivePolicy): Boolean = when (policy) {
+            EffectivePolicy.None -> true
+            EffectivePolicy.Unreadable -> false
+            is EffectivePolicy.Applied -> policy.policy.phone.phoneAllowUnpromptedRead == true
+        }
+
+        /**
+         * Which factors may open a desktop's vault under [policy]
+         * (`vault_factor_rule`, `phone_vault_factor_roots`). Without a policy,
+         * and in one that does not set the field, every factor may. An
+         * unreadable policy may have held the strict rule, so the strict rule
+         * holds; its roots are not known, so there are none and no key can
+         * show that it is used with its PIN. The roots of a policy are
+         * returned whatever its rule is.
+         */
+        fun vaultFactorRule(policy: EffectivePolicy): VaultFactorPolicy = when (policy) {
+            EffectivePolicy.None -> VaultFactorPolicy(keyWithPin = false, roots = emptyList())
+            EffectivePolicy.Unreadable -> VaultFactorPolicy(keyWithPin = true, roots = emptyList())
+            is EffectivePolicy.Applied -> VaultFactorPolicy(
+                keyWithPin = policy.policy.phone.vaultFactorRule == PhonePolicy.VAULT_FACTOR_KEY_WITH_PIN,
+                roots = policy.policy.phone.phoneVaultFactorRoots.orEmpty(),
+            )
         }
 
         fun keyCreationRefusal(

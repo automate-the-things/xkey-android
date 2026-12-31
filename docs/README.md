@@ -1,6 +1,6 @@
 # xKey documentation
 
-> **Status: REFERENCE** · Scope: index of the folders in `docs/` · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: index of the folders in `docs/` · Last verified: 2026-12-27
 
 To install, build or pair the app, start with the [project README](../README.md).
 
@@ -18,6 +18,7 @@ implementation plan per issue, named by issue number.
 These pages are not SPEC features.
 
 - [architecture](architecture.md): the system context, the layers, the screens, the packages and the component map.
+- [threat-model](threat-model.md): the security properties of the product design, and what it trusts.
 - [storage](storage/architecture.md): the Room schema (version 16, declared in `XKeyDatabase.kt`), its migrations, and the DataStore and encrypted preference files.
 
 ## Pairing and transports
@@ -56,7 +57,7 @@ These pages are not SPEC features.
 ## Stores and sync
 
 - [oath](oath/architecture.md): TOTP and HOTP accounts, the `local.oath*` methods and QR import.
-- [password-vault](password-vault/architecture.md): the password store, its screen and its sync.
+- [password-vault](password-vault/architecture.md): the password store, the vault that locks it for each paired desktop, its screen and its sync.
 - [password-vault-rpcs](password-vault-rpcs/engineering.md): the `Password*` and `SealStore*` methods the desktop sends over USB.
 - [store-sync](store-sync/architecture.md): `SyncEngine`, `local.sync*` and `remote.sync*`.
 - [desktop-backup-store](desktop-backup-store/architecture.md): `local.createBackup` and `local.restoreBackup`.
@@ -68,7 +69,7 @@ These pages are not SPEC features.
 
 - [certificate-authority](certificate-authority/): [architecture](certificate-authority/architecture.md) (the local CA, profiles and lifecycle), [engineering](certificate-authority/engineering.md).
 - [trust-store-bootstrap](trust-store-bootstrap/architecture.md): fetching the platform CA bundle and verifying IDevID certificates.
-- [trusted-computing-enrollment](trusted-computing-enrollment/architecture.md): the TCG IAK and IDevID enrollment of a paired desktop's TPM, its refusals, and the `local.*` TPM methods answering `NOT_APPLICABLE`.
+- [trusted-computing-enrollment](trusted-computing-enrollment/architecture.md): the TCG IAK and IDevID enrollment of a paired desktop's TPM, the later check by a TPM quote, the refusals, and the `local.*` TPM methods answering `NOT_APPLICABLE`.
 
 ## Files and media
 
@@ -83,4 +84,4 @@ These pages are not SPEC features.
 - [development](development.md): the make targets, the devcontainer, the test layers, the device suites and the output locations.
 - [release-signing](release-signing/architecture.md): release signing credentials and the guard that refuses an unsigned release.
 - [licence-allowlist](licence-allowlist): the licences a dependency may have.
-- [play-store](play-store/owner-checklist.md): Google Play pre-release readiness: the owner checklist, the release versionCode mapping and target API, and the store listing, graphics, data-safety and privacy policy drafts.
+- [play-store](play-store/owner-checklist.md): Google Play pre-release readiness, from the owner checklist; [versioning](play-store/versioning.md) (the release versionCode mapping and target API), and the drafts of the [store listing](play-store/store-listing.md), its [graphics](play-store/graphics/README.md), the [data-safety form](play-store/data-safety.md) and the [privacy policy](play-store/privacy-policy.md).

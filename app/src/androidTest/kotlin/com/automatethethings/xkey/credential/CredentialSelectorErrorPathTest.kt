@@ -55,6 +55,7 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -85,6 +86,9 @@ import org.junit.runner.RunWith
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 @RunWith(AndroidJUnit4::class)
 class CredentialSelectorErrorPathTest {
+
+    @get:Rule
+    val shippedBrowserList = CredentialRequestFixtures.ShippedBrowserList()
 
     private val context: Context
         get() = ApplicationProvider.getApplicationContext()

@@ -138,6 +138,29 @@ class PolicyImportActivityTest {
         assertEquals(emptyList<Pair<Long, PolicySourceKind>>(), sink.applied)
     }
 
+    /** The last line of the confirmation of a policy with the payload member [extra]. */
+    private fun derivationShown(extra: String?): String {
+        pinSerial3()
+        val policy = if (extra == null) payload(4) else payload(4, extra = extra)
+        val activity = launch(sharedText(sign(policy, soKey)))
+        activity.awaitUntil { it.confirmDialog != null }
+        return activity.confirmDialog!!.message().substringAfterLast('\n')
+    }
+
+    @Test
+    fun `the derivation in force is shown`() {
+        assertEquals("PINs and vault passphrases: Argon2id", derivationShown(extra = null))
+    }
+
+    @Test
+    fun `PBKDF2 is shown as approved and its code as not validated`() {
+        assertEquals(
+            "PINs and vault passphrases: PBKDF2, required by your organization. Approved algorithm; " +
+                "the code that computes it is not a validated module",
+            derivationShown("\"phone_require_approved_algorithms\":true"),
+        )
+    }
+
     @Test
     fun `cancelling the dialog imports nothing`() {
         pinSerial3()

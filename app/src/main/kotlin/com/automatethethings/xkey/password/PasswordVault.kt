@@ -14,38 +14,39 @@
  */
 package com.automatethethings.xkey.password
 
+import com.automatethethings.xkey.pin.ApprovedDerivationException
 import com.automatethethings.xkey.pin.LockoutClock
-import com.automatethethings.xkey.pin.LockoutState
+import com.automatethethings.xkey.pin.PasswordKeyParams
 import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.pin.PinLockout
-import com.automatethethings.xkey.pin.SystemLockoutClock
 import com.automatethethings.xkey.settings.PinSettingsRepository
-import com.automatethethings.xkey.settings.VaultUnlockAttempts
-import kotlinx.coroutines.CoroutineDispatcher
+import java.io.File
+import java.io.IOException
+import java.nio.file.DirectoryIteratorException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.time.Instant
+import java.util.Base64
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.File
-import java.io.IOException
-import java.nio.file.Path
-import java.security.MessageDigest
-import java.security.SecureRandom
-import java.util.Base64
-import java.util.UUID
-import kotlin.coroutines.AbstractCoroutineContextElement
-import kotlin.coroutines.CoroutineContext
+import org.bouncycastle.util.encoders.Hex
 
 /** Base type for the password vault's typed refusals. */
 sealed class PasswordVaultException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
-/** The credential body is malformed. */
+/** The credential is malformed, or of a kind the vault does not take. */
 class VaultCredentialInvalidException(message: String) : PasswordVaultException(message)
 
-/** An unlock or lock arrived before any factor was enrolled. */
+/** The vault has no factor yet that could unlock it. */
 class VaultNotInitializedException : PasswordVaultException("password vault is not initialized")
 
 /**
@@ -54,20 +55,33 @@ class VaultNotInitializedException : PasswordVaultException("password vault is n
  */
 class VaultCredentialRejectedException : PasswordVaultException("password vault credential rejected")
 
-/** The vault is initialized and locked. */
+/** The vault is initialized and locked, or no desktop is confirmed yet. */
 class PasswordStoreLockedException : PasswordVaultException("password store is locked")
 
 /**
- * Too many failed unlocks: the vault refuses every credential, without
- * checking it, until the lockout ends. Carries no detail, as a PIN lockout
- * over USB need not tell a guesser when to resume.
+ * Too many failed unlocks and recoveries: the vault refuses every credential,
+ * without checking it, until the lockout ends. Carries no detail, as a PIN
+ * lockout over USB need not tell a guesser when to resume.
  */
 class VaultUnlockLockedOutException : PasswordVaultException("password vault unlock is locked out")
 
+/** The recovery factor was named where only an unlock factor is taken. */
+class VaultRecoveryFactorException :
+    PasswordVaultException("the recovery factor is changed and used through recovery only")
+
+/** The key is enrolled as a factor of this vault already. */
+class VaultKeyExistsException : PasswordVaultException("the key is already enrolled in the password vault")
+
+/** The vault has no factor with the given id. */
+class VaultFactorNotFoundException : PasswordVaultException("password vault factor not found")
+
+/** The factor is the last one that unlocks the vault. */
+class VaultLastFactorException : PasswordVaultException("the last factor of the password vault cannot be removed")
+
 /**
- * The enrolled factors exist but cannot be read. Never taken for "no factor
- * enrolled": that would open a locked store, so every gate fails closed and
- * the RPC answers INTERNAL_ERROR.
+ * The records or the counter of a vault exist but cannot be read. Never taken
+ * for "no factor enrolled" or "no failure": that would open a locked store or
+ * lift a lockout, so every gate fails closed and the RPC answers INTERNAL_ERROR.
  */
 class PasswordVaultFactorsUnreadableException(cause: Throwable) :
     PasswordVaultException("password vault factors cannot be read", cause)
@@ -80,211 +94,64 @@ class VaultUnlockLimits(
 )
 
 /**
- * Persistence for the vault's failed-unlock counter, and the thresholds that
- * counter is held to. The counter outlives a [PasswordVault] instance, so a
- * USB reconnect or an app restart does not reset it.
- */
-interface VaultUnlockAttemptStore {
-
-    /** The thresholds: the PIN's own. */
-    suspend fun limits(): VaultUnlockLimits
-
-    /** The persisted counter. */
-    suspend fun read(): VaultUnlockAttempts
-
-    /** Replaces the persisted counter. */
-    suspend fun write(attempts: VaultUnlockAttempts)
-}
-
-/**
- * [VaultUnlockAttemptStore] backed by the PIN settings DataStore: the counter
- * is persisted beside the PIN counters, and the thresholds are the PIN's
- * configured `maxPinAttempts` and `lockoutDurationSeconds`.
- */
-class PinSettingsVaultUnlockAttemptStore(
-    private val repository: PinSettingsRepository
-) : VaultUnlockAttemptStore {
-
-    override suspend fun limits(): VaultUnlockLimits {
-        val settings = repository.getSettings()
-        return VaultUnlockLimits(settings.maxPinAttempts, settings.lockoutDurationSeconds, settings.backoffEnabled)
-    }
-
-    override suspend fun read(): VaultUnlockAttempts = repository.getVaultUnlockAttempts()
-
-    override suspend fun write(attempts: VaultUnlockAttempts) = repository.updateVaultUnlockAttempts(attempts)
-}
-
-/**
- * One enrolled vault factor as the phone persists it.
+ * What may be told about an enrolled factor. The salt, the wrap and the nonce
+ * of its [VaultFactorRecord] are not among it.
  *
- * Only passphrase factors exist on the phone today: [verifier] is the
- * Argon2id hash of the passphrase under [salt], never the passphrase itself.
+ * @property keyAlgorithm How a key factor's secret was sealed to its key, see [VaultKeySeal].
+ * @property keyChallenge What the holder of the private key derives the unlock
+ *   secret from, in base64; null for a factor without a key. Not a secret.
+ * @property keyCheck What that secret is compared with before it is sent, in
+ *   base64; null for a factor without a key. Not a secret.
  */
-class PasswordVaultFactorRecord(
+data class VaultFactorInfo(
     val id: String,
-    val factor: String,
+    val type: String,
     val label: String?,
-    val createdAt: Long,
-    val salt: ByteArray,
-    val verifier: ByteArray
+    val createdAt: Instant,
+    val keyFingerprint: String?,
+    val keyAlgorithm: String?,
+    val keyChallenge: String?,
+    val keyCheck: String?,
+    val keyRef: VaultKeyRef?,
+    val certificateSubject: String?
 ) {
-    internal companion object {
-        const val SALT_SIZE = 16
-
-        /** The output size of [Argon2PassphraseHasher]. */
-        const val VERIFIER_SIZE = 32
-    }
-}
-
-/** Persistence for enrolled vault factors. */
-interface PasswordVaultFactorStore {
-
-    /**
-     * Every enrolled factor, oldest first: empty only when none is enrolled.
-     *
-     * @throws PasswordVaultFactorsUnreadableException if the factors cannot be read.
-     */
-    suspend fun list(): List<PasswordVaultFactorRecord>
-
-    /**
-     * Appends an enrolled factor. If [record] is stored already, this only
-     * makes it durable.
-     *
-     * @throws PasswordVaultFactorsUnreadableException if the stored factors cannot be read; nothing is added.
-     * @throws IOException if [record] may not be durable, or if another factor
-     *   is stored under its id; then nothing is added. After a failure
-     *   [record] can already be stored, so the vault can be initialized.
-     *   Calling again with the same record is safe.
-     */
-    suspend fun add(record: PasswordVaultFactorRecord)
-}
-
-/**
- * [PasswordVaultFactorStore] backed by one JSON file, `factors.json`, in [dir]
- * (app-private storage, like the PIN verifiers in `PinSettings`). Writes go to a
- * temporary file first and are renamed into place, so a crash mid-write leaves
- * the previous list intact; an added factor is durable once [add] returns.
- *
- * @param syncDirectory makes a directory's entries durable, or throws an [IOException].
- */
-class FilePasswordVaultFactorStore internal constructor(
-    dir: File,
-    private val syncDirectory: (Path) -> Unit
-) : PasswordVaultFactorStore {
-
-    /** The store in [dir], whose writes are synced to the disk. */
-    constructor(dir: File) : this(dir, VaultFiles::syncDirectory)
-
-    // Absolute, so that it has the parent its own entry is synced in.
-    private val directory: Path = dir.toPath().toAbsolutePath()
-
-    private val file: Path = directory.resolve("factors.json")
-
-    override suspend fun list(): List<PasswordVaultFactorRecord> = withContext(Dispatchers.IO) {
-        try {
-            val array = VaultFiles.readArray(file)
-            // Nothing writes an empty list, and it would read as "no factor yet".
-            if (array.length() == 0) throw IOException("vault factor list is empty")
-            (0 until array.length()).map { index ->
-                read(array.opt(index) as? JSONObject ?: throw IOException("vault factor record is not an object"))
-            }
-        } catch (e: java.nio.file.NoSuchFileException) {
-            // Only a file that is not there means "no factor yet". File.exists()
-            // also answers false when the lookup itself fails, which would read a
-            // locked vault as uninitialized.
-            emptyList()
-        } catch (e: IOException) {
-            throw PasswordVaultFactorsUnreadableException(e)
-        }
-    }
-
-    /**
-     * Adds [record] to the stored ones. If it is among them already, the file
-     * stays as it is and only the directories are synced.
-     *
-     * @throws PasswordVaultFactorsUnreadableException if those cannot be read; the file stays as it is.
-     * @throws IOException if another factor is stored under the id of
-     *   [record]; the file stays as it is. Also if the new list may not be
-     *   durable: the old one stays, unless only the last sync failed. Then the
-     *   new one is in place, so the vault can be initialized. Calling again
-     *   with the same record is safe.
-     */
-    override suspend fun add(record: PasswordVaultFactorRecord) {
-        val stored = list()
-        val sameId = stored.filter { it.id == record.id }
-        if (sameId.any { !sameContent(it, record) }) {
-            throw IOException("vault factor record: another factor is stored under its id")
-        }
-        withContext(Dispatchers.IO) {
-            if (sameId.isNotEmpty()) {
-                VaultFiles.createDirectories(directory, outermost = directory, syncDirectory)
-                syncDirectory(directory)
-                return@withContext
-            }
-            val records = stored + record
-            val array = JSONArray()
-            records.forEach { r ->
-                array.put(
-                    JSONObject().apply {
-                        put("id", r.id)
-                        put("factor", r.factor)
-                        if (r.label != null) put("label", r.label)
-                        put("created_at", r.createdAt)
-                        put("salt", Base64.getEncoder().encodeToString(r.salt))
-                        put("verifier", Base64.getEncoder().encodeToString(r.verifier))
-                    }
-                )
-            }
-            VaultFiles.createDirectories(directory, outermost = directory, syncDirectory)
-            VaultFiles.replace(
-                file,
-                directory.resolve("factors.json.tmp"),
-                array.toString().toByteArray(Charsets.UTF_8),
-                syncDirectory
-            )
-        }
-    }
-
-    /** Whether two records of one id are the same factor. */
-    private fun sameContent(a: PasswordVaultFactorRecord, b: PasswordVaultFactorRecord) =
-        a.factor == b.factor &&
-            a.label == b.label &&
-            a.createdAt == b.createdAt &&
-            a.salt.contentEquals(b.salt) &&
-            a.verifier.contentEquals(b.verifier)
-
-    /** A damaged field makes the file unreadable: a later unlock would take it for a wrong passphrase. */
-    private fun read(json: JSONObject) = PasswordVaultFactorRecord(
-        id = json.requiredText("id"),
-        factor = json.requiredText("factor")
-            .also { if (it != PasswordVaultCredential.FACTOR_PASSPHRASE) throw malformedField("factor") },
-        label = json.optionalText("label"),
-        createdAt = when (val millis = json.opt("created_at")) {
-            is Int -> millis.toLong()
-            is Long -> millis
-            else -> throw malformedField("created_at")
-        },
-        salt = json.requiredBytes("salt", PasswordVaultFactorRecord.SALT_SIZE),
-        verifier = json.requiredBytes("verifier", PasswordVaultFactorRecord.VERIFIER_SIZE)
+    internal constructor(record: VaultFactorRecord) : this(
+        id = record.id,
+        type = record.type,
+        label = record.label,
+        createdAt = record.createdAt,
+        keyFingerprint = record.key?.fingerprint,
+        keyAlgorithm = record.key?.algorithm,
+        keyChallenge = record.key?.challenge?.let(Base64.getEncoder()::encodeToString),
+        keyCheck = record.key?.check?.let(Base64.getEncoder()::encodeToString),
+        keyRef = record.key?.ref,
+        certificateSubject = record.key?.certificateSubject
     )
 }
 
-/** Derives a passphrase verifier. A seam so tests can stand in a fast hasher. */
-fun interface PassphraseHasher {
-    fun hash(passphrase: String, salt: ByteArray): ByteArray
-}
+/**
+ * The state of one desktop's vault.
+ *
+ * @property initialized Whether a factor that unlocks the vault is enrolled.
+ * @property unlocked Whether the vault is open in this session.
+ * @property factors The factors, the recovery factor included, oldest first;
+ *   empty if the vault is not initialized.
+ */
+data class VaultStatus(val initialized: Boolean, val unlocked: Boolean, val factors: List<VaultFactorInfo>)
 
 /**
- * Argon2id with the parameters [com.automatethethings.xkey.pin.PinHasher]
- * uses (64 MiB, 3 iterations, 4 lanes, 32-byte output), without the PIN
- * length rule, which does not apply to a passphrase. Derived through Bouncy
- * Castle's Argon2 (Argon2id version 1.3) in [PinHasher.derive], which runs
- * one derivation at a time and turns a heap that cannot hold the matrix into
- * [com.automatethethings.xkey.pin.Argon2MemoryException].
+ * A new factor, and the new recovery code if the call made one. The code is
+ * shown once and is stored nowhere; whoever receives it zeroes it.
  */
-object Argon2PassphraseHasher : PassphraseHasher {
-    override fun hash(passphrase: String, salt: ByteArray): ByteArray =
+class VaultEnrollment(val factor: VaultFactorInfo, val recoveryCode: CharArray?)
+
+/**
+ * Argon2id of a passphrase, with the parameters
+ * [com.automatethethings.xkey.pin.PinHasher] uses (64 MiB, 3 iterations, 4
+ * lanes, 32-byte output) and without the PIN's length rule.
+ */
+object Argon2PassphraseHasher {
+    fun hash(passphrase: String, salt: ByteArray): ByteArray =
         PinHasher.derive(passphrase.toByteArray(Charsets.UTF_8), salt, "vault passphrase verifier")
 }
 
@@ -306,209 +173,651 @@ class SessionPasswordVault(val vault: PasswordVault) : AbstractCoroutineContextE
  *
  * Under a [SessionPasswordVault] the store is locked exactly when that vault
  * is. Without one (BLE, TCP, a phone-initiated sync) no credential can have
- * unlocked anything, so the store is locked once any factor is enrolled. With
- * no factor enrolled the store is open, as before the vault existed. Nothing
- * is hashed, so a locked refusal costs no Argon2id.
+ * unlocked anything, so the store is locked once any desktop's vault has a
+ * factor. With no factor in any vault the store is open. Nothing is derived,
+ * so a locked refusal costs no Argon2id.
  *
  * @throws PasswordStoreLockedException if the store is locked.
- * @throws PasswordVaultFactorsUnreadableException if the enrolled factors
- *   cannot be read: whether the store is locked is unknown, so it stays shut.
+ * @throws PasswordVaultFactorsUnreadableException if the factors cannot be
+ *   read: whether the store is locked is unknown, so it stays shut.
  */
-suspend fun requirePasswordStoreUnlocked(factors: PasswordVaultFactorStore) {
+suspend fun requirePasswordStoreUnlocked(vaults: PasswordVaults) {
     val vault = currentCoroutineContext()[SessionPasswordVault]?.vault
-    val locked = vault?.isLocked() ?: factors.list().isNotEmpty()
+    val locked = vault?.isLocked() ?: vaults.anyHasFactor()
     if (locked) throw PasswordStoreLockedException()
 }
 
-/**
- * The phone's per-user password vault: the lock in front of the password store.
- *
- * Stored passwords are encrypted with a Keystore key (see [PasswordRepository]);
- * that key never leaves the TEE and is not derived from any factor. What the
- * vault adds is the gate: once a factor is enrolled the store is locked until
- * a credential for an enrolled factor unlocks it. Before any enrollment the
- * vault is uninitialized, unlock and lock answer [VaultNotInitializedException],
- * and the store stays usable as it was before the vault existed.
- *
- * The unlocked state lives in memory only, per instance: a new USB session
- * starts locked.
- *
- * Factors: only the passphrase factor can be enrolled on the phone
- * ([enrollPassphrase]). A passkey or key factor credential is parsed and
- * checked for shape, but no such factor can be enrolled here yet, so it
- * unwraps nothing and is rejected.
- *
- * Unlock attempts are limited by the PIN's lockout rule ([PinLockout]) with
- * the PIN's thresholds, through [attempts]: once the consecutive failures
- * reach the limit, unlocks are refused for the lockout duration without
- * hashing anything, measured on the monotonic clock so a wall-clock change
- * neither ends nor extends it. With the PIN's backoff each later lockout
- * doubles (capped at [PinLockout.MAX_LOCKOUT_MS]); the vault is never blocked
- * for good, since nothing could reset it without losing its contents. The
- * counter is persisted and only a successful unlock clears it.
- *
- * A verifier is derived on [hashDispatcher], never on the caller's thread:
- * Argon2id takes seconds and may wait for the process-wide derivation lock,
- * so an unlock or enrol called from the main thread would freeze the UI.
- *
- * @param clock The PIN lockout's monotonic time base.
- * @param hashDispatcher Where passphrase verifiers are derived.
- */
-class PasswordVault(
-    private val factors: PasswordVaultFactorStore,
-    private val attempts: VaultUnlockAttemptStore,
-    private val hasher: PassphraseHasher = Argon2PassphraseHasher,
-    private val random: SecureRandom = SecureRandom(),
-    private val clock: LockoutClock = SystemLockoutClock(),
-    private val hashDispatcher: CoroutineDispatcher = Dispatchers.Default
+/** One lock per subject for the whole process: a new USB attach builds a new [PasswordVault] of the same records. */
+private val subjectLocks = ConcurrentHashMap<String, Mutex>()
+
+private fun lockOf(subject: String): Mutex = subjectLocks.computeIfAbsent(subject) { Mutex() }
+
+/** Whether this factor unlocks the vault: every one does but the recovery factor. */
+private val VaultFactorRecord.unlocks: Boolean get() = type != PasswordVaultCredential.FACTOR_RECOVERY
+
+/** The vaults of all desktops, for what asks about them without being one's session. */
+class PasswordVaults internal constructor(
+    private val root: File,
+    private val keyring: (subject: String) -> VaultKeyring
 ) {
-    companion object {
-        /**
-         * The factor store's directory under the app's `filesDir`. The service
-         * that builds the USB session's vault names the same directory
-         * (`XKeyGattService.PASSWORD_VAULT_DIR`); the two must stay equal.
-         */
-        const val FACTOR_DIR = "password_vault"
-
-        /**
-         * Serializes the counter's read-modify-write across every vault
-         * instance, as `PinManager`'s PIN state mutex does for the PINs.
-         */
-        private val attemptsMutex = Mutex()
-    }
-
-    private val mutex = Mutex()
-
-    @Volatile
-    private var unlocked = false
-
-    /** Whether any factor is enrolled. */
-    suspend fun isInitialized(): Boolean = factors.list().isNotEmpty()
-
-    /** Whether a credential has unlocked the vault in this session. */
-    fun isUnlocked(): Boolean = unlocked
-
-    /** Whether the store is gated: initialized and not unlocked. */
-    suspend fun isLocked(): Boolean = !unlocked && isInitialized()
+    /** The vaults under the app's [filesDir]. */
+    constructor(filesDir: File) : this(
+        File(filesDir, PasswordVault.VAULTS_DIR),
+        { subject -> PasswordVault.keyringOf(filesDir, subject) }
+    )
 
     /**
-     * Unlocks the vault with [credential].
+     * Whether any desktop's vault has a factor that unlocks it. A missing or
+     * empty root is no vault, and an entry that is not named like a subject is
+     * not one either.
      *
-     * @throws VaultUnlockLockedOutException if too many unlocks have failed and
-     *   the lockout has not ended. The credential is not checked.
-     * @throws VaultNotInitializedException if no factor is enrolled.
-     * @throws VaultCredentialRejectedException if the credential matches no
-     *   enrolled factor. The vault stays locked and the failure is counted.
+     * @throws PasswordVaultFactorsUnreadableException if the root, or a vault
+     *   met before one with a factor, cannot be read.
      */
-    suspend fun unlock(credential: PasswordVaultCredential) = mutex.withLock {
-        attemptsMutex.withLock {
-            val counter = attempts.read()
-            val limits = attempts.limits()
-            val policy = PinLockout.Policy(
-                maxAttempts = limits.maxAttempts,
-                lockoutDurationSeconds = limits.lockoutDurationSeconds,
-                backoff = limits.backoffEnabled,
-                // A permanent block would lose the vault's contents for good:
-                // no other credential can reset it.
-                permanentBlock = false
-            )
-            val state = PinLockout.fromStored(
-                failedAttempts = counter.failedAttempts,
-                remainingMs = counter.remainingMs,
-                anchorElapsedMs = counter.anchorElapsedMs,
-                anchorBootId = counter.anchorBootId,
-                legacyLockedUntil = counter.lockedUntil,
-                wallNow = clock.currentTimeMillis()
-            )
-            if (PinLockout.isLocked(state, policy, clock)) {
-                val reanchored = PinLockout.reanchor(state, clock)
-                if (reanchored != state) attempts.write(counterOf(reanchored, policy))
-                throw VaultUnlockLockedOutException()
+    suspend fun anyHasFactor(): Boolean = subjects().any { subject ->
+        lockOf(subject).withLock { keyring(subject).list().any { it.unlocks } }
+    }
+
+    private suspend fun subjects(): List<String> = withContext(Dispatchers.IO) {
+        try {
+            Files.newDirectoryStream(root.toPath()).use { entries ->
+                entries.map { it.fileName.toString() }.filter(::isVaultSubject)
             }
-            val enrolled = factors.list()
-            if (enrolled.isEmpty()) throw VaultNotInitializedException()
-            val matched = when (credential) {
-                is PasswordVaultCredential.Passphrase -> enrolled
-                    .filter { it.factor == PasswordVaultCredential.FACTOR_PASSPHRASE }
-                    .any { MessageDigest.isEqual(verifierOf(credential.passphrase, it.salt), it.verifier) }
-                // No passkey or key factor can be enrolled on the phone yet.
-                is PasswordVaultCredential.Passkey -> false
-                is PasswordVaultCredential.Key -> false
+        } catch (e: NoSuchFileException) {
+            emptyList()
+        } catch (e: IOException) {
+            throw PasswordVaultFactorsUnreadableException(e)
+        } catch (e: DirectoryIteratorException) {
+            throw PasswordVaultFactorsUnreadableException(e)
+        }
+    }
+}
+
+/**
+ * One desktop's password vault for one USB session.
+ *
+ * The vault is a random data key (DEK), wrapped once per enrolled factor on a
+ * [VaultKeyring]; any factor opens it. This class holds the open DEK, in
+ * memory only and per instance, so that a new session starts locked. While a
+ * vault has a factor and is locked, the password store refuses the session.
+ *
+ * The desktop is named by [bind] with the static key its Noise handshake
+ * proved. Until then nothing is read or written: [isLocked] is true and every
+ * other call throws [PasswordStoreLockedException]. Neither the records nor
+ * the counter of one desktop are within reach of another.
+ *
+ * A vault has a recovery factor beside the ones that unlock it. Its code is
+ * made at the first enrollment and at every recovery, and returned once. A
+ * vault that has recovery records only is what an interrupted first
+ * enrollment leaves: it counts as not initialized, and the next first
+ * enrollment removes them once its own records are written.
+ *
+ * New records are written before an old one is removed, and a call succeeds
+ * only when the removal is durable, so that no restart brings the old
+ * credential back. If a write or the removal fails, the old record is put back
+ * and the new ones are taken back, so that the same call can be made again. If the
+ * process dies between two writes, a factor too many is left, never one too
+ * few; a key left enrolled that way is refused by the same call with
+ * [VaultKeyExistsException], and unlocks the vault.
+ *
+ * Unlocks and recoveries share one counter per desktop ([VaultAttempts]), held
+ * to the PIN's lockout rule ([PinLockout]) with the PIN's thresholds: once the
+ * consecutive failures reach the limit, both are refused for the lockout
+ * duration without deriving anything, measured on the monotonic clock so a
+ * wall-clock change neither ends nor extends it. With the PIN's backoff each
+ * later lockout doubles (capped at [PinLockout.MAX_LOCKOUT_MS]); the vault is
+ * never blocked for good, since nothing could reset it without losing its
+ * contents. Only a success clears the counter. Only a wrong credential counts:
+ * a malformed one, an unreadable store or a cancellation does not. The failure
+ * is on disk before the credential is checked and is taken back when it was
+ * none, so an attempt that cannot be counted is refused unchecked, and a
+ * process that dies during the check costs the user one attempt.
+ *
+ * [close] ends the vault with its session, and it does not open again.
+ *
+ * While the organization's policy asks for approved algorithms, a passphrase
+ * factor's key is derived with PBKDF2 (version 2 of [PasswordKeyParams]): in
+ * every new record, and in the record of an Argon2id factor from the first
+ * unlock with its passphrase on. That unlock replaces the record, under its id
+ * and with the same data key, before the vault opens. Key factors and the
+ * recovery code derive nothing with either.
+ *
+ * All calls on one desktop's vault run one after the other, across instances.
+ * A credential or code passed in stays the caller's to zero.
+ */
+class PasswordVault internal constructor(
+    attempts: VaultAttempts,
+    limits: suspend () -> VaultUnlockLimits,
+    clock: LockoutClock,
+    private val approvedRequired: suspend () -> Boolean = { false },
+    private val keyring: (subject: String) -> VaultKeyring
+) {
+    /**
+     * The vault kept under the app's [filesDir], held to the PIN lockout of
+     * [settings]. [approvedRequired] tells whether the organization's policy
+     * asks for approved algorithms, and is asked at each derivation.
+     */
+    constructor(filesDir: File, settings: PinSettingsRepository, approvedRequired: suspend () -> Boolean) : this(
+        attempts = VaultAttempts(File(filesDir, ATTEMPTS_DIR)),
+        limits = {
+            settings.getSettings()
+                .let { VaultUnlockLimits(it.maxPinAttempts, it.lockoutDurationSeconds, it.backoffEnabled) }
+        },
+        clock = settings.lockoutClock,
+        approvedRequired = approvedRequired,
+        keyring = { subject -> keyringOf(filesDir, subject) }
+    )
+
+    /** The desktop this vault belongs to. */
+    private class Owner(val subject: String, val keyring: VaultKeyring) {
+        val lock: Mutex = lockOf(subject)
+    }
+
+    @Volatile
+    private var owner: Owner? = null
+
+    private val lockout = VaultLockout(attempts, limits, clock)
+
+    private val dekMonitor = Any()
+
+    /** The open data key; null while locked. Guarded by [dekMonitor]. */
+    private var dek: ByteArray? = null
+
+    /** Whether [close] was called. Guarded by [dekMonitor]. */
+    private var closed = false
+
+    /**
+     * Makes this the vault of the desktop with the Noise static key
+     * [peerStaticKey]. Reads and writes nothing. The same key again changes nothing.
+     *
+     * @throws IllegalStateException if it is another desktop's already, and stays so.
+     * @throws IllegalArgumentException if the key is not 32 bytes long.
+     */
+    @Synchronized
+    fun bind(peerStaticKey: ByteArray) {
+        val subject = subjectOf(peerStaticKey)
+        val bound = owner
+        check(bound == null || bound.subject == subject) { "the password vault belongs to another desktop" }
+        if (bound == null) owner = Owner(subject, keyring(subject))
+    }
+
+    /** Whether a credential has unlocked the vault in this session. */
+    fun isUnlocked(): Boolean = synchronized(dekMonitor) { dek != null }
+
+    /**
+     * Whether the store is gated: the vault is not bound yet or is closed, or
+     * it is initialized and not unlocked. The entries are in one store for all
+     * desktops, and no request enrolls a factor yet, so a desktop without a
+     * factor sees them as before.
+     *
+     * An unlocked vault is told without reading its records. A vault that is
+     * closed while this waits for the lock or for the records is locked.
+     *
+     * @throws PasswordVaultFactorsUnreadableException if that cannot be told.
+     */
+    suspend fun isLocked(): Boolean {
+        val owner = owner ?: return true
+        lockedWithoutRecords()?.let { return it }
+        return owner.lock.withLock {
+            lockedWithoutRecords() ?: run {
+                val hasFactor = owner.keyring.list().any { it.unlocks }
+                // Asked again: a close does not wait for the lock.
+                lockedWithoutRecords() ?: hasFactor
             }
-            if (!matched) {
-                attempts.write(counterOf(PinLockout.recordFailure(state, policy, clock), policy))
-                throw VaultCredentialRejectedException()
-            }
-            if (counter != VaultUnlockAttempts()) attempts.write(VaultUnlockAttempts())
-            unlocked = true
         }
     }
 
-    /** The persisted counter of [state], with its informational wall-clock deadline. */
-    private fun counterOf(state: LockoutState, policy: PinLockout.Policy) = VaultUnlockAttempts(
-        failedAttempts = state.failedAttempts,
-        lockedUntil = PinLockout.displayDeadline(state, policy, clock),
-        remainingMs = state.remainingMs,
-        anchorElapsedMs = state.anchorElapsedMs,
-        anchorBootId = state.anchorBootId
-    )
+    /** Whether the vault is locked, from one view of its state; null if its records decide. */
+    private fun lockedWithoutRecords(): Boolean? = synchronized(dekMonitor) {
+        when {
+            closed -> true
+            dek != null -> false
+            else -> null
+        }
+    }
+
+    /**
+     * The vault's state and what may be told about its factors.
+     *
+     * @throws PasswordStoreLockedException if the vault is not bound.
+     * @throws PasswordVaultFactorsUnreadableException if the factors cannot be read.
+     */
+    suspend fun status(): VaultStatus = serialised { owner ->
+        val records = owner.keyring.list()
+        val initialized = records.any { it.unlocks }
+        VaultStatus(
+            initialized = initialized,
+            unlocked = isUnlocked(),
+            factors = if (initialized) records.map { VaultFactorInfo(it) } else emptyList()
+        )
+    }
+
+    /**
+     * Enrolls a factor. The first one makes the data key, opens the vault and
+     * comes with the recovery code; a later one needs the vault open.
+     *
+     * @throws PasswordStoreLockedException if the vault is not bound, or has a factor and is locked.
+     * @throws VaultCredentialInvalidException if the credential cannot be enrolled.
+     * @throws VaultRecoveryFactorException if it names the recovery factor.
+     * @throws VaultKeyExistsException if its key is enrolled.
+     * @throws PasswordVaultFactorsUnreadableException if the factors cannot be read; nothing changes.
+     * @throws IOException if the factor could not be stored.
+     */
+    suspend fun enroll(credential: PasswordVaultCredential): VaultEnrollment = serialised { owner ->
+        val fingerprint = requireEnrollable(credential)
+        val records = owner.keyring.list()
+        if (records.none { it.unlocks }) return@serialised enrollFirst(owner.keyring, credential, records)
+        withOpenDek(records) { dek ->
+            requireNewKey(fingerprint, records)
+            val factor = owner.keyring.wrap(dek, credential, newRecordVersion())
+            owner.keyring.exchange(added = listOf(factor))
+            VaultEnrollment(VaultFactorInfo(factor), recoveryCode = null)
+        }
+    }
+
+    /** The recovery record goes first: a vault with a factor and no recovery code never exists. */
+    private suspend fun enrollFirst(
+        keyring: VaultKeyring,
+        credential: PasswordVaultCredential,
+        abandoned: List<VaultFactorRecord>
+    ): VaultEnrollment {
+        val newDek = ByteArray(VaultKeyring.DEK_SIZE).also { SecureRandom().nextBytes(it) }
+        try {
+            return withNewRecoveryCode(keyring, newDek) { recovery ->
+                val factor = keyring.wrap(newDek, credential, newRecordVersion())
+                withContext(NonCancellable) {
+                    keyring.exchange(added = listOf(recovery, factor))
+                    open(newDek)
+                    keyring.removeUnneeded(abandoned)
+                }
+                factor
+            }
+        } finally {
+            newDek.fill(0)
+        }
+    }
+
+    /**
+     * Replaces the factor [id] by a new one of the same type, under a new id.
+     *
+     * @throws PasswordStoreLockedException if the vault is not bound or is locked.
+     * @throws VaultNotInitializedException if no factor is enrolled.
+     * @throws VaultFactorNotFoundException if the vault has no factor [id].
+     * @throws VaultRecoveryFactorException if [id] or [credential] is the recovery factor.
+     * @throws VaultCredentialInvalidException if the credential cannot be enrolled or is of another type.
+     * @throws VaultKeyExistsException if its key is enrolled as another factor.
+     * @throws PasswordVaultFactorsUnreadableException if the factors cannot be read; nothing changes.
+     * @throws IOException if the new factor could not be stored, or the removal
+     *   of the old one not be made durable; the old one stays. If it cannot be
+     *   put back, the new one stays.
+     */
+    suspend fun rotate(id: String, credential: PasswordVaultCredential): VaultFactorInfo = serialised { owner ->
+        val fingerprint = requireEnrollable(credential)
+        val records = owner.keyring.list()
+        withOpenDek(records) { dek ->
+            val old = unlockFactor(id, records)
+            if (old.type != credential.factor) {
+                throw VaultCredentialInvalidException("the new credential must be of the factor's type, ${old.type}")
+            }
+            requireNewKey(fingerprint, records - old)
+            val factor = owner.keyring.wrap(dek, credential, newRecordVersion())
+            owner.keyring.exchange(added = listOf(factor), replaced = old)
+            VaultFactorInfo(factor)
+        }
+    }
+
+    /**
+     * Removes the factor [id]. The vault stays open.
+     *
+     * @throws PasswordStoreLockedException if the vault is not bound or is locked.
+     * @throws VaultNotInitializedException if no factor is enrolled.
+     * @throws VaultFactorNotFoundException if the vault has no factor [id].
+     * @throws VaultRecoveryFactorException if [id] is the recovery factor.
+     * @throws VaultLastFactorException if no other factor would unlock the vault.
+     * @throws PasswordVaultFactorsUnreadableException if the factors cannot be read; nothing changes.
+     * @throws IOException if the removal could not be made durable; the factor
+     *   stays, unless it cannot be put back either.
+     */
+    suspend fun removeFactor(id: String) {
+        serialised { owner ->
+            val records = owner.keyring.list()
+            withOpenDek(records) {
+                val factor = unlockFactor(id, records)
+                if (records.count { it.unlocks } == 1) throw VaultLastFactorException()
+                owner.keyring.exchange(added = emptyList(), replaced = factor)
+            }
+        }
+    }
+
+    /**
+     * Opens the vault with the recovery [code], enrolls [credential] as a new
+     * factor and replaces the code: [code] opens nothing afterwards. The other
+     * factors stay. The counter is cleared once that is stored: a call that
+     * fails after [code] matched leaves the counter as it was, and one whose
+     * recovery is stored succeeds even if the counter cannot be cleared.
+     *
+     * @throws PasswordStoreLockedException if the vault is not bound.
+     * @throws VaultCredentialInvalidException if the credential cannot be
+     *   enrolled, or [code] is not 32 base32 digits once
+     *   [VaultRecoveryCode.normalize] has read it. No key is derived and
+     *   nothing is counted.
+     * @throws VaultRecoveryFactorException if it names the recovery factor.
+     * @throws VaultNotInitializedException if no factor is enrolled.
+     * @throws VaultUnlockLockedOutException if the lockout has not ended. The code is not tried.
+     * @throws VaultCredentialRejectedException if [code] is not the vault's. The failure is counted.
+     * @throws VaultKeyExistsException if the credential's key is enrolled.
+     * @throws PasswordVaultFactorsUnreadableException if the factors or the
+     *   counter cannot be read; nothing changes.
+     * @throws IOException if the new records could not be stored, or the removal
+     *   of the used one not be made durable; [code] stays valid. If its record
+     *   cannot be put back, the new factor stays.
+     */
+    suspend fun recover(code: CharArray, credential: PasswordVaultCredential): VaultEnrollment = serialised { owner ->
+        val fingerprint = requireEnrollable(credential)
+        val secret = VaultRecoveryCode.normalize(code)
+        try {
+            if (!VaultRecoveryCode.isWellFormed(secret)) {
+                throw VaultCredentialInvalidException(
+                    "the recovery code is not ${VaultRecoveryCode.CODE_DIGITS} base32 digits"
+                )
+            }
+            recoverWith(owner, secret, credential, fingerprint)
+        } finally {
+            secret.fill(0)
+        }
+    }
+
+    /** [recover] with the code's well-formed [secret], which stays the caller's to zero. */
+    private suspend fun recoverWith(
+        owner: Owner,
+        secret: ByteArray,
+        credential: PasswordVaultCredential,
+        fingerprint: String?
+    ): VaultEnrollment {
+        val records = owner.keyring.list()
+        if (records.none { it.unlocks }) throw VaultNotInitializedException()
+        val recoveries = records.filterNot { it.unlocks }
+        var used: VaultFactorRecord? = null
+        return lockout.attempt(
+            owner.subject,
+            evaluate = {
+                firstOpened(recoveries) { record ->
+                    owner.keyring.unwrapRecovery(record, secret).also { used = record }
+                }
+            },
+            accepted = { dek, clear ->
+                requireNewKey(fingerprint, records)
+                withNewRecoveryCode(owner.keyring, dek) { recovery ->
+                    val factor = owner.keyring.wrap(dek, credential, newRecordVersion())
+                    withContext(NonCancellable) {
+                        owner.keyring.exchange(added = listOf(factor, recovery), replaced = used)
+                        open(dek)
+                        owner.keyring.removeUnneeded(recoveries.filterNot { it.id == used?.id })
+                        try {
+                            clear()
+                        } catch (e: IOException) {
+                            // The recovery is stored, and its code must reach the user.
+                            Unit
+                        }
+                    }
+                    factor
+                }
+            }
+        )
+    }
+
+    /**
+     * Unlocks the vault with [credential]. On an open vault it is checked like
+     * any other, and a wrong one leaves the vault open.
+     *
+     * Under a policy that asks for approved algorithms, the record of an
+     * Argon2id passphrase factor that opens is replaced first. If it cannot
+     * be, the call fails uncounted and opens nothing, and the same passphrase
+     * opens the factor at the next call.
+     *
+     * @throws PasswordStoreLockedException if the vault is not bound.
+     * @throws VaultRecoveryFactorException if the credential names the recovery factor. Nothing is counted.
+     * @throws VaultCredentialInvalidException if it is not an unlock credential of a type the vault takes.
+     * @throws VaultUnlockLockedOutException if the lockout has not ended. The credential is not checked.
+     * @throws VaultNotInitializedException if no factor is enrolled.
+     * @throws VaultCredentialRejectedException if the credential opens no
+     *   enrolled factor. The failure is counted.
+     * @throws PasswordVaultFactorsUnreadableException if the factors or the counter cannot be read.
+     * @throws ApprovedDerivationException if the phone's own PBKDF2 fails. Nothing is counted.
+     */
+    suspend fun unlock(credential: PasswordVaultCredential) = serialised { owner ->
+        requireUnlockBody(credential)
+        val approved = approvedRequired()
+        var used: VaultFactorRecord? = null
+        lockout.attempt(
+            owner.subject,
+            evaluate = {
+                val factors = owner.keyring.list().filter { it.unlocks }
+                if (factors.isEmpty()) throw VaultNotInitializedException()
+                firstOpened(factors.filter { it.type == credential.factor }) { record ->
+                    owner.keyring.unwrap(record, credential).also { used = record }
+                }
+            },
+            accepted = { dek, clear ->
+                // Before the counter is cleared: a failure in here is then no attempt.
+                if (approved) convert(owner.keyring, checkNotNull(used), dek, credential)
+                clear()
+                if (!open(dek)) throw PasswordStoreLockedException()
+            }
+        )
+    }
+
+    /** The version of a new passphrase factor's record, by the policy in force now. */
+    private suspend fun newRecordVersion(): Int = PasswordKeyParams.newRecordVersion(approvedRequired())
+
+    /**
+     * Replaces [used], which [credential] has opened to [dek], by a version 2
+     * record of the same factor, if it is a passphrase factor of version 1.
+     */
+    private suspend fun convert(
+        keyring: VaultKeyring,
+        used: VaultFactorRecord,
+        dek: ByteArray,
+        credential: PasswordVaultCredential
+    ) {
+        if (credential !is PasswordVaultCredential.Passphrase) return
+        if (used.derivation?.version != PasswordKeyParams.ARGON2ID_VERSION) return
+        keyring.put(keyring.wrapAgain(used, dek, credential, PasswordKeyParams.PBKDF2_VERSION))
+    }
 
     /**
      * Locks the vault.
      *
-     * The vault is locked on every exit, the failures below included: access
-     * is withdrawn before the fallible factor read, so a lock that throws
-     * never leaves the store open.
+     * The data key is zeroed on every exit, the failures below included, and
+     * before anything that can fail or wait. An unlock that is under way ends
+     * before this returns, and leaves the vault locked.
      *
+     * @throws PasswordStoreLockedException if the vault is not bound.
      * @throws VaultNotInitializedException if no factor is enrolled: a vault
      *   that nothing can unlock must not be lockable.
-     * @throws PasswordVaultFactorsUnreadableException if the factors cannot be
-     *   read. The vault is locked regardless.
+     * @throws PasswordVaultFactorsUnreadableException if the factors cannot be read.
      */
-    suspend fun lock() = mutex.withLock {
-        unlocked = false
-        if (!isInitialized()) throw VaultNotInitializedException()
+    suspend fun lock() {
+        wipe()
+        withContext(NonCancellable) {
+            serialised { owner ->
+                wipe()
+                if (owner.keyring.list().none { it.unlocks }) throw VaultNotInitializedException()
+            }
+        }
     }
 
     /**
-     * Enrolls a passphrase factor and returns its record.
-     *
-     * Not reachable over any transport yet: the vault enroll verb is go-xkms'
-     * to send (issue #15's remaining scope).
-     *
-     * @throws VaultCredentialInvalidException if [passphrase] is empty or
-     *   under [PasswordVaultCredential.MIN_PASSPHRASE_BYTES].
-     * @throws PasswordVaultFactorsUnreadableException if the stored factors cannot be read; nothing is enrolled.
-     * @throws IOException if the factor may not be durable. It can already be
-     *   stored, so the vault can be initialized, and a second call stores
-     *   another factor under a new id: list the factors before trying again.
+     * Ends the vault with its session: zeroes the data key at once, without
+     * waiting for a call under way, and keeps the vault locked for good. An
+     * unlock under way can no longer open it, and every later call but [lock]'s
+     * zeroing is refused with [PasswordStoreLockedException].
      */
-    suspend fun enrollPassphrase(
-        passphrase: String,
-        label: String? = null,
-        now: Long = System.currentTimeMillis()
-    ): PasswordVaultFactorRecord = mutex.withLock {
-        if (passphrase.isEmpty()) throw VaultCredentialInvalidException("passphrase is required")
-        val bytes = passphrase.toByteArray(Charsets.UTF_8)
-        try {
-            PasswordVaultCredential.requirePassphraseLength(bytes)
-        } finally {
-            bytes.fill(0)
-        }
-        val salt = ByteArray(PasswordVaultFactorRecord.SALT_SIZE).also { random.nextBytes(it) }
-        val record = PasswordVaultFactorRecord(
-            id = UUID.randomUUID().toString(),
-            factor = PasswordVaultCredential.FACTOR_PASSPHRASE,
-            label = label,
-            createdAt = now,
-            salt = salt,
-            verifier = verifierOf(passphrase, salt)
-        )
-        factors.add(record)
-        record
+    fun close() = synchronized(dekMonitor) {
+        closed = true
+        wipe()
     }
 
-    /** The verifier of [passphrase] under [salt], derived on [hashDispatcher]. */
-    private suspend fun verifierOf(passphrase: String, salt: ByteArray): ByteArray =
-        withContext(hashDispatcher) { hasher.hash(passphrase, salt) }
+    private fun isClosed(): Boolean = synchronized(dekMonitor) { closed }
+
+    /** Runs [block] alone among all calls on this desktop's vault, once there is one and until it is closed. */
+    private suspend inline fun <T> serialised(block: (Owner) -> T): T {
+        val owner = owner ?: throw PasswordStoreLockedException()
+        return owner.lock.withLock {
+            if (isClosed()) throw PasswordStoreLockedException()
+            block(owner)
+        }
+    }
+
+    /** Runs [block] on a copy of the open data key, and zeroes the copy. */
+    private inline fun <T> withOpenDek(records: List<VaultFactorRecord>, block: (ByteArray) -> T): T {
+        if (records.none { it.unlocks }) throw VaultNotInitializedException()
+        val copy = synchronized(dekMonitor) { dek?.copyOf() } ?: throw PasswordStoreLockedException()
+        try {
+            return block(copy)
+        } finally {
+            copy.fill(0)
+        }
+    }
+
+    /**
+     * Keeps a copy of [opened] as the open data key, unless the vault is
+     * closed. Returns whether it is open now: a call that has stored its
+     * records by then stands either way.
+     */
+    private fun open(opened: ByteArray): Boolean = synchronized(dekMonitor) {
+        if (closed) return false
+        dek?.fill(0)
+        dek = opened.copyOf()
+        true
+    }
+
+    private fun wipe() = synchronized(dekMonitor) {
+        dek?.fill(0)
+        dek = null
+    }
+
+    /**
+     * Wraps [dek] for a new recovery code and hands the record to [store],
+     * which returns the new factor. The code is zeroed unless it is returned.
+     */
+    private suspend inline fun withNewRecoveryCode(
+        keyring: VaultKeyring,
+        dek: ByteArray,
+        store: (recovery: VaultFactorRecord) -> VaultFactorRecord
+    ): VaultEnrollment {
+        val code = VaultRecoveryCode.generate()
+        var returned = false
+        try {
+            val secret = VaultRecoveryCode.normalize(code)
+            val recovery = try {
+                keyring.wrapRecovery(dek, secret)
+            } finally {
+                secret.fill(0)
+            }
+            return VaultEnrollment(VaultFactorInfo(store(recovery)), code).also { returned = true }
+        } finally {
+            if (!returned) code.fill('\u0000')
+        }
+    }
+
+    /** The data key from the first of [records] that [unwrap] opens; null if it opens none. */
+    private suspend fun firstOpened(
+        records: List<VaultFactorRecord>,
+        unwrap: suspend (VaultFactorRecord) -> ByteArray
+    ): ByteArray? {
+        for (record in records) {
+            try {
+                return unwrap(record)
+            } catch (e: VaultCredentialRejectedException) {
+                continue
+            }
+        }
+        return null
+    }
+
+    /** The factor [id] among [records], if it is one that unlocks the vault. */
+    private fun unlockFactor(id: String, records: List<VaultFactorRecord>): VaultFactorRecord {
+        val factor = records.find { it.id == id } ?: throw VaultFactorNotFoundException()
+        if (!factor.unlocks) throw VaultRecoveryFactorException()
+        return factor
+    }
+
+    private fun requireNewKey(fingerprint: String?, records: List<VaultFactorRecord>) {
+        if (fingerprint != null && records.any { it.key?.fingerprint == fingerprint }) throw VaultKeyExistsException()
+    }
+
+    /** Refuses a credential that cannot be enrolled, before anything is derived. Returns the fingerprint of its key, if it has one. */
+    private fun requireEnrollable(credential: PasswordVaultCredential): String? = when (credential) {
+        is PasswordVaultCredential.Passphrase -> {
+            PasswordVaultCredential.requirePassphraseLength(credential.passphraseBytes)
+            null
+        }
+        is PasswordVaultCredential.Key -> {
+            requireKeyFactor(credential)
+            if (credential.factor == PasswordVaultCredential.FACTOR_CERTIFICATE && credential.certificate == null) {
+                throw VaultCredentialInvalidException("certificate is required")
+            }
+            VaultKeySeal.fingerprint(VaultKeySeal.parsePublicKey(credential.publicKey, credential.certificate))
+        }
+        is PasswordVaultCredential.Passkey -> throw passkeyRefused()
+    }
+
+    /** Refuses a credential that can open no factor for its form, before the counter is read. */
+    private fun requireUnlockBody(credential: PasswordVaultCredential) {
+        when (credential) {
+            is PasswordVaultCredential.Passphrase -> Unit
+            is PasswordVaultCredential.Key -> {
+                requireKeyFactor(credential)
+                if (credential.keyFingerprint == null || credential.secret == null) {
+                    throw VaultCredentialInvalidException("key_fingerprint and secret are required")
+                }
+                if (credential.secret.size != PasswordVaultCredential.KEY_SECRET_SIZE) {
+                    throw VaultCredentialInvalidException(
+                        "secret must be ${PasswordVaultCredential.KEY_SECRET_SIZE} bytes"
+                    )
+                }
+                if (!VaultKeySeal.isFingerprint(credential.keyFingerprint)) {
+                    throw VaultCredentialInvalidException("key_fingerprint must be a lower-case hex SHA-256")
+                }
+            }
+            is PasswordVaultCredential.Passkey -> throw passkeyRefused()
+        }
+    }
+
+    private fun requireKeyFactor(credential: PasswordVaultCredential.Key) {
+        if (credential.factor == PasswordVaultCredential.FACTOR_RECOVERY) throw VaultRecoveryFactorException()
+        if (credential.factor !in PasswordVaultCredential.KEY_FACTORS) {
+            throw VaultCredentialInvalidException("unknown factor")
+        }
+    }
+
+    private fun passkeyRefused() = VaultCredentialInvalidException("factor passkey is not supported")
+
+    companion object {
+        /** The directory of all desktop vaults under the app's `filesDir`, one directory per subject in it. */
+        const val VAULTS_DIR = "password_vault"
+
+        /** The directory of the failed-attempt counters under the app's `filesDir`. */
+        const val ATTEMPTS_DIR = "password_vault_attempts"
+
+        /**
+         * The tenant of every desktop vault on this phone. It is part of the
+         * authenticated data of every wrap and must never change: no enrolled
+         * factor would open its vault again.
+         */
+        const val TENANT = "xkey"
+
+        private const val STATIC_KEY_SIZE = 32
+
+        /** The subject of the desktop with the Noise static key [peerStaticKey]: the key's SHA-256, in lower-case hex. */
+        internal fun subjectOf(peerStaticKey: ByteArray): String {
+            require(peerStaticKey.size == STATIC_KEY_SIZE) { "a Noise static key is $STATIC_KEY_SIZE bytes" }
+            return Hex.toHexString(MessageDigest.getInstance("SHA-256").digest(peerStaticKey))
+        }
+
+        /** The keyring of [subject]'s vault under the app's [filesDir]. */
+        internal fun keyringOf(filesDir: File, subject: String) =
+            VaultKeyring(File(filesDir, VAULTS_DIR), TENANT, subject)
+    }
 }

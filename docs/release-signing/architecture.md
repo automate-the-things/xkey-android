@@ -1,6 +1,6 @@
 # Release signing architecture
 
-> **Status: REFERENCE** · Scope: signing of release builds, the APK and the App Bundle, and the release version · Last verified: 2026-12-26
+> **Status: REFERENCE** · Scope: signing of release builds, the APK and the App Bundle, and the release version · Last verified: 2026-12-27
 > As-built description of how `assembleRelease` and `bundleRelease` are signed from credentials kept outside version control, and how the release workflow supplies them.
 
 ## Summary
@@ -287,10 +287,12 @@ The build job of `ci.yml` runs `make release-check` in the toolchain image,
 without network, with a throwaway key and no repository secret. It does so on
 pull requests and merge queue runs whose diff touches the release build: the
 release workflows, the `Makefile`, `release-check`, `release-version`,
-`release-bundle-verify`, `scripts/tool-pins.sh`, the Gradle build files or the
-toolchain Dockerfile. A diff that is empty or cannot be read runs it too. The
-runner first downloads the pinned bundletool jar into
-`build/release-check-tools/`, because the container has no network.
+`release-bundle-verify`, `sbom-check`, `scripts/tool-pins.sh`, the Gradle build
+files or the toolchain Dockerfile. A diff that is empty or cannot be read runs
+it too. A merge queue run skips the build job when a green pull request run
+tested the same tree. The runner first downloads the pinned bundletool jar into
+`build/release-check-tools/`, because the container has no network. On the same
+diffs the job then runs `make sbom`, in a container that has the network.
 
 On a release tag, `.github/workflows/release.yml` runs `assembleRelease` and
 `bundleRelease` with the signing credentials from the repository secrets.

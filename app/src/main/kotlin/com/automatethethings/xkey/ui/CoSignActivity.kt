@@ -308,7 +308,7 @@ class CoSignActivity : AppCompatActivity() {
         }
         contentPadding.addView(keyLabel)
 
-        keySpinner = Spinner(this)
+        keySpinner = CountedSpinner(this)
         keySpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) =
                 clearInitiatorQR()
@@ -605,6 +605,8 @@ class CoSignActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
                     if (!isCurrentMedia(selection)) return@withContext
+                    // The card would otherwise keep the previous media's signatures.
+                    showInsteadOfSignatures(R.string.verified_viewer_check_failed, R.color.security_warning)
                     Snackbar.make(
                         rootLayout,
                         getString(R.string.cosign_read_signatures_error, e.message ?: ""),
@@ -615,21 +617,30 @@ class CoSignActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateSignaturesDisplay(data: ContentAuthenticityData?) {
-        // Clear existing (keep title)
+    /** Empties the signatures card, except for its title. */
+    private fun clearSignaturesDisplay() {
         while (signaturesContainer.childCount > 1) {
             signaturesContainer.removeViewAt(1)
         }
+    }
 
+    /** Shows [message] in the signatures card in place of a list. */
+    private fun showInsteadOfSignatures(message: Int, color: Int) {
+        clearSignaturesDisplay()
+        signaturesContainer.addView(TextView(this).apply {
+            text = getString(message)
+            textSize = 13f
+            setTextColor(paletteColor(color))
+        })
+    }
+
+    private fun updateSignaturesDisplay(data: ContentAuthenticityData?) {
         if (data == null || data.signatures.isEmpty()) {
-            signaturesContainer.addView(TextView(this).apply {
-                text = getString(R.string.verify_no_signatures)
-                textSize = 13f
-                setTextColor(paletteColor(R.color.security_neutral))
-            })
+            showInsteadOfSignatures(R.string.verify_no_signatures, R.color.security_neutral)
             return
         }
 
+        clearSignaturesDisplay()
         signaturesContainer.addView(TextView(this).apply {
             text = getString(R.string.cosign_hash_preview, data.contentHash.take(16))
             textSize = 12f
@@ -862,7 +873,7 @@ class CoSignActivity : AppCompatActivity() {
             )
             .setPositiveButton(R.string.cosign_approve) { _, _ -> signAsWitness(request, keyId) }
             .setNegativeButton(R.string.cosign_deny, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -871,7 +882,7 @@ class CoSignActivity : AppCompatActivity() {
      */
     private fun onResponseScanned(raw: String) {
         // Only the Uri: after a recreation the signature data is still reloading,
-        // and the append reads the file's own data anyway.
+        // and the append reads the stored data itself anyway.
         val uri = selectedUri
         if (uri == null) {
             Snackbar.make(rootLayout, getString(R.string.cosign_select_media_first), Snackbar.LENGTH_SHORT).show()
@@ -925,7 +936,7 @@ class CoSignActivity : AppCompatActivity() {
                 pendingLoad?.join()
                 val result = appendToMedia(uri, accepted, requestHash)
                 withContext(Dispatchers.Main) {
-                    // The file was written; another file selected meanwhile keeps its own card.
+                    // The append is done; another file selected meanwhile keeps its own card.
                     if (!isCurrentMedia(selection)) return@withContext
                     when (result) {
                         is CoSignAppendResult.Appended -> {
@@ -964,12 +975,15 @@ class CoSignActivity : AppCompatActivity() {
     /**
      * Appends the co-signature [accepted] (checked against its request by
      * [CoSignPayload.acceptResponse]; nothing else is appended) to the media
-     * at [uri]: copies it to a temp file under
-     * cacheDir, checks the file's own signature data for a duplicate signer,
-     * appends, and writes the file back over [uri]. The temp file is always
-     * deleted. A duplicate leaves the media untouched, and so does a file
-     * whose content hash is not [requestHash], the hash the answered request
-     * QR carried.
+     * at [uri]: copies it to a temp file under cacheDir, takes the signature
+     * data in the file, or the entry the private store keeps for its content
+     * when the file has none, checks that data for a duplicate signer, and
+     * appends. The co-signature goes where the data was: the file is written
+     * back over [uri], or the private entry is replaced and the media is not
+     * opened for writing. A failed write never moves it to the other place.
+     * The temp file is always deleted. A duplicate changes neither place, and
+     * neither does media whose content hash is not [requestHash], the hash
+     * the answered request QR carried.
      */
     private fun appendToMedia(uri: Uri, accepted: CoSignAcceptance.Accepted, requestHash: String): CoSignAppendResult {
         val entry = accepted.entry
@@ -979,17 +993,26 @@ class CoSignActivity : AppCompatActivity() {
                 ?: throw IOException("cannot read the selected media")
             input.use { src -> temp.outputStream().use { dst -> src.copyTo(dst) } }
 
-            val existing = XmpMetadataHelper.readSignature(temp.absolutePath)
+            val inFile = XmpMetadataHelper.readSignature(temp.absolutePath)
+            // The copy is looked up, not the media: the bytes hashed are the bytes just read.
+            val existing = inFile
+                ?: XmpMetadataHelper.readPrivateSignature(contentResolver, Uri.fromFile(temp))
                 ?: throw IllegalStateException(getString(R.string.cosign_no_signature_data))
             if (!existing.contentHash.equals(requestHash, ignoreCase = true)) {
                 throw IllegalStateException(getString(R.string.cosign_error_not_for_media))
             }
             val result = CoSignPayload.appendAttestor(existing, entry)
             if (result is CoSignAppendResult.Appended) {
-                XmpMetadataHelper.appendSignature(temp.absolutePath, entry)
-                val output = contentResolver.openOutputStream(uri, "rwt")
-                    ?: throw IOException("cannot write the selected media")
-                output.use { dst -> temp.inputStream().use { src -> src.copyTo(dst) } }
+                if (inFile != null) {
+                    XmpMetadataHelper.appendSignature(temp.absolutePath, entry)
+                    val output = contentResolver.openOutputStream(uri, "rwt")
+                        ?: throw IOException("cannot write the selected media")
+                    output.use { dst -> temp.inputStream().use { src -> src.copyTo(dst) } }
+                } else {
+                    val store = XmpMetadataHelper.privateStore
+                        ?: throw IOException("the private signature store is not available")
+                    store.put(result.data)
+                }
             }
             return result
         } finally {

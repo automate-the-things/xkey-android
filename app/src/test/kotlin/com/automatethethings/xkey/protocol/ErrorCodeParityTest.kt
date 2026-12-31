@@ -52,6 +52,14 @@ class ErrorCodeParityTest {
         assertEquals("ErrorCodeNotPaired", -32043, ErrorCodes.PAIRING_REQUIRED)
         assertEquals("ErrorCodeVaultNotInitialized", -32044, ErrorCodes.VAULT_NOT_INITIALIZED)
         assertEquals("ErrorCodeVaultCredentialRejected", -32045, ErrorCodes.VAULT_CREDENTIAL_REJECTED)
+        assertEquals("ErrorCodeVaultInvalidCredential", -32046, ErrorCodes.VAULT_INVALID_CREDENTIAL)
+        assertEquals("ErrorCodeVaultFactorNotFound", -32047, ErrorCodes.VAULT_FACTOR_NOT_FOUND)
+        assertEquals("ErrorCodeVaultLastFactor", -32048, ErrorCodes.VAULT_LAST_FACTOR)
+        assertEquals("ErrorCodeVaultRecoveryFactor", -32049, ErrorCodes.VAULT_RECOVERY_FACTOR)
+        assertEquals("ErrorCodeVaultPasskeyExists", -32050, ErrorCodes.VAULT_PASSKEY_EXISTS)
+        assertEquals("ErrorCodeVaultKeyExists", -32051, ErrorCodes.VAULT_KEY_EXISTS)
+        assertEquals("ErrorCodeVaultRelyingPartyMismatch", -32052, ErrorCodes.VAULT_RELYING_PARTY_MISMATCH)
+        assertEquals("ErrorCodeVaultPasskeyUnavailable", -32053, ErrorCodes.VAULT_PASSKEY_UNAVAILABLE)
         assertEquals("ErrorCodeVaultLocked", -32054, ErrorCodes.PASSWORD_STORE_LOCKED)
     }
 
@@ -80,14 +88,27 @@ class ErrorCodeParityTest {
             .map { errors.getJSONObject(it) }
             .associate { it.getString("name") to it.getInt("code") }
 
-        assertEquals(codeByName.getValue("not initialized"), ErrorCodes.VAULT_NOT_INITIALIZED)
-        assertEquals(codeByName.getValue("credential rejected"), ErrorCodes.VAULT_CREDENTIAL_REJECTED)
-        assertEquals(codeByName.getValue("store locked"), ErrorCodes.PASSWORD_STORE_LOCKED)
+        assertEquals(
+            codeByName,
+            mapOf(
+                "not initialized" to ErrorCodes.VAULT_NOT_INITIALIZED,
+                "credential rejected" to ErrorCodes.VAULT_CREDENTIAL_REJECTED,
+                "invalid credential" to ErrorCodes.VAULT_INVALID_CREDENTIAL,
+                "factor not found" to ErrorCodes.VAULT_FACTOR_NOT_FOUND,
+                "last factor" to ErrorCodes.VAULT_LAST_FACTOR,
+                "recovery factor" to ErrorCodes.VAULT_RECOVERY_FACTOR,
+                "passkey exists" to ErrorCodes.VAULT_PASSKEY_EXISTS,
+                "key exists" to ErrorCodes.VAULT_KEY_EXISTS,
+                "relying party mismatch" to ErrorCodes.VAULT_RELYING_PARTY_MISMATCH,
+                "passkey unavailable" to ErrorCodes.VAULT_PASSKEY_UNAVAILABLE,
+                "store locked" to ErrorCodes.PASSWORD_STORE_LOCKED
+            )
+        )
     }
 
     @Test
     fun allCodesPinned() {
-        assertEquals(44, allCodes().size)
+        assertEquals(52, allCodes().size)
     }
 
     @Test

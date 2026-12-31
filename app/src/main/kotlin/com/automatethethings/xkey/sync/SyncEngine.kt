@@ -14,15 +14,13 @@ import com.automatethethings.xkey.crypto.SyncCodec
 import com.automatethethings.xkey.oath.OathRepository
 import com.automatethethings.xkey.oath.OathSecretManager
 import com.automatethethings.xkey.oath.SyncMergeOutcome
-import com.automatethethings.xkey.password.FilePasswordVaultFactorStore
 import com.automatethethings.xkey.password.PasswordRepository
-import com.automatethethings.xkey.password.PasswordVault
+import com.automatethethings.xkey.password.PasswordVaults
 import com.automatethethings.xkey.settings.SyncStateRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -80,10 +78,21 @@ class SyncEngine(
         return out
     }
 
-    /** Imports incoming certificates, skipping ones already present. Every skip is logged with its reason. */
-
+    /**
+     * Imports incoming certificates, skipping ones already present. Every skip is logged with its reason.
+     *
+     * Damaged metadata is repaired first: when every certificate is on disk
+     * the merge skips them all and writes nothing that would repair it.
+     */
     suspend fun mergeCertificates(incoming: JSONArray): CertCounts {
         val repo = TrustStoreRepository(context)
+        try {
+            repo.repairDamagedMetadata()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            logWarning("The trust store metadata could not be repaired: ${e.javaClass.simpleName}: ${e.message}")
+        }
         var added = 0
         var skipped = 0
         for (i in 0 until incoming.length()) {
@@ -251,10 +260,7 @@ class SyncEngine(
      */
     suspend fun mergePasswords(incoming: JSONArray): ItemCounts = passwordSync().merge(incoming)
 
-    private fun passwordSync() = PasswordSync(
-        passwordRepository(),
-        FilePasswordVaultFactorStore(File(context.filesDir, PasswordVault.FACTOR_DIR))
-    )
+    private fun passwordSync() = PasswordSync(passwordRepository(), PasswordVaults(context.filesDir))
 
     // --- Status ---
 
@@ -319,12 +325,16 @@ class SyncEngine(
     private fun logSkip(store: String, itemId: String?, index: Int, reason: SkipReason, detail: String? = null) {
         val item = if (itemId.isNullOrEmpty()) "#$index" else "'$itemId'"
         val suffix = if (detail.isNullOrEmpty()) "" else ": $detail"
+        logWarning("Skipped incoming $store item $item: ${reason.text}$suffix")
+    }
+
+    private fun logWarning(text: String) {
         try {
-            Log.w(TAG, "Skipped incoming $store item $item: ${reason.text}$suffix")
+            Log.w(TAG, text)
         } catch (_: RuntimeException) {
             // Plain JVM unit tests run against the android.jar stubs, whose
-            // Log methods throw "not mocked". A skip log must never abort the
-            // merge, so the skip is still counted and the merge carries on.
+            // Log methods throw "not mocked". A log must never abort the
+            // merge, so a skip is still counted and the merge carries on.
         }
     }
 

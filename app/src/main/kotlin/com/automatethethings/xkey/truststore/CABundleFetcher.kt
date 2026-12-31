@@ -16,15 +16,14 @@ package com.automatethethings.xkey.truststore
 
 import android.util.Log
 import com.automatethethings.xkey.bootstrap.TlsPolicy
+import com.automatethethings.xkey.bootstrap.TlsPolicy.narrowedToTls13
 import com.automatethethings.xkey.bootstrap.TlsPolicy.tls13Only
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
-import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
 
@@ -34,24 +33,28 @@ import java.util.concurrent.TimeUnit
  * @property pemBundle The raw PEM-encoded certificate chain bytes
  * @property certificates The parsed X509 certificates from the bundle
  * @property cacheControl The Cache-Control header value from the response, if present
+ * @property malformed The number of certificate blocks in the bundle that do not parse
  */
 data class CABundleResult(
     val pemBundle: ByteArray,
     val certificates: List<X509Certificate>,
-    val cacheControl: String?
+    val cacheControl: String?,
+    val malformed: Int = 0
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
         if (other !is CABundleResult) return false
         return pemBundle.contentEquals(other.pemBundle) &&
                 certificates == other.certificates &&
-                cacheControl == other.cacheControl
+                cacheControl == other.cacheControl &&
+                malformed == other.malformed
     }
 
     override fun hashCode(): Int {
         var result = pemBundle.contentHashCode()
         result = 31 * result + certificates.hashCode()
         result = 31 * result + (cacheControl?.hashCode() ?: 0)
+        result = 31 * result + malformed
         return result
     }
 }
@@ -93,11 +96,16 @@ class CABundleFetchException(message: String, cause: Throwable? = null) : Except
  * }
  * ```
  *
- * @property httpClient The OkHttpClient instance used for HTTP requests
+ * @param httpClient The OkHttpClient instance used for HTTP requests. Its TLS
+ *   connections are restricted to TLS 1.3 ([TlsPolicy]); the rest of it is used
+ *   as supplied.
  */
 class CABundleFetcher(
-    private val httpClient: OkHttpClient = defaultHttpClient()
+    httpClient: OkHttpClient = defaultHttpClient()
 ) {
+    /** Narrowed here, so that no path can use the client as it was supplied. */
+    private val httpClient: OkHttpClient = httpClient.narrowedToTls13()
+
     companion object {
         /** The client used when none is injected: TLS 1.3 only ([TlsPolicy]). */
         internal fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
@@ -109,8 +117,6 @@ class CABundleFetcher(
         private const val TAG = "CABundleFetcher"
         private const val EXPECTED_CONTENT_TYPE = "application/pem-certificate-chain"
         private const val ENDPOINT_PATH = "/acme/ca-bundle"
-        private const val PEM_CERT_BEGIN = "-----BEGIN CERTIFICATE-----"
-        private const val PEM_CERT_END = "-----END CERTIFICATE-----"
         private const val DEFAULT_TIMEOUT_SECONDS = 30L
         private const val READ_CHUNK_SIZE = 8192
 
@@ -168,64 +174,39 @@ class CABundleFetcher(
 
             val pemBundle = readBoundedBody(resp, url)
 
-            val certificates = parsePEMBundle(pemBundle)
-            if (certificates.isEmpty()) {
+            val parsed = parsePEMBundle(pemBundle)
+            if (parsed.certificates.isEmpty()) {
                 throw CABundleFetchException("No valid certificates found in response from $url")
             }
 
             CABundleResult(
                 pemBundle = pemBundle,
-                certificates = certificates,
-                cacheControl = resp.header("Cache-Control")
+                certificates = parsed.certificates,
+                cacheControl = resp.header("Cache-Control"),
+                malformed = parsed.malformed
             )
         }
     }
 
     /**
-     * Parse PEM-encoded certificate bundle into X509Certificate list.
+     * Parses the certificates of [pemData]. A bundle declaring more than
+     * [MAX_BUNDLE_CERTIFICATES] blocks is refused before any is parsed; blocks
+     * that do not parse are logged and counted.
      *
-     * This method extracts individual certificates from a PEM bundle and
-     * parses them into X509Certificate objects. Malformed certificates
-     * are logged and skipped. A bundle declaring more than
-     * [MAX_BUNDLE_CERTIFICATES] blocks is refused before any is parsed.
-     *
-     * @param pemData The raw PEM-encoded certificate chain bytes
-     * @return List of parsed X509Certificate objects
      * @throws CABundleFetchException if the bundle has too many certificate blocks
      */
-    private fun parsePEMBundle(pemData: ByteArray): List<X509Certificate> {
-        val pemString = String(pemData, Charsets.UTF_8)
-        val blocks = countPemBlocks(pemString)
-        if (blocks > MAX_BUNDLE_CERTIFICATES) {
-            throw CABundleFetchException(
-                "CA bundle contains $blocks certificates, limit is $MAX_BUNDLE_CERTIFICATES"
-            )
-        }
-        val certFactory = CertificateFactory.getInstance("X.509")
-        val certificates = mutableListOf<X509Certificate>()
-
-        var startIndex = 0
-        while (true) {
-            val beginIndex = pemString.indexOf(PEM_CERT_BEGIN, startIndex)
-            if (beginIndex == -1) break
-
-            val endIndex = pemString.indexOf(PEM_CERT_END, beginIndex)
-            if (endIndex == -1) break
-
-            val certPem = pemString.substring(beginIndex, endIndex + PEM_CERT_END.length)
-            try {
-                val cert = certFactory.generateCertificate(
-                    ByteArrayInputStream(certPem.toByteArray(Charsets.UTF_8))
-                ) as X509Certificate
-                certificates.add(cert)
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to parse certificate: ${e.message}")
+    private fun parsePEMBundle(pemData: ByteArray): PemCertificates {
+        val parsed = parsePemCertificates(String(pemData, Charsets.UTF_8)) { blocks ->
+            if (blocks > MAX_BUNDLE_CERTIFICATES) {
+                throw CABundleFetchException(
+                    "CA bundle contains $blocks certificates, limit is $MAX_BUNDLE_CERTIFICATES"
+                )
             }
-
-            startIndex = endIndex + PEM_CERT_END.length
         }
-
-        return certificates
+        if (parsed.malformed > 0) {
+            Log.w(TAG, "${parsed.malformed} certificate(s) in the bundle could not be parsed")
+        }
+        return parsed
     }
 
     /**
@@ -254,17 +235,6 @@ class CABundleFetcher(
         }
         if (buffer.size() == 0) throw CABundleFetchException("Empty response body from $url")
         return buffer.toByteArray()
-    }
-
-    /** Counts the PEM certificate blocks in [pem] without parsing them. */
-    private fun countPemBlocks(pem: String): Int {
-        var count = 0
-        var index = pem.indexOf(PEM_CERT_BEGIN)
-        while (index >= 0) {
-            count++
-            index = pem.indexOf(PEM_CERT_BEGIN, index + PEM_CERT_BEGIN.length)
-        }
-        return count
     }
 
     /**

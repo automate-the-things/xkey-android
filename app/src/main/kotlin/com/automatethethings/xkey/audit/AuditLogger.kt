@@ -1403,6 +1403,33 @@ object AuditLogger {
     }
 
     /**
+     * Log the deletion of an issued certificate, or a failed attempt at it.
+     *
+     * @param serialNumber The certificate serial number (hex).
+     * @param subjectDN The certificate subject distinguished name.
+     * @param errorMessage Why it failed: our own text or a class name.
+     */
+    fun logCertificateDeleted(
+        serialNumber: String,
+        subjectDN: String,
+        success: Boolean = true,
+        errorMessage: String? = null
+    ) {
+        val details = JSONObject().apply {
+            put("serialNumber", serialNumber)
+            put("subjectDN", subjectDN)
+        }
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.CERTIFICATE_DELETED,
+                success = success,
+                errorMessage = errorMessage,
+                details = details.toString()
+            )
+        )
+    }
+
+    /**
      * Log a CSR signing event.
      *
      * @param serialNumber The issued certificate serial number (hex).
@@ -1936,27 +1963,68 @@ object AuditLogger {
     // -------------------------------------------------------------------------
 
     /**
-     * Log a backup a paired desktop stored on the phone. Records the id and
-     * size only; the backup bytes never enter the log.
+     * Log an encrypted backup kept on the phone, or an attempt at one. Records
+     * the id and size only; the backup bytes never enter the log. An attempt
+     * that stored nothing has an empty id and size 0.
+     * With [startedOnPhone] the user started it here and the entry says so.
+     * [errorMessage] is this app's own text or a class name, never the peer's.
      */
-    fun logBackupCreated(backupId: String, sizeBytes: Int, deviceId: String?, deviceName: String?) {
+    fun logBackupCreated(
+        backupId: String,
+        sizeBytes: Int,
+        deviceId: String?,
+        deviceName: String?,
+        startedOnPhone: Boolean = false,
+        success: Boolean = true,
+        errorMessage: String? = null
+    ) {
         val details = JSONObject().apply {
             put("backupId", backupId)
             put("sizeBytes", sizeBytes)
+            if (startedOnPhone) put("startedOn", "phone")
         }
-        log(AuditLogEntity(operationType = AuditOperationType.BACKUP_CREATED, deviceId = deviceId, deviceName = deviceName, success = true, details = details.toString()))
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.BACKUP_CREATED,
+                deviceId = deviceId,
+                deviceName = deviceName,
+                success = success,
+                errorMessage = errorMessage,
+                details = details.toString()
+            )
+        )
     }
 
     /**
-     * Log a stored backup a paired desktop fetched from the phone. Records the
-     * id and size only; the backup bytes never enter the log.
+     * Log a stored backup sent to a paired desktop, or an attempt at it.
+     * Records the id and size only; the backup bytes never enter the log.
+     * With [startedOnPhone] the user started it here and the entry says so.
+     * [errorMessage] is this app's own text or a class name, never the peer's.
      */
-    fun logBackupRestored(backupId: String, sizeBytes: Int, deviceId: String?, deviceName: String?) {
+    fun logBackupRestored(
+        backupId: String,
+        sizeBytes: Int,
+        deviceId: String?,
+        deviceName: String?,
+        startedOnPhone: Boolean = false,
+        success: Boolean = true,
+        errorMessage: String? = null
+    ) {
         val details = JSONObject().apply {
             put("backupId", backupId)
             put("sizeBytes", sizeBytes)
+            if (startedOnPhone) put("startedOn", "phone")
         }
-        log(AuditLogEntity(operationType = AuditOperationType.BACKUP_RESTORED, deviceId = deviceId, deviceName = deviceName, success = true, details = details.toString()))
+        log(
+            AuditLogEntity(
+                operationType = AuditOperationType.BACKUP_RESTORED,
+                deviceId = deviceId,
+                deviceName = deviceName,
+                success = success,
+                errorMessage = errorMessage,
+                details = details.toString()
+            )
+        )
     }
 
     /**

@@ -117,6 +117,9 @@ class MainActivity : AppCompatActivity() {
     // The Sync Now card's running sync, if any
     private var syncJob: Job? = null
 
+    // Shows how a sync ended: that can wait behind the message that it runs.
+    private val messages = HeldMessages()
+
     // Dashboard card visibility state
     private var isAuthRequestActive = false
     private var isDeviceConnected = false
@@ -258,7 +261,7 @@ class MainActivity : AppCompatActivity() {
                 .setTitle(R.string.app_seal_action)
                 .setMessage(R.string.app_seal_unavailable)
                 .setPositiveButton(android.R.string.ok, null)
-                .show()
+                .showCounted()
             return
         }
         MaterialAlertDialogBuilder(this)
@@ -266,7 +269,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(R.string.app_seal_confirm_message)
             .setPositiveButton(R.string.app_seal_confirm_button) { _, _ -> AppSeal.seal(SealReason.ACTION) }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -408,23 +411,23 @@ class MainActivity : AppCompatActivity() {
                     // failure here leaves the sync's own result reported as is.
                     val status = SyncStatusText.fetch(service::desktopSyncStatus)
                     val line = SyncStatusText.desktopLine(status, ZoneId.systemDefault(), Locale.getDefault())
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         binding.root,
                         SyncStatusText.resultText(resources, result) + "\n" + getString(line.message, line.arg),
                         Snackbar.LENGTH_LONG
                         // An incomplete sync takes four lines, more where one
                         // wraps on a narrow screen or in a large font.
-                    ).apply { setTextMaxLines(Int.MAX_VALUE) }.show()
+                    ).apply { setTextMaxLines(Int.MAX_VALUE) })
                 } catch (e: CancellationException) {
                     // The screen went away mid-sync: nothing failed, and
                     // there is no screen left to tell.
                     throw e
                 } catch (e: Exception) {
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         binding.root,
                         getString(R.string.sync_failed, e.message ?: "error"),
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    ))
                 }
             }
         }
@@ -822,7 +825,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 .setNegativeButton(R.string.battery_optimization_later, null)
-                .show()
+                .showCounted()
         }
     }
 

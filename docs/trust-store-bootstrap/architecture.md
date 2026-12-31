@@ -1,6 +1,6 @@
 # Trust store and bootstrap architecture
 
-> **Status: REFERENCE** · Scope: fetching, storing and using trusted CA certificates · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: fetching, storing and using trusted CA certificates · Last verified: 2026-12-27
 > How xKey fetches CA certificates from a server, keeps them in its trust store, and checks device certificate chains against them.
 
 ## Summary
@@ -25,8 +25,8 @@ Certificates reach the store in four ways:
   [store-sync](../store-sync/architecture.md)).
 
 The store is then used to check chains: `verifyIDevIDChain` runs PKIX
-validation (revocation checking off) against the stored CAs, leaving out those
-that came by sync. TPM enrollment uses it on the endorsement key (EK)
+validation (revocation checking off) against the stored CAs that may sign
+certificates and are valid now, leaving out those that came by sync. TPM enrollment uses it on the endorsement key (EK)
 certificate, through `IDevIDVerifier`.
 
 ## Components
@@ -34,17 +34,20 @@ certificate, through `IDevIDVerifier`.
 | Class | File | Role |
 |-------|------|------|
 | `BootstrapClient` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/BootstrapClient.kt` | `fetchCABundle` (every enabled method in turn), `fetchWithMethod` (one method); `parsePemBundle`; `BOOTSTRAP_PATH`, `MAX_RESPONSE_SIZE` (1 MB), `MAX_BUNDLE_CERTIFICATES` (64) |
-| `CABundleResult` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/CABundleResult.kt` | Bootstrap result: `certificates` (DER), `bundlePEM`, the `method` that succeeded and `fetchedAt` |
+| `CABundleResult` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/CABundleResult.kt` | Bootstrap result: `certificates` (DER), `bundlePEM`, the `method` that succeeded, `fetchedAt` and `malformed` (certificates that could not be read) |
 | `DnsTlsaResolver`, `TlsaRecord`, `DaneVerifier`, `DaneTlsaException` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/DaneTlsa.kt` | TLSA lookup over UDP (TCP on truncation) or DNS-over-TLS, with the DNSSEC AD flag required when configured; DANE-EE and DANE-TA chain checks |
+| `TlsPolicy` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/TlsPolicy.kt` | TLS 1.3 only for `BootstrapClient`, `CABundleFetcher` and the DNS-over-TLS resolver; `failureMessage` adds the reason when the phone or the server lacks TLS 1.3 |
 | `BootstrapException` and subclasses | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/BootstrapExceptions.kt` | Typed bootstrap failures |
 | `BootstrapMethod`, `BootstrapSettingsData`, `BootstrapSettingsRepository` | `app/src/main/kotlin/com/automatethethings/xkey/settings/BootstrapSettings.kt` | Methods `DANE`, `NOISE`, `SPKI`, `DIRECT`; per-method config (`daneConfig`, `noiseConfig`, `spkiConfig`, `directConfig`), `methodOrder`, `timeoutSeconds`, `getEnabledMethods()`, `hasConfiguredMethod()`; the repository stores them and has `deriveSettingsFromUrl` |
-| `CABundleFetcher`, `CABundleFetchException` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/CABundleFetcher.kt` | `fetchBundle(baseUrl)`: GET `/acme/ca-bundle` (30 s connect and read timeouts), with the same 1 MB and 64-certificate limits as `BootstrapClient`; a content type other than `application/pem-certificate-chain` is only logged. Declares its own `CABundleResult` |
-| `TrustStoreRepository`, `TrustedCA`, `VerificationResult`, `ImportResult`, `ClearResult` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/TrustStoreRepository.kt` | Store: `importCertificate`, `importFromURL`, `importInternalCACertificate`, `importSyncedCertificate`, `getAllCertificates`, `getCertificateDER`, `hasCertificate`, `deleteCertificate`, `clearAll`, `getExpiringCertificates`, `getExpiredCertificates`, `refreshSystemInstallStatus`, `updateSystemInstalled`, `verifyIDevIDChain` |
-| `removeTrustedCertificate`, `clearTrustStore` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/TrustStoreDeletion.kt` | Used by the certificate screens: delete from the store, then delete the database row only of a certificate that is no longer trusted |
+| `CABundleFetcher`, `CABundleFetchException` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/CABundleFetcher.kt` | `fetchBundle(baseUrl)`: GET `/acme/ca-bundle` (30 s connect and read timeouts), with the same 1 MB and 64-certificate limits as `BootstrapClient`; a content type other than `application/pem-certificate-chain` is only logged. Declares its own `CABundleResult`, also with `malformed` |
+| `parsePemCertificates`, `PemCertificates` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/PemCertificates.kt` | The one PEM bundle parser, used by `BootstrapClient`, `CABundleFetcher` and the file import: the certificates that parse and the number of blocks that do not |
+| `TrustStoreRepository`, `TrustedCA`, `VerificationResult`, `ImportResult`, `ClearResult` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/TrustStoreRepository.kt` | Store: `importCertificate`, `importFromURL`, `importInternalCACertificate`, `importSyncedCertificate`, `getAllCertificates`, `getCertificateDER`, `hasCertificate`, `deleteCertificate`, `clearAll`, `getExpiringCertificates`, `getExpiredCertificates`, `refreshSystemInstallStatus`, `updateSystemInstalled`, `verifyIDevIDChain`; `hasCertificateFile` (is the file there, whatever the metadata says), `repairDamagedMetadata` |
+| `removeTrustedCertificate`, `clearTrustStore` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/TrustStoreDeletion.kt` | Delete from the store, then delete the database row only of a certificate that has neither a metadata row nor a file left. The certificate screens call `removeTrustedCertificate` through `deleteTrustedCertificate` (in `TrustStoreActivity.kt`), which turns a failure into an outcome the screen shows |
 | `IDevIDVerifier`, `IDevIDVerificationResult` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/IDevIDVerifier.kt` | `verify(certificateChain)`, built on `verifyIDevIDChain`; `isIDevIDStillValid`, which checks a stored earlier result, expiry and self-signing without the trust store |
 | `SettingsActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/SettingsActivity.kt` | "Fetch CA Bundle" button: derives server addresses from the CA URL, runs `fetchCABundle`, imports the result. "Run Bootstrap Now" button: the same with the stored settings |
 | `TrustStoreActivity` | `app/src/main/kotlin/com/automatethethings/xkey/ui/TrustStoreActivity.kt` | Trusted-CA screen: bootstrap with one chosen method, URL import, file import, built-in xKey CAs |
 | `TcgEnrollmentCeremony` | `app/src/main/kotlin/com/automatethethings/xkey/ble/TcgEnrollmentCeremony.kt` | TPM enrollment: `verifyEndorsementKey` checks the EK certificate with `IDevIDVerifier.verify`; only `Trusted` continues |
+| `importAll`, `importOutcomeMessage` | `app/src/main/kotlin/com/automatethethings/xkey/ui/TrustImportOutcome.kt` | Import a bundle and turn the counts of imported, skipped, rejected and failed certificates into the message both screens show |
 | `GattServer` | `app/src/main/kotlin/com/automatethethings/xkey/ble/GattServer.kt` | Runs the ceremony and hands it the `IDevIDVerifier` |
 
 ## Android entry points
@@ -65,7 +68,8 @@ Bootstrap runs only when the user starts it:
   URL's port plus 2. The URL is then saved as the XKMS endpoint (`updateXkmsEndpoint`),
   before `BootstrapClient(settings).fetchCABundle()` runs. Each certificate
   goes to `importCertificate` with the label `Bootstrap (<method displayName>)`;
-  one that is refused is left out of the imported count.
+  the message names those that were refused or failed (see
+  [Errors and refusals](#errors-and-refusals)).
 - `SettingsActivity`, "Run Bootstrap Now": the same fetch and import with the
   stored settings (`getSettings()`). It stops with a message when
   `hasConfiguredMethod()` is false.
@@ -82,7 +86,10 @@ each time the list loads. `SettingsActivity` also imports those two.
 
 `fetchCABundle` tries the enabled methods in `methodOrder` and returns the first
 success. The default order is DANE, NOISE, SPKI, DIRECT, and only DANE is
-enabled by default. Each method is bounded by `timeoutSeconds` (default 15).
+enabled by default. Each method has a time limit of `timeoutSeconds` (default
+15), which is also the connect, read and write timeout of the HTTPS clients and
+the read timeout of the Noise socket. The limit does not interrupt a blocking
+network call, so a method can run longer before it fails.
 
 | Method | How the server is trusted | Transport |
 |--------|---------------------------|-----------|
@@ -91,9 +98,16 @@ enabled by default. Each method is bounded by `timeoutSeconds` (default 15).
 | `SPKI` | `spkiPinSha256` (64 hex characters) must equal the SPKI SHA-256 of the leaf, or of a certificate in the presented chain that the leaf chains to. The hostname must match; there is no PKIX validation | HTTPS GET `<serverUrl>/v1/ca/bootstrap` |
 | `DIRECT` | The system trust store | HTTPS GET `<serverUrl>/v1/ca/bootstrap` |
 
+The three HTTPS methods and the DNS-over-TLS lookup use TLS 1.3 only, with no
+fallback to TLS 1.2 (`TlsPolicy`). On an Android version without TLS 1.3
+(Android 9) they fail, and so does the URL import over https. `NOISE` does not
+use TLS.
+
 A response body over `MAX_RESPONSE_SIZE` is refused. `parsePemBundle` refuses a
-bundle with more than `MAX_BUNDLE_CERTIFICATES` certificates and skips blocks
-that do not decode; the Noise `certificates` array has the same limit.
+bundle with more than `MAX_BUNDLE_CERTIFICATES` certificates; the Noise
+`certificates` array has the same limit. A block that does not decode, or has
+no END line, does not stop the others: it is counted in `malformed` and
+reported as a failure of the import. So is a Noise entry that is not base64.
 
 ## Main flow
 
@@ -161,12 +175,49 @@ Trust store:
 - `importInternalCACertificate` accepts a self-signed certificate.
 - `importSyncedCertificate` returns `null` for a certificate that is
   self-signed, already stored or does not parse.
-- `importFromURL` returns an `ImportResult` (`imported`, `skipped`, `errors`);
-  a self-signed certificate is skipped with an error entry.
+- `importFromURL` returns an `ImportResult` (`imported`, `skipped`, `errors`,
+  `rejected`, `failures`). A self-signed certificate is in `skipped` and
+  `rejected`, with an error entry. `failures` holds the storage errors and one
+  entry for each malformed block; `errors` holds those too.
+- An import whose metadata write fails removes the new certificate file. When
+  that fails too, the `IOException` says so and carries the first error as its
+  cause. The certificate is not trusted: the next write lists the file as
+  recovered.
 - `verifyIDevIDChain` returns `VerificationResult`: `Valid(trustLevel)`,
-  `Invalid(error)`, `SelfSigned` or `NoTrustAnchors`. Certificates that came
-  by sync never anchor a chain, so a store that holds only those answers
-  `NoTrustAnchors`.
+  `Invalid(error)`, `SelfSigned` or `NoTrustAnchors`. A stored certificate
+  anchors a chain when it is a CA, has keyCertSign if it carries a KeyUsage
+  extension, is valid at the time of the check, and did not come by sync. A
+  version 1 certificate does not anchor, because a CA here means an X.509 v3
+  certificate with BasicConstraints cA=true. A store without such a
+  certificate answers `NoTrustAnchors`; the others stay stored and shown. A
+  stored intermediate CA anchors a chain whether the chain ends with that
+  intermediate or with the certificate it issued.
+
+The trust store keeps no trust it cannot account for:
+
+- A metadata row whose source is missing, not a text, empty, blank or
+  `unknown` is read as recovered (`sync:recovered`). Like a synced certificate
+  it is stored and shown, but anchors no chain until it is imported again on
+  the phone. That includes a certificate whose row an earlier version wrote
+  with `unknown`: it must be imported again to anchor a chain.
+- `metadata.json` counts as damaged when it does not parse or when a
+  fingerprint in it is not 64 characters 0-9 or a-f. The list is then rebuilt
+  from the certificate files, each as recovered, by the next write or by the
+  next sync.
+- A file whose bytes are not a certificate is left out of the rebuilt list. A
+  file that cannot be read makes the rebuild fail and leaves `metadata.json`
+  as it is, so that a later try still lists the certificate.
+
+After an import the screen names what happened to the certificates that were
+not stored: how many were rejected as untrusted, the first failure, or both
+with their counts. "Already imported" is shown only when every certificate of
+the bundle is stored and nothing failed.
+
+Deleting on a certificate screen (`deleteTrustedCertificate`) ends as `DELETED`,
+`STILL_TRUSTED` (the store did not remove it, or its file is still there), `RECORD_LEFT` (no longer trusted,
+but its database row could not be deleted) or `FAILED` (the store threw).
+"Clear all" goes on past a row it cannot delete, and the screen says when
+certificates are still trusted or rows are left.
 
 `IDevIDVerifier.verify(certificateChain)` wraps `verifyIDevIDChain` and
 returns `IDevIDVerificationResult`: `Trusted`, `SelfSigned`,
@@ -179,8 +230,9 @@ builds over the `TrustStoreRepository` and `GattServer` passes on. Only
 `Trusted` lets enrollment continue. Every other result, and a missing
 verifier, refuses with `EnrollmentRefusal.UntrustedEndorsement` and the
 reason, never the certificate bytes. TPM enrollment is therefore refused until
-the store holds a CA certificate that the EK certificate chains to, added on
-the phone and not by sync. The other refusals are in
+the store holds a CA certificate that the EK certificate chains to, that may
+sign certificates and is valid now, added on the phone and not by sync. The
+other refusals are in
 [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md).
 
 ## Tests
@@ -189,16 +241,21 @@ the phone and not by sync. The other refusals are in
 |------------|--------|
 | `BootstrapClientTest`, `BootstrapResultTest` (`app/src/test/.../bootstrap/`) | Method order, failures, bundle parsing and limits |
 | `BootstrapDaneFetchTest`, `BootstrapDaneTlsTest`, `DaneVerifierTest`, `DaneChainVerificationTest`, `DnsTlsaResolverTest` (`app/src/test/.../bootstrap/`) | DANE fetch, TLSA lookup, DANE-EE and DANE-TA checks |
+| `DnsRandomMessageTest` (`app/src/test/.../bootstrap/`) | Damaged and random DNS answers are parsed or refused |
+| `Tls13OnlyTest` (`app/src/test/.../bootstrap/`) | TLS 1.3 only in the HTTPS clients and the DNS-over-TLS resolver, and the failure messages |
 | `BootstrapNoiseTest`, `BootstrapNoiseTamperTest` (`app/src/test/.../bootstrap/`) | Noise_NK bootstrap against honest and tampering test responders |
 | `BootstrapSpkiTlsTest` (`app/src/test/.../bootstrap/`) | SPKI pinning over a real TLS handshake |
 | `BootstrapSettingsDataTest`, `BootstrapSettingsRepositoryJvmTest` (`app/src/test/.../settings/`) | Enabled methods, stored settings, URL derivation |
 | `CABundleFetcherTest` (`app/src/test/.../truststore/`) | `/acme/ca-bundle` fetch |
-| `TrustStoreRepositoryTest`, `TrustStorePersistenceTest` (`app/src/test/.../truststore/`) | Import, refusals, persistence, chain checks |
-| `TrustStoreDeletionTest` (`app/src/test/.../truststore/`), `TrustStoreScreenDeleteTest` (`app/src/test/.../ui/`) | Deletion, and a delete that fails |
+| `PemCertificatesTest` (`app/src/test/.../truststore/`) | The shared PEM parser: order, malformed and cut-off blocks, the block limit |
+| `TrustImportOutcomeTest`, `TrustStoreScreenImportTest` (`app/src/test/.../ui/`) | The message after an import, and the file, URL and bootstrap import of the trusted-CA screen |
+| `TrustStoreRepositoryTest`, `TrustStorePersistenceTest` (`app/src/test/.../truststore/`) | Import, refusals, persistence, damaged metadata, chain checks, which stored certificates anchor |
+| `TrustStoreDeletionTest` (`app/src/test/.../truststore/`), `TrustStoreScreenDeleteTest`, `TrustCertificateWriteFailureTest` (`app/src/test/.../ui/`) | Deletion, a delete that fails, and a row that cannot be deleted |
+| `TrustStoreDetailSheetLayoutTest` (`app/src/test/.../ui/`) | The buttons of the certificate detail sheet stay reachable |
 | `IDevIDVerifierTest` (`app/src/test/.../truststore/`) | `IDevIDVerifier` results |
 | `GattServerEndorsementVerifierTest` (`app/src/test/.../ble/`) | TPM enrollment continues only on `Trusted` |
 | `SyncEngineTrustStoreTest`, `SyncedTrustAnchorTest` (`app/src/test/.../sync/`) | Certificate merge through the store; synced certificates never anchor |
-| `SettingsActivityBootstrapRefusalTest` (`app/src/test/.../ui/`) | A malformed SPKI pin or Noise key is refused on the settings screen |
+| `SettingsActivityBootstrapRefusalTest` (`app/src/test/.../ui/`) | A malformed SPKI pin or Noise key is refused on the settings screen; the import message of both bootstrap buttons |
 | `BootstrapSettingsRepositoryTest` (`app/src/androidTest/.../settings/`) | Stored bootstrap settings |
 | `TrustStoreSystemInstallTest` (`app/src/androidTest/.../truststore/`) | System-install status |
 | `SettingsBootstrapFlowTest` (`app/src/androidTest/.../ui/`) | Bootstrap method settings, and the refusals of both bootstrap buttons |

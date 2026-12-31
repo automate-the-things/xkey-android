@@ -218,7 +218,8 @@ public data class DirectConfig(
  * }
  * ```
  *
- * @property autoBootstrapEnabled Master switch for automatic bootstrap on connection.
+ * @property autoBootstrapEnabled Whether the settings screen shows the bootstrap methods.
+ *   It starts no fetch: a CA bundle is fetched only when the user asks for one.
  * @property methodOrder Priority order for trying bootstrap methods.
  * @property perMethodTimeoutSeconds Timeout for each individual method attempt.
  * @property daneEnabled Whether DANE/TLSA bootstrap is enabled.

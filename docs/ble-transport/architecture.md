@@ -1,6 +1,6 @@
 # BLE transport architecture
 
-> **Status: REFERENCE** · Scope: the Bluetooth LE transport: GATT services, fragmentation and advertising · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the Bluetooth LE transport: GATT services, fragmentation and advertising · Last verified: 2026-12-27
 > How xKey carries the pairing protocol over Bluetooth LE. The wire shapes and handshake constants are in go-xkms `pkg/pairingproto`; go-xkey `pkg/pairing` is the desktop side that uses them.
 
 The phone is a GATT peripheral. A desktop running go-xkms scans for the xkey
@@ -60,7 +60,8 @@ three also accept a desktop that skips it: a first message that is not an
 identity message is taken as the first Noise message.
 
 The TCP server runs only while its setting (`tcpHsmEnabled`, off by default)
-and USB debugging are both on.
+and USB debugging are both on. The setting reads as off while enterprise
+policy sets `phone_allow_tcp_transport` to false or cannot be read.
 
 ## The xkey GATT service
 
@@ -271,5 +272,7 @@ private fun observeServiceState() {
 Prompts that need an activity use the screen in front, which
 `PromptActivityTracker` (`ui/PromptActivityTracker.kt`) follows.
 
-Other screens (paired devices, device detail, desktop keys, OATH, PIV, key
-sharing) bind the same way to reach the connected desktop.
+Other screens bind to reach the connected desktop. Device detail and desktop
+keys also use `BIND_AUTO_CREATE`. Paired devices, OATH, PIV and key sharing
+bind with no flags, so they do not start the service; they connect once it
+runs.

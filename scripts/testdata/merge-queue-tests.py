@@ -16,6 +16,7 @@ which hold-tests.py runs; the fail-closed step has no held branch (M20b).
 
   python3 -I software/templates/github-actions/testdata/merge-queue-tests.py
 """
+import json
 import os
 import re
 import sys
@@ -24,7 +25,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 CI = os.path.join(os.path.dirname(HERE), "ci.yml")
 AUTOMERGE = os.path.join(os.path.dirname(HERE), "automerge.yml")
 failures = []
-QREF = "refs/heads/gh-readonly-queue/main/pr-{n}-{sha}"
+# v1.90.0: the exact text before a light job's hosted runner.
+LIGHT = ("github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && "
+         "(github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || "
+         "github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && "
+         "contains(fromJSON('[\"light\",\"bigdisk\",\"bigdisk-docker\"]'), vars.CI_LIGHT_RUNNER) && "
+         "fromJSON(format('[\"self-hosted\",\"linux\",\"x64\",\"{0}\",\"pr-tier\"]', vars.CI_LIGHT_RUNNER)) || ")
+QREF ="refs/heads/gh-readonly-queue/main/pr-{n}-{sha}"
 
 
 def check(cond, msg):
@@ -52,6 +59,19 @@ def evaluate(expr, ctx):
     py = re.sub(r"(github|vars)\.([A-Za-z_]+)", lambda m: repr(ctx.get(m.group(2), "")), py)
     py = py.replace("&&", " and ").replace("||", " or ").replace("!", " not ")
     return eval(py, {"__builtins__": {}})
+
+
+def runner_of(expr, ctx):
+    """A light job's runs-on for one context: the two functions the light
+    runner text calls and the head repository's name first, then evaluate()."""
+    value = ctx["CI_LIGHT_RUNNER"]
+    expr = expr.replace("github.event.pull_request.head.repo.full_name", "github.head_repo")
+    expr = re.sub(r"contains\(fromJSON\('([^']*)'\), vars\.CI_LIGHT_RUNNER\)",
+                  lambda m: repr(value in json.loads(m.group(1))), expr)
+    expr = re.sub(r"fromJSON\(format\('([^']*)', vars\.CI_LIGHT_RUNNER\)\)",
+                  lambda m: repr(json.loads(m.group(1).replace("{0}", value))), expr)
+    expr = re.sub(r"fromJSON\('([^']*)'\)", lambda m: repr(json.loads(m.group(1))), expr)
+    return evaluate(expr, ctx)
 
 
 def main():
@@ -89,9 +109,56 @@ def main():
     # pull request, so a balanced queue run is placed as that pull request is.
     # v1.76: preflight runs on ubuntu-latest on every event; the balanced
     # placement and CI_PREFLIGHT_RUNS_ON are withdrawn from it.
-    ro = pre and re.search(r"\n    runs-on: (.*)\n", pre.group(1))
-    check(ro is not None and ro.group(1) == "ubuntu-latest   # v1.76",
-          f"M7 preflight runs on ubuntu-latest on every event (v1.76): {ro and ro.group(1)}")
+    ro = pre and re.findall(r"\n    runs-on: (.*)\n", pre.group(1))
+    # v1.90.0: a light job's self-hosted unit comes first, under balanced with
+    # CI_LIGHT_RUNNER set; else hosted.
+    want = "${{ " + LIGHT + "'ubuntu-latest' }}   # v1.90.0: a light job"
+    check(ro == [want],
+          f"M7 preflight runs on ubuntu-latest on every event unless balanced and CI_LIGHT_RUNNER name a light unit: {ro}")
+    # L8 and L9 of the template's runner-labels-tests.py: with CI_LIGHT_RUNNER
+    # unset, preflight, gitleaks and queue-sweep are hosted on every event,
+    # merge_group included, whatever CI_QUEUE_RUNNER_LABEL and CI_RUNNER_POOL
+    # hold. Set to one of its three values under balanced, they take the own
+    # unit on a push to main, a merge_group run and a same-repository pull
+    # request alone; a fork stays hosted. An expression is evaluated, not
+    # trusted.
+    runs = [("merge_group", QREF.format(n=1, sha="0" * 40), "", True),
+            ("pull_request", "refs/pull/1/merge", "o/r", True),
+            ("pull_request", "refs/pull/1/merge", "fork/r", False),
+            ("pull_request", "refs/pull/1/merge", "", False),   # a deleted fork
+            ("pull_request_target", "refs/heads/main", "o/r", False),
+            ("push", "refs/heads/main", "", True),
+            ("push", "refs/heads/topic", "", False),
+            ("push", "refs/tags/v1", "", False),
+            ("schedule", "refs/heads/main", "", False),
+            ("workflow_dispatch", "refs/heads/main", "", False)]
+    labels = ("light", "bigdisk", "bigdisk-docker")
+    bad, read = [], 0
+    for name in ("preflight", "gitleaks", "queue-sweep"):
+        job = re.search(r"\n  " + name + r":\n((?:    .*\n|\s*\n|  #.*\n)*)", text)
+        lines = re.findall(r"^    runs-on: (.*?)(?: +#.*)?$", job.group(1), re.M) if job else []
+        if len(lines) != 1:
+            bad.append(f"{name}: {lines}")
+            continue
+        read += 1
+        # v1.89.1: the line does not read the queue label at all.
+        if "CI_QUEUE_RUNNER_LABEL" in lines[0]:
+            bad.append(f"{name} reads CI_QUEUE_RUNNER_LABEL")
+        expr = re.fullmatch(r"\$\{\{ (.*) \}\}", lines[0])
+        expr = expr.group(1) if expr else repr(lines[0])
+        for queue in ("", "merge-queue", "other-label"):
+            for pool in ("", "hosted", "self-hosted", "balanced"):
+                for light in ("",) + labels + ("gpu", "ubuntu-latest", 'light","gpu'):
+                    for event, ref, head, own in runs:
+                        got = runner_of(expr, {"event_name": event, "ref": ref, "head_repo": head, "repository": "o/r",
+                                               "server_url": "https://github.com", "CI_QUEUE_RUNNER_LABEL": queue,
+                                               "CI_RUNNER_POOL": pool, "CI_LIGHT_RUNNER": light})
+                        unit = own and pool == "balanced" and light in labels
+                        if got != (["self-hosted", "linux", "x64", light, "pr-tier"] if unit else "ubuntu-latest"):
+                            bad.append(f"{name}, queue {queue!r}, pool {pool!r}, light {light!r}, {event} {ref} {head}: {got}")
+    check(read == 3 and not bad,
+          "L8 preflight, gitleaks and queue-sweep are hosted on every event with CI_LIGHT_RUNNER unset and for a fork "
+          f"with it set, take the own unit under balanced alone, and do not read the queue label (v1.89.1, v1.90.0): {bad[:6]}")
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     check(code.count("vars.CI_PREFLIGHT_RUNS_ON") == 0,
           "M8 CI_PREFLIGHT_RUNS_ON is read nowhere (v1.76)")

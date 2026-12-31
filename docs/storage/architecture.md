@@ -1,10 +1,11 @@
 # Storage architecture
 
-> **Status: REFERENCE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files and the ordinary preference files · Last verified: 2026-12-24
+> **Status: REFERENCE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files, the ordinary preference files and the app's own files · Last verified: 2026-12-27
 
 The app keeps its data in a Room database, in Jetpack DataStore files for
-settings, in EncryptedSharedPreferences files, and in ordinary
-SharedPreferences files, which the app does not encrypt. Private keys are not here:
+settings, in EncryptedSharedPreferences files, in ordinary
+SharedPreferences files, which the app does not encrypt, and in
+[files of its own](#files-and-directories).
 [Hardware-backed keys](../hardware-backed-keys/architecture.md) says where each
 key lives. The [app architecture](../architecture.md) shows how the storage
 layer fits with the rest of the app.
@@ -224,7 +225,11 @@ usage counts and the sharing policy.
 
 Key types: `fido2`, `tls`, `signing`, `encryption`, `secret`, `hmac`, `ca`, `attestation`.
 
-Sources: `local`, `remote_ble`, `remote_usb`, `xkmsd`.
+Sources: `local`, `remote_ble`, `remote_usb`, `xkmsd`. A key a paired
+computer makes with `local.generateKey`, exportable or not, is stored as
+`remote_usb` when the request arrived over USB and as `remote_ble` when it
+arrived over Bluetooth or TCP, which has no value of its own. A row stored
+before this rule keeps `local`.
 
 Sharing policies: `PRIVATE` (default), `ALL_PEERS`, `SELECTED_PEERS`.
 `policy_revision` goes up on every policy change, so an approved policy write
@@ -303,12 +308,17 @@ val contactDao = database.contactDao()
 val auditLogDao = database.auditLogDao()
 ```
 
-These services use the database, and every caller gets it from
-`XKeyDatabase.getInstance(context)`:
+These components use the database, and so do the screens. The database always
+comes from `XKeyDatabase.getInstance(context)`:
 
 | Component | DAOs used | Operations |
 |-----------|-----------|------------|
-| `XKeyGattService` | `KeyDao`, `CredentialMetadataDao`, `KeySharingPolicyDao`, `CertificateDao` | Passes them to `RequestHandler`, `SharePermission`, `PasskeySignCounter` and the CA |
+| `XKeyApplication` | `PasswordDao`, `OathCredentialDao`, `KeySharingPolicyDao` | Re-encrypt records for the app seal, and remove the grants of desktops no longer paired |
+| `XKeyGattService` | `KeyDao`, `CredentialMetadataDao`, `KeySharingPolicyDao`, `CertificateDao`, `PivSlotDao`, `PasswordDao` | Passes them to `AndroidFidoCredentialBackend`, `SharePermission`, `PasskeySignCounter`, `AndroidCA`, `PivKeyManager` and `PasswordRepository` |
+| `RequestHandler` | `KeyDao`, `CredentialMetadataDao`, `KeySharingPolicyDao`, `OathCredentialDao`, `ContactDao` | Serve the requests of a paired desktop |
+| `SyncEngine` | `OathCredentialDao`, `PasswordDao` | Merge the synced stores and compute their checksums |
+| `KeyPolicyStore` | `KeyPolicyDao` | Read and write each key's sharing policy state |
+| `AuditLogger` | `AuditLogDao` | Write the audit log |
 | `MediaSigningService` | `KeyDao` | Get signing key by ID |
 | `CreateCredentialHandler`, `GetCredentialHandler` | `CredentialMetadataDao`, `KeyDao` | Store and read passkeys |
 
@@ -324,14 +334,14 @@ Settings are kept in Jetpack DataStore:
 
 | Repository | File | Settings |
 |------------|------|--------------|
-| `BiometricSettingsRepository` | `biometric_settings` | Auth mode, UV policy, time window, attestation biometric policy, strict user verification |
-| `BootstrapSettingsRepository` | `bootstrap_settings` | Auto-bootstrap enable, bootstrap methods |
-| `TrustedComputingSettingsRepository` | `trusted_computing_settings` | IDevID verification, remote attestation |
-| `UsbHsmSettingsRepository` | `usb_hsm_settings` | Native USB enable, ADB TCP enable, port config |
-| `MediaSigningSettingsRepository` | `media_signing_settings` | Auto-sign enable, signing key ID, photo/video toggles |
+| `BiometricSettingsRepository` | `biometric_settings` | Auth mode, UV policy, time window, session length, attestation biometric policy, strict user verification |
+| `BootstrapSettingsRepository` | `bootstrap_settings` | Auto-bootstrap enable, method order, time limit per method, and each method's enable and server settings |
+| `TrustedComputingSettingsRepository` | `trusted_computing_settings` | Trusted computing enable, CA source and CA server, IDevID and full attestation requirements, trust new devices, import to the system store, CA subject fields |
+| `UsbHsmSettingsRepository` | `usb_hsm_settings` | Native USB enable, ADB TCP enable |
+| `MediaSigningSettingsRepository` | `media_signing_settings` | Auto-sign enable, signing key ID, photo/video toggles, and the times that mark how far signing got |
 | `CredentialProviderSettingsRepository` | `credential_provider_settings` | Passkey provider enable/disable |
-| `PinSettingsRepository` | `pin_settings` | Device PIN state |
-| `SyncStateRepository` | `sync_state` | Store sync state |
+| `PinSettingsRepository` | `pin_settings` | SO PIN and user PIN: hashes and salts, attempt limit, failed attempts and lockouts |
+| `SyncStateRepository` | `sync_state` | Time of the last sync |
 | `AppLockSettingsRepository` | `app_lock_settings` | Idle timeout, lock on screen-off, seal timeout, seal on reboot |
 
 ## EncryptedSharedPreferences files
@@ -340,8 +350,8 @@ Settings are kept in Jetpack DataStore:
 |------|-------|
 | `xkey_noise_keys` | Noise_XX static key pair (X25519) |
 | `xkey_ed25519_keys` | Legacy software Ed25519 private keys from earlier builds. Nothing writes new entries. The app lists them and can delete them. It reads an entry only to derive its public key, to check which key a row names, and to hash it, to notice that the entry changed. Such a key never signs |
-| `xkey_paired_devices` | Paired desktops: device name, public key, attestation state and trust level (`PairedDeviceRepository`) |
-| `xkey_enrolled_devices` | Enrolled devices |
+| `xkey_paired_devices` | Paired desktops: device name, public key, BLE address, connection statistics, attestation state and settings, IDevID certificate and trust level; also grant revocations still to finish (`PairedDeviceRepository`) |
+| `xkey_enrolled_devices` | Enrolled devices, and the last refusal recorded for a device (`EnrolledDeviceRepository`) |
 
 ## SharedPreferences files
 
@@ -355,3 +365,26 @@ The app does not encrypt these files. They are private to it (`MODE_PRIVATE`).
 | `app_seal_startup` | `settings/AppLockSettings.kt` | A copy of the seal timeout and seal on reboot in force, which the app reads at start-up |
 | `enterprise_managed_config` | `enterprise/ManagedConfigPolicySource.kt` | The SHA-256 of the last managed configuration values handled, so the same policy is not delivered again |
 | `oath_desktop_links` | `ui/OathActivity.kt` | For each paired desktop, the desktop's credential ID of an OATH credential on the phone |
+
+## Files and directories
+
+These are in the app's private storage: in `filesDir`, or in `noBackupFilesDir`
+where the table says so. The last column names the page with the details.
+
+| Path | Holds | Details |
+|------|-------|---------|
+| `password_vault/<subject>/` | The enrolled unlock factors of one desktop's password vault, one file per factor. The subject is the SHA-256 of the desktop's Noise static key. The entries themselves are in the `passwords` table | [Password vault](../password-vault/architecture.md) |
+| `password_vault_attempts/<subject>.json` | The failed-unlock counter of that vault | [Password vault](../password-vault/architecture.md) |
+| `seal_store/` | Secrets that a desktop seals to the phone, each encrypted under a Keystore key, with its name in a file beside it | [Password vault RPCs](../password-vault-rpcs/engineering.md) |
+| `software_keys/` | Exportable software keys, encrypted under a Keystore key, with their metadata | [Exportable symmetric keys](../exportable-symmetric-keys/architecture.md) |
+| `pqc_keys/` | Software ML-DSA private keys, each encrypted under its own Keystore key | [PQC keys](../pqc-keys/architecture.md) |
+| `backups/` | Backups that a desktop stores on the phone. The phone does not inspect or decrypt them | [Desktop backup store](../desktop-backup-store/architecture.md) |
+| `enterprise_policy.bin` | The signed policy in force, encrypted under a Keystore key | [Enterprise policy](../enterprise-policy/architecture.md) |
+| `trust_store` directory (`Context.getDir`) | Trusted certificates in DER, with `metadata.json` | [Trust store bootstrap](../trust-store-bootstrap/architecture.md) |
+| `app_seal/` in `noBackupFilesDir` | The wrapped copies of the app seal's key (`AppSealKeyring`) | [App lock](../app-lock/architecture.md) |
+| `media-signatures/` in `noBackupFilesDir` | Signatures of media the app may not write to, one file per content hash | [Media signing](../media-signing/architecture.md) |
+| `fido_pending_key_deletions` in `noBackupFilesDir` | Ids of FIDO2 keys still to delete and of registrations not yet complete (`FilePendingKeyDeletions`) | |
+
+At each start `removeRetiredVaultAtStartup` in `XKeyApplication.kt` removes what
+earlier releases kept of their one password vault: `password_vault/factors.json`,
+its temporary file, and its counter in the `pin_settings` DataStore.

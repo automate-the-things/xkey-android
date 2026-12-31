@@ -146,7 +146,7 @@ class TcpHsmServerTest {
     }
 
     /**
-     * A port already taken must leave the server stopped rather than silently
+     * A port already taken must leave the server in error rather than silently
      * reporting itself as listening on a socket it never got.
      */
     @Test
@@ -158,8 +158,8 @@ class TcpHsmServerTest {
         val loser = newServer()
         loser.start(context, CONFLICT_PORT)
 
-        // The bind failure is reported and then the loop unwinds to Stopped, so
-        // sample the state rather than waiting for one transient value.
+        // The bind failure stays reported until the next start or stop; sample
+        // the state to see that it never claims to listen on the way there.
         val deadline = System.currentTimeMillis() + 2000
         while (System.currentTimeMillis() < deadline) {
             assertTrue(
@@ -168,7 +168,10 @@ class TcpHsmServerTest {
             )
             Thread.sleep(50)
         }
-        assertEquals(TcpHsmState.Stopped, loser.state.value)
+        assertTrue(
+            "a server that could not bind must say so: ${loser.state.value}",
+            loser.state.value is TcpHsmState.Error
+        )
 
         // The holder is untouched by the failed bind.
         assertEquals(TcpHsmState.Listening(CONFLICT_PORT), holder.state.value)

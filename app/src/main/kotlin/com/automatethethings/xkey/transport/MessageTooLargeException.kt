@@ -14,11 +14,16 @@
  */
 package com.automatethethings.xkey.transport
 
+import java.io.IOException
+
 /**
- * Exception thrown when a message exceeds the maximum frame size allowed by the
- * length-prefixed stream framing (see [StreamMessageFraming.MAX_MESSAGE_SIZE]).
+ * Thrown when a message is too large for its link: over the frame size of the
+ * length-prefixed stream framing (see [StreamMessageFraming.MAX_MESSAGE_SIZE]),
+ * or over the Bluetooth fragment limit (see
+ * [com.automatethethings.xkey.ble.Fragmenter.maxMessageSize]). It is an
+ * [IOException], like any other failure to send a message.
  */
 class MessageTooLargeException(
     message: String,
     cause: Throwable? = null
-) : Exception(message, cause)
+) : IOException(message, cause)

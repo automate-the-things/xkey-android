@@ -7,7 +7,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Spinner
 import android.widget.TextView
-import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.enterprise.ApplyResult
@@ -21,6 +20,7 @@ import com.automatethethings.xkey.settings.BiometricSettingsRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -136,7 +136,7 @@ class SessionLengthSettingUiTest {
 
     /** Runs [check] on the screen once it shows the stored settings and has no work waiting. */
     private fun onSettings(check: (SettingsActivity) -> Unit) {
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             scenario.onActivity { activity ->
                 val initializing = SettingsActivity::class.java.getDeclaredField("isInitializing")
                 initializing.isAccessible = true

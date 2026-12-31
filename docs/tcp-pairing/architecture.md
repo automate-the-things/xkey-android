@@ -1,6 +1,6 @@
 # TCP pairing architecture
 
-> **Status: REFERENCE** · Scope: the loopback TCP pairing server · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: the loopback TCP pairing server · Last verified: 2026-12-27
 > The loopback TCP pairing server on `:8444`, which the emulator and ADB end-to-end suites use.
 
 ## Summary
@@ -105,6 +105,11 @@ sequenceDiagram
   `StreamPairingSession.CONFIRM_TIMEOUT_MS` (60 s) of the handshake is
   disconnected. A `pairing.confirm` that does not confirm the peer ends the
   connection after its answer.
+- While the app is sealed, `pairing.confirm` and every method the
+  `RequestHandler` serves are refused with `OPERATION_DENIED`.
+  `pairing.confirm` is refused before its parameters are read, so no prompt is
+  shown and nothing is stored; an unconfirmed connection ends after that
+  answer. If the app seals while the prompt is open, the approval is dropped.
 - The handshake deadline, the pairing gate (`PAIRING_REQUIRED`,
   `PAIRING_REJECTED`), oversize frames and revocation on unpair behave as on
   USB, since all of it lives in `StreamPairingSession`.
@@ -126,12 +131,16 @@ sequenceDiagram
     TCP socket) and the helper `EnableTcpPairingHelper`.
   - `settings/`: `UsbHsmSettingsRepositoryTest`.
   - `e2e/`: `ProtocolIntegrationTest` and `PairingSecurityTest`, with
-    `ProtocolTestClient`, and the setup helper `TcpHsmSettingEnabler`.
+    `ProtocolTestClient`, and the setup helpers `TcpHsmSettingEnabler` and
+    `LinkKeyReporter`.
 - `make e2e-device` installs the app and its test APK, runs
   `TcpHsmSettingEnabler` and runs `adb forward tcp:8444 tcp:8444`. The helper
   turns the setting on, and turns user verification and the attestation
   biometric prompt off for an unattended run. USB debugging is already on,
-  since adb needs it.
+  since adb needs it. It then runs the setup helper `LinkKeyReporter` and
+  prints one line, `link public key: <value>`: the public key a paired desktop
+  stores for the phone, in standard base64. The target fails when the device
+  reports no key.
 - `make e2e-setup` checks the desktop checkout named by `GOXKMS`, runs
   `make e2e-device` and prints the command that runs the desktop's
   `cmd/e2eprobe`.

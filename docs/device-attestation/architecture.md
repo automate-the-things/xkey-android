@@ -1,15 +1,15 @@
 # Device attestation architecture
 
-> **Status: REFERENCE** · Scope: device attestation protocol version 2 (`local.attestDevice`) · Last verified: 2026-12-23
+> **Status: REFERENCE** · Scope: device attestation protocol version 2 (`local.attestDevice`) · Last verified: 2026-12-27
 > This page describes device attestation protocol version 2: the phone proves to a paired desktop, through `local.attestDevice`, that it is the same hardware-backed handset and that it is present on this Noise session now.
 
 ## Overview
 
 The phone holds one persistent device attestation key (DAK), an EC P-256
 Keystore key minted once under the fixed `AttestTranscript.GENESIS_CHALLENGE`
-(`"xkey-device-attestation-v1"`). On Android 9 (API 28) and later the key is
-requested in StrongBox, and only a StrongBox-unavailable failure falls back to
-the TEE; below API 28 it is made in the TEE. Its attestation chain proves once
+(`"xkey-device-attestation-v1"`). The key is requested in StrongBox, and only a
+StrongBox-unavailable failure falls back to the TEE. The app needs Android 9
+(API 28) or later, the first with StrongBox. Its attestation chain proves once
 that the key is hardware-backed, and its leaf reports the boot state. Freshness
 comes from a live ECDSA signature by the same key over a transcript that commits
 to the desktop's nonce, the purpose, a channel binding the phone derives from
@@ -28,7 +28,7 @@ is unknown or has no usable stored fingerprint (see
 
 | Component | File | Role |
 |-----------|------|------|
-| `DeviceAttestationKey` | `app/src/main/kotlin/com/automatethethings/xkey/crypto/DeviceAttestationKey.kt` | Alias `xkey_device_attestation_key`; `chain()` (mints on first call, refuses a chain shorter than 2), `sign()` (`SHA256withECDSA`, ASN.1 DER), `fingerprint()`, `fingerprintHex()`, `rotate()`; `WIRE_SIGNATURE_ALGORITHM = "ES256"` |
+| `DeviceAttestationKey` | `app/src/main/kotlin/com/automatethethings/xkey/crypto/DeviceAttestationKey.kt` | Alias `xkey_device_attestation_key`; `chain()` (mints on first call, replaces a stored key whose chain is shorter than 2, and fails when the new key's chain is shorter than 2), `sign()` (`SHA256withECDSA`, ASN.1 DER), `fingerprint()`, `fingerprintHex()`, `rotate()`; `WIRE_SIGNATURE_ALGORITHM = "ES256"` |
 | `AttestTranscript` | `app/src/main/kotlin/com/automatethethings/xkey/protocol/AttestTranscript.kt` | Pure byte layouts: `PROTOCOL_VERSION = 2`, `PURPOSE_PAIR`, `PURPOSE_REATTEST`, `PURPOSE_VERIFY_USER`, `build`, `channelBinding`, `shortAuthString`, `formatShortAuthString`. `PURPOSE_VERIFY_USER` is used by `local.verifyUser`, which signs with the user verification key, not the DAK |
 | `AttestedKeyFingerprint` | `app/src/main/kotlin/com/automatethethings/xkey/protocol/AttestedKeyFingerprint.kt` | `of` / `hexOf`: SHA-256 of the leaf SPKI |
 | `RequestHandler.handleLocalAttestDevice` | `app/src/main/kotlin/com/automatethethings/xkey/protocol/Handler.kt` | The prover; helpers `deriveChannelBinding`, `requireUserPresenceForAttestation`, `parseAttestationExtension`, `bindFingerprintAtPairing`, `attestingPeerPublicKeyHex` |
@@ -111,6 +111,9 @@ sequenceDiagram
 
 ## Errors and refusals
 
+- On a session the phone accepts, before the desktop is paired through
+  `pairing.confirm`: `ErrorCodes.PAIRING_REQUIRED` (-32043). The request does not
+  reach `RequestHandler`.
 - `protocolVersion` absent or not `2`: `ErrorCodes.ATTEST_PROTOCOL_DOWNGRADE`
   (-32037).
 - Missing params, `purpose` or `nonce`, an unknown purpose, or a nonce that is

@@ -26,11 +26,21 @@ import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.bootstrap.BootstrapClient
+import com.automatethethings.xkey.bootstrap.CABundleResult
+import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.testing.ScreenWork
+import com.automatethethings.xkey.truststore.MALFORMED_CERTIFICATE
+import com.automatethethings.xkey.truststore.TestCertificates
+import com.automatethethings.xkey.truststore.TrustStoreRepository
+import io.mockk.coEvery
+import io.mockk.mockkConstructor
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -38,6 +48,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -51,6 +62,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class SettingsActivityBootstrapRefusalTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val repository by lazy { BootstrapSettingsRepository(context) }
@@ -125,7 +139,7 @@ class SettingsActivityBootstrapRefusalTest {
     @Test
     fun `a refused SPKI pin shows a message and stores nothing`() {
         val message = context.getString(R.string.bootstrap_spki_pin_refused)
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             val shown = enter(scenario, context.getString(R.string.bootstrap_spki_pin_label), "xyz", message) { false }
             assertTrue("no refusal message shown", shown)
             assertEquals("", runBlocking { repository.getSettings() }.spkiPinSha256)
@@ -135,7 +149,7 @@ class SettingsActivityBootstrapRefusalTest {
     @Test
     fun `a refused Noise static key shows a message and stores nothing`() {
         val message = context.getString(R.string.bootstrap_noise_key_refused)
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             val shown = enter(scenario, context.getString(R.string.bootstrap_noise_static_key), "xyz", message) { false }
             assertTrue("no refusal message shown", shown)
             assertEquals("", runBlocking { repository.getSettings() }.noiseServerStaticKey)
@@ -163,7 +177,7 @@ class SettingsActivityBootstrapRefusalTest {
         val message = context.getString(R.string.bootstrap_ca_url_refused)
         val trusted = TrustedComputingSettingsRepository(context)
         val endpointBefore = runBlocking { trusted.getSettings() }.xkmsEndpoint
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             scenario.onActivity { activity ->
                 assertTrue("settings never finished loading", waitUntil { !isInitializing(activity) })
                 field<EditText>(activity, "editTextCAUrl").setText("ftp://new.example.com")
@@ -177,11 +191,131 @@ class SettingsActivityBootstrapRefusalTest {
         }
     }
 
+    /**
+     * Serves [pems] and [malformed] blocks that do not parse as the fetched CA
+     * bundle, imports it with the button [button] finds, and checks that the
+     * screen shows [message].
+     */
+    private fun assertImportShows(
+        message: String,
+        button: (SettingsActivity) -> Button,
+        vararg pems: String,
+        malformed: Int = 0
+    ) {
+        mockkConstructor(BootstrapClient::class)
+        coEvery { anyConstructed<BootstrapClient>().fetchCABundle() } returns
+            CABundleResult(
+                ByteArray(0),
+                pems.map { TestCertificates.der(it) },
+                BootstrapMethod.DIRECT,
+                malformed = malformed
+            )
+        runBlocking { repository.updateDirectSettings(enabled = true, serverUrl = "https://kms.example.com") }
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
+            scenario.onActivity { activity ->
+                assertTrue("settings never finished loading", waitUntil { !isInitializing(activity) })
+                field<EditText>(activity, "editTextCAUrl").setText("https://kms.example.com")
+                val pressed = button(activity)
+                pressed.performClick()
+                val shown = waitUntil { message in shownTexts(activity) }
+                assertTrue(
+                    "\"$message\" is not shown, but ${shownTexts(activity).filter { "mport" in it || "ailed" in it }}",
+                    shown
+                )
+                assertTrue("the button is never re-enabled", waitUntil { pressed.isEnabled })
+            }
+        }
+    }
+
+    private val runBootstrapNow = { activity: SettingsActivity ->
+        views(activity.window.decorView).filterIsInstance<Button>().single { it.text.toString() == "Run Bootstrap Now" }
+    }
+
+    private val fetchCaBundle = { activity: SettingsActivity -> field<Button>(activity, "buttonFetchCA") }
+
+    private fun storeAlready(pem: String) {
+        runBlocking { TrustStoreRepository(context).importCertificate(TestCertificates.der(pem)) }
+    }
+
+    @Test
+    fun `Run Bootstrap Now says that a bundle of only self-signed roots was rejected`() = assertImportShows(
+        context.getString(R.string.trust_store_import_rejected, 2),
+        runBootstrapNow,
+        TestCertificates.ROOT_CA_A_PEM,
+        TestCertificates.ROOT_CA_B_ANDROID_PEM
+    )
+
+    @Test
+    fun `Fetch CA Bundle says that a bundle of only self-signed roots was rejected`() = assertImportShows(
+        context.getString(R.string.trust_store_import_rejected, 2),
+        fetchCaBundle,
+        TestCertificates.ROOT_CA_A_PEM,
+        TestCertificates.ROOT_CA_B_ANDROID_PEM
+    )
+
+    @Test
+    fun `Run Bootstrap Now says that one certificate was imported and one rejected`() = assertImportShows(
+        context.getString(R.string.trust_store_import_partial_rejected, 1, 1),
+        runBootstrapNow,
+        TestCertificates.LEAF_A_PEM,
+        TestCertificates.ROOT_CA_A_PEM
+    )
+
+    @Test
+    fun `Fetch CA Bundle says that one certificate was imported and one rejected`() = assertImportShows(
+        context.getString(R.string.trust_store_import_partial_rejected, 1, 1),
+        fetchCaBundle,
+        TestCertificates.LEAF_A_PEM,
+        TestCertificates.ROOT_CA_A_PEM
+    )
+
+    @Test
+    fun `Run Bootstrap Now says that a bundle of duplicates is imported already`() {
+        storeAlready(TestCertificates.LEAF_A_PEM)
+        assertImportShows(
+            context.getString(R.string.trust_store_import_all_exist),
+            runBootstrapNow,
+            TestCertificates.LEAF_A_PEM
+        )
+    }
+
+    @Test
+    fun `Fetch CA Bundle says that a bundle of duplicates is imported already`() {
+        storeAlready(TestCertificates.LEAF_A_PEM)
+        assertImportShows(
+            context.getString(R.string.trust_store_import_all_exist),
+            fetchCaBundle,
+            TestCertificates.LEAF_A_PEM
+        )
+    }
+
+    @Test
+    fun `Run Bootstrap Now reports a malformed block beside a duplicate`() {
+        storeAlready(TestCertificates.LEAF_A_PEM)
+        assertImportShows(
+            context.getString(R.string.trust_store_import_failed, MALFORMED_CERTIFICATE),
+            runBootstrapNow,
+            TestCertificates.LEAF_A_PEM,
+            malformed = 1
+        )
+    }
+
+    @Test
+    fun `Fetch CA Bundle reports a malformed block beside a duplicate`() {
+        storeAlready(TestCertificates.LEAF_A_PEM)
+        assertImportShows(
+            context.getString(R.string.trust_store_import_failed, MALFORMED_CERTIFICATE),
+            fetchCaBundle,
+            TestCertificates.LEAF_A_PEM,
+            malformed = 1
+        )
+    }
+
     @Test
     fun `a valid SPKI pin is saved and shows no message`() {
         val pin = "ab".repeat(32)
         val message = context.getString(R.string.bootstrap_spki_pin_refused)
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             val shown = enter(scenario, context.getString(R.string.bootstrap_spki_pin_label), pin, message) {
                 it.spkiPinSha256 == pin
             }

@@ -80,6 +80,7 @@ class PairedDeviceDataTest {
         requireAttestationForKeyUse = true,
         requireAttestationForKeyAttestation = false,
         attestationGracePeriodMinutes = 30,
+        freshCheckForEveryOperation = true,
         lastConnectedAt = 1_700_000_200_000L,
         connectionCount = 17L,
         idevidCertificateDER = byteArrayOf(0x30, 0x01, 0x02, 0x7F, -128),
@@ -87,7 +88,9 @@ class PairedDeviceDataTest {
         idevidVerifiedAt = 1_700_000_300_000L,
         idevidTrustLevel = "android-ca",
         idevidSubjectDN = "CN=workstation,O=ATT",
-        idevidNotAfter = 4_000_000_000_000L
+        idevidNotAfter = 4_000_000_000_000L,
+        lastRejectedCheckTime = 1_700_000_400_000L,
+        lastRejectedCheckReason = "quote omits PCRs [4]"
     )
 
     // -------------------------------------------------------------------------
@@ -114,6 +117,7 @@ class PairedDeviceDataTest {
         assertFalse(device.requireAttestationForKeyUse)
         assertTrue(device.requireAttestationForKeyAttestation)
         assertEquals(5, device.attestationGracePeriodMinutes)
+        assertFalse(device.freshCheckForEveryOperation)
     }
 
     // -------------------------------------------------------------------------
@@ -161,6 +165,56 @@ class PairedDeviceDataTest {
     }
 
     // -------------------------------------------------------------------------
+    // The accepted age of a recorded check
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a check is within the accepted age up to the limit itself`() {
+        val checkedAt = 1_700_000_000_000L
+        val limit = checkedAt + 5 * 60_000L
+        val device = minimal().copy(lastAttestationTime = checkedAt)
+
+        assertTrue(device.hasCheckWithinAcceptedAge(checkedAt))
+        assertTrue(device.hasCheckWithinAcceptedAge(limit))
+        assertFalse(device.hasCheckWithinAcceptedAge(limit + 1))
+        assertEquals(0L, device.acceptedAgeLeftMillis(limit))
+        assertEquals(-1L, device.acceptedAgeLeftMillis(limit + 1))
+    }
+
+    @Test
+    fun `a check dated later than now does not count`() {
+        val now = 1_700_000_000_000L
+        val checkedNow = minimal().copy(lastAttestationTime = now)
+
+        assertTrue(checkedNow.hasCheckWithinAcceptedAge(now))
+        assertEquals(5 * 60_000L, checkedNow.acceptedAgeLeftMillis(now))
+        // One millisecond later, a day later, and as far as the record can say.
+        for (later in listOf(now + 1, now + 24 * 60 * 60_000L, Long.MAX_VALUE)) {
+            val device = checkedNow.copy(lastAttestationTime = later)
+            assertFalse(device.hasCheckWithinAcceptedAge(now))
+            assertEquals(-1L, device.acceptedAgeLeftMillis(now))
+            assertFalse(device.copy(freshCheckForEveryOperation = true).hasCheckWithinAcceptedAge(now))
+        }
+    }
+
+    @Test
+    fun `the accepted age is the stored number of minutes, also with the fresh choice`() {
+        val checkedAt = 1_700_000_000_000L
+        val device = minimal().copy(lastAttestationTime = checkedAt, attestationGracePeriodMinutes = 60)
+
+        for (it in listOf(device, device.copy(freshCheckForEveryOperation = true))) {
+            assertTrue(it.hasCheckWithinAcceptedAge(checkedAt + 60 * 60_000L))
+            assertFalse(it.hasCheckWithinAcceptedAge(checkedAt + 60 * 60_000L + 1))
+        }
+    }
+
+    @Test
+    fun `a record with no check has none within the accepted age`() {
+        assertFalse(minimal().hasCheckWithinAcceptedAge(0L))
+        assertNull(minimal().acceptedAgeLeftMillis(0L))
+    }
+
+    // -------------------------------------------------------------------------
     // JSON round trip
     // -------------------------------------------------------------------------
 
@@ -174,6 +228,8 @@ class PairedDeviceDataTest {
         assertFalse(json.has("idevidCertificateDER"))
         assertFalse(json.has("idevidCertificateChain"))
         assertFalse(json.has("idevidNotAfter"))
+        assertFalse(json.has("lastRejectedCheckTime"))
+        assertFalse(json.has("lastRejectedCheckReason"))
         assertEquals(minimal(), PairedDeviceData.fromJson(json))
     }
 
@@ -185,8 +241,19 @@ class PairedDeviceDataTest {
 
         assertEquals(original, restored)
         assertTrue(original.idevidCertificateDER!!.contentEquals(restored.idevidCertificateDER!!))
+        assertEquals(1_700_000_400_000L, restored.lastRejectedCheckTime)
+        assertEquals("quote omits PCRs [4]", restored.lastRejectedCheckReason)
         assertEquals(2, restored.idevidCertificateChain!!.size)
         assertTrue(byteArrayOf(4, 5).contentEquals(restored.idevidCertificateChain!![1]))
+        assertTrue(restored.freshCheckForEveryOperation)
+        assertEquals(30, restored.attestationGracePeriodMinutes)
+    }
+
+    @Test
+    fun `the choice of a fresh check round-trips when it is off`() {
+        val restored = PairedDeviceData.fromJson(full().copy(freshCheckForEveryOperation = false).toJson())
+
+        assertFalse(restored.freshCheckForEveryOperation)
     }
 
     @Test
@@ -231,7 +298,7 @@ class PairedDeviceDataTest {
         assertEquals(minimal(), PairedDeviceData.fromJson(built.toJson()))
     }
 
-    /** [full] with none of the fields a check records. */
+    /** [full] with none of the fields a check records. A rejection is no check: no version drops it. */
     private fun withoutCheck() = full().copy(
         lastAttestationTime = null,
         bootHashHex = null,
@@ -270,10 +337,14 @@ class PairedDeviceDataTest {
         assertFalse(device.requireAttestationForKeyUse)
         assertTrue(device.requireAttestationForKeyAttestation)
         assertEquals(5, device.attestationGracePeriodMinutes)
+        assertFalse(device.freshCheckForEveryOperation)
         assertEquals(0L, device.connectionCount)
         assertNull(device.idevidCertificateDER)
         assertNull(device.idevidCertificateChain)
         assertNull(device.lastConnectedAt)
+        assertNull(device.lastRejectedCheckTime)
+        assertNull(device.lastRejectedCheckReason)
+        assertFalse(device.hasRejectedCheck)
     }
 
     @Test
@@ -344,8 +415,14 @@ class PairedDeviceDataTest {
         assertNotEquals(base.hashCode(), base.copy(attestationVersion = 1).hashCode())
         assertNotEquals(base, base.copy(connectionCount = 1L))
         assertNotEquals(base, base.copy(attestationGracePeriodMinutes = 6))
+        assertNotEquals(base, base.copy(freshCheckForEveryOperation = true))
+        assertNotEquals(base.hashCode(), base.copy(freshCheckForEveryOperation = true).hashCode())
         assertNotEquals(base, base.copy(idevidSubjectDN = "CN=x"))
         assertNotEquals(base, base.copy(idevidNotAfter = 1L))
+        for (rejected in listOf(base.copy(lastRejectedCheckTime = 1L), base.copy(lastRejectedCheckReason = "x"))) {
+            assertNotEquals(base, rejected)
+            assertNotEquals(base.hashCode(), rejected.hashCode())
+        }
     }
 
     @Test

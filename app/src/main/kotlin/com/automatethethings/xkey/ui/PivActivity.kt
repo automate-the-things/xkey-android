@@ -42,6 +42,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.XKeyGattService
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.crypto.PqcBacking
 import com.automatethethings.xkey.crypto.PqcHardware
 import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
@@ -75,11 +76,13 @@ import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Activity for managing PIV (Personal Identity Verification) smart card key slots.
  *
- * Displays all 25 PIV slots defined by NIST SP 800-73-4 in a scrollable card layout.
+ * Displays the 24 standard certificate slots of NIST SP 800-73-5 and the YubiKey
+ * attestation slot (F9) in a scrollable card layout.
  * Primary slots (9A, 9C, 9D, 9E, F9) are shown prominently, while retired key history
  * slots (82-95) are grouped in a collapsible section.
  *
@@ -101,6 +104,14 @@ class PivActivity : AppCompatActivity() {
 
         /** Milliseconds per day. */
         private const val MS_PER_DAY = 86_400_000L
+
+        /**
+         * The key generation of each slot that has not ended. It is kept for the
+         * process, not for one screen: a rotation destroys the screen while its
+         * key is still being made, and the new screen has to see that. A job
+         * removes its own entry when it ends, on any thread.
+         */
+        private val slotGenerations = ConcurrentHashMap<PivSlot, Job>()
     }
 
     // -------------------------------------------------------------------------
@@ -920,7 +931,7 @@ class PivActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
 
                 // Subject CN
-                val subjectCn = extractCn(cert.subjectX500Principal.name)
+                val subjectCn = cert.subjectX500Principal.name.let { commonNameOf(it) ?: it }
                 val subjectText = TextView(this@PivActivity).apply {
                     text = subjectCn
                     textSize = 11f
@@ -1058,13 +1069,28 @@ class PivActivity : AppCompatActivity() {
     internal var generateJob: Job? = null
         private set
 
+    /**
+     * Makes a key in [slot]. A second start for a slot only says so while one
+     * runs, because it would replace the new key; other slots are not held back.
+     * A cancelled generation counts as running until it has ended, also when
+     * the screen that started it is gone.
+     */
     private fun generateKey(slot: PivSlot, algorithm: PivAlgorithm, backing: PqcBacking = PqcBacking.SOFTWARE) {
-        generateJob = lifecycleScope.launch {
+        if (slotGenerations[slot]?.isCompleted == false) {
+            Snackbar.make(
+                rootLayout,
+                getString(R.string.piv_generate_running, slot.hexId),
+                Snackbar.LENGTH_LONG
+            ).show()
+            return
+        }
+        val job = lifecycleScope.launch {
             try {
                 // The enterprise policy decides before the slot is touched; slot
                 // keys are TEE keys, so a StrongBox requirement refuses them.
                 policyGate.checkKeyCreation(algorithm.name, strongBox = false, exportable = false)
-                pivKeyManager.generateKey(slot, algorithm, backing)
+                // Off the main thread: a large RSA key can take many seconds.
+                withContext(Dispatchers.IO) { pivKeyManager.generateKey(slot, algorithm, backing) }
                 Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_generate_success, slot.hexId),
@@ -1083,6 +1109,10 @@ class PivActivity : AppCompatActivity() {
                 Snackbar.make(rootLayout, R.string.piv_generate_incomplete, Snackbar.LENGTH_LONG).show()
             }
         }
+        slotGenerations[slot] = job
+        // Once the job is stored, because it can end before launch returns. A newer job of the slot stays.
+        job.invokeOnCompletion { slotGenerations.remove(slot, job) }
+        generateJob = job
     }
 
     private fun navigateToDetail(slot: PivSlot) {
@@ -1234,24 +1264,6 @@ class PivActivity : AppCompatActivity() {
             putExtra(PivSlotDetailActivity.EXTRA_DESKTOP_HAS_KEY, info.hasKey)
         }
         startActivity(intent)
-    }
-
-    // -------------------------------------------------------------------------
-    // Utility
-    // -------------------------------------------------------------------------
-
-    /**
-     * Extracts the Common Name (CN) from an X.500 distinguished name string.
-     *
-     * @param dn The distinguished name string (e.g., "CN=example,O=org").
-     * @return The CN value, or the full DN if no CN is found.
-     */
-    private fun extractCn(dn: String): String {
-        return dn.split(",")
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("CN=", ignoreCase = true) }
-            ?.substringAfter("=")
-            ?: dn
     }
 }
 

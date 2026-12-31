@@ -27,8 +27,11 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The co-sign was not approved: refused, cancelled or timed out.
+ *
+ * The [message] is sent to the peer that asked, so it is a text of this
+ * project; the exception of the prompt is the [cause], for the log only.
  */
-class CosignNotApprovedException(message: String) : Exception(message)
+class CosignNotApprovedException(message: String, cause: Throwable? = null) : Exception(message, cause)
 
 /**
  * One co-signature as the owner is asked for it: the key [keyId], under
@@ -171,7 +174,7 @@ class CosignApprovalPrompts(
             if (timedOut.get()) throw CosignNotApprovedException("no answer within ${timeoutMs / 1000} s")
             throw e
         } catch (e: Exception) {
-            throw CosignNotApprovedException(e.message ?: "not approved")
+            throw CosignNotApprovedException("not approved", e)
         }
     }
 

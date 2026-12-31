@@ -28,6 +28,7 @@ import com.automatethethings.xkey.ble.fido.FidoGattServer
 import com.automatethethings.xkey.ble.fido.FilePendingKeyDeletions
 import com.automatethethings.xkey.credential.PasskeySignCounter
 import com.automatethethings.xkey.protocol.AttestationHelper
+import com.automatethethings.xkey.protocol.MalformedResultException
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.SharePermission
 import com.automatethethings.xkey.protocol.SessionBindingProvider
@@ -55,13 +56,12 @@ import com.automatethethings.xkey.storage.SealStore
 import com.automatethethings.xkey.usb.UsbAccessoryServer
 import com.automatethethings.xkey.usb.UsbAccessoryServerSlot
 import com.automatethethings.xkey.usb.UsbAccessoryState
-import com.automatethethings.xkey.password.FilePasswordVaultFactorStore
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.password.PasswordVault
 import com.automatethethings.xkey.password.PasswordVaultException
-import com.automatethethings.xkey.password.PinSettingsVaultUnlockAttemptStore
 import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
+import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.settings.PinSettingsRepository
@@ -76,6 +76,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -99,6 +100,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicLong
 
 /**
@@ -123,11 +125,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         /** The `operation` of a `POLICY_DENIED` entry for a refused BLE start. */
         private const val AUDIT_BLE_ADVERTISING = "bleAdvertising"
         private const val NOTIFICATION_ID = 1001
-        private const val PASSWORD_VAULT_DIR = "password_vault"
         internal const val SEAL_STORE_DIR = "seal_store"
 
         /** How often the service checks the seal timeout. */
         private const val SEAL_TIMEOUT_CHECK_MS = 60_000L
+
+        /** The adapter is off. It ends when the adapter comes on. */
+        private val BLUETOOTH_NOT_ENABLED = ServiceState.Error("Bluetooth not enabled")
 
         // Intent actions
         const val ACTION_START_ADVERTISING = "com.automatethethings.xkey.action.START_ADVERTISING"
@@ -203,6 +207,19 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /** The watcher from [observeBleTransport]; it stops BLE when the policy turns it off. */
     private var bleTransportJob: Job? = null
+
+    /**
+     * Whether the phone's Bluetooth is on. Set in [initializeComponents]
+     * unless a test set a fake first.
+     */
+    @VisibleForTesting
+    internal var bluetoothAdapterState: BluetoothAdapterState? = null
+
+    /** The watcher from [observeBluetoothAdapter]. */
+    private var bluetoothAdapterJob: Job? = null
+
+    /** The watchers of the settings, the connection, the advertising and the desktop sessions. */
+    private var componentJobs: List<Job> = emptyList()
     private var pairedDeviceRepository: PairedDeviceRepository? = null
     private var enrolledDeviceRepository: EnrolledDeviceRepository? = null
 
@@ -210,7 +227,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     private val desktopCheck = AttestationHelper(
         pairedDevices = { pairedDeviceRepository ?: PairedDeviceRepository(this) },
         enrolledDevices = { enrolledDeviceRepository ?: EnrolledDeviceRepository(this) },
-        serverConfigured = { trustedComputingSettingsRepository.getSettings().useXkmsCA }
+        serverConfigured = { trustedComputingSettingsRepository.getSettings().xkmsServerConfigured }
     )
 
     // WakeLock for keeping BLE radio active during background operation
@@ -219,6 +236,25 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     // Guard against concurrent startAdvertising() calls
     @Volatile
     private var isStartingAdvertising = false
+
+    /**
+     * Guards [isStartingAdvertising] with the fields below it. Taken before
+     * the lock of [advertisingGeneration], never while holding that.
+     */
+    private val startLock = Any()
+
+    /** The token of the start in progress; null until it has one. */
+    private var startingToken: Long? = null
+
+    /** A start asked for after a stop, while the older start had not ended yet. */
+    private var startPending = false
+
+    /**
+     * Whether advertising is wanted: set by a start that found Bluetooth on,
+     * cleared by a stop and by a policy that refuses the start. Bluetooth
+     * going off keeps it, so [observeBluetoothAdapter] knows what to resume.
+     */
+    private var advertisingWanted = false
 
     /**
      * Where the pairing confirmation is raised: the app-wide record of the
@@ -232,6 +268,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     private val _serviceState = MutableStateFlow<ServiceState>(ServiceState.Stopped)
     val serviceState: StateFlow<ServiceState> = _serviceState.asStateFlow()
 
+    /** Set by [cleanupComponents] before its Stopped, which is then the last state. */
+    @Volatile
+    private var cleanedUp = false
+
     /**
      * The shared desktop client and its ready/lost publication; the client is
      * [desktopSessions]', bound to the connection its peer was confirmed on.
@@ -243,7 +283,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      * desktop session is ready on any transport (BLE, TCP, USB), null once it
      * is lost. A USB accessory counts only once its session is Connected, and
      * stops counting when that session ends, detached or not. Screens that
-     * show desktop data follow this to load on connect and clear on disconnect.
+     * show desktop data follow this to load on connect and clear on disconnect,
+     * and [observeDesktopConnections] follows it to check the desktop.
      */
     val desktopSession: StateFlow<RemoteKeyClient?> = desktopSessionTracker.session
 
@@ -395,7 +436,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             Log.d(TAG, "Bluetooth enabled: $enabled")
             if (!enabled) {
                 Log.e(TAG, "Bluetooth not enabled")
-                _serviceState.value = ServiceState.Error("Bluetooth not enabled")
+                _serviceState.value = BLUETOOTH_NOT_ENABLED
                 return
             }
         } catch (e: SecurityException) {
@@ -430,7 +471,12 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             biometricLauncher = biometricLauncher,
             sessionAuthManager = sessionAuthManager,
             pairedDeviceRepository = pairedDeviceRepository,
-            pinManager = PinManager(PinSettingsRepository(this)),
+            pinManager = PinManager(
+                PinSettingsRepository(this),
+                com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                    com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+                )::requiresApprovedAlgorithms
+            ),
             pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao()),
             desktopPushPolicySource = com.automatethethings.xkey.enterprise.DesktopPushPolicySource(
                 com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder.get(this)
@@ -487,8 +533,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             )
         )
 
+        // Before the watchers start, so none of them ever finds the Stopped of
+        // a new service. An error initializeBluetooth found stays: the
+        // components exist, but Bluetooth does not work.
+        changeState { now -> ServiceState.Ready.takeIf { now !is ServiceState.Error } }
+
         // Observe settings changes
-        serviceScope.launch {
+        val settingsJob = serviceScope.launch {
             settingsRepository?.settingsFlow?.collect { settings ->
                 currentSettings = settings
                 requestHandler?.updateSettings(settings)
@@ -496,18 +547,19 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         }
 
         // Observe connection state changes
-        serviceScope.launch {
+        val connectionJob = serviceScope.launch {
             gattServer?.connectionState?.collectLatest { state ->
                 handleConnectionStateChange(state)
             }
         }
 
         // Observe advertising state changes
-        serviceScope.launch {
+        val advertisingJob = serviceScope.launch {
             advertiser?.advertisingState?.collectLatest { state ->
                 handleAdvertisingStateChange(state)
             }
         }
+        componentJobs = listOf(settingsJob, connectionJob, advertisingJob, observeDesktopConnections())
 
         // Initialize USB HSM settings
         usbHsmSettingsRepository = UsbHsmSettingsRepository(this)
@@ -522,9 +574,30 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             // The enterprise policy's phone_allow_ble: false stops BLE.
             bleTransportJob = observeBleTransport(repository.bleAllowed)
         }
+        val adapterState = bluetoothAdapterState
+            ?: SystemBluetoothAdapterState(this).also { bluetoothAdapterState = it }
+        bluetoothAdapterJob = observeBluetoothAdapter(adapterState.enabled)
 
-        _serviceState.value = ServiceState.Ready
         Log.d(TAG, "Components initialized")
+    }
+
+    /**
+     * The one way the state changes once the components exist: to what [next]
+     * makes of the current state, or not at all when that is null. [next] may
+     * run more than once. After [cleanupComponents] nothing changes any more,
+     * also not from a handler that was already running: the Stopped it sets
+     * makes the compareAndSet of such a handler fail, and one that reads that
+     * Stopped finds [cleanedUp] set. It takes no lock, because a collector of
+     * the state can run inside the change. Answers whether the state was set.
+     */
+    private inline fun changeState(next: (ServiceState) -> ServiceState?): Boolean {
+        while (true) {
+            // The state first: cleanupComponents writes the two the other way round.
+            val now = _serviceState.value
+            if (cleanedUp) return false
+            val wanted = next(now) ?: return false
+            if (_serviceState.compareAndSet(now, wanted)) return true
+        }
     }
 
     /**
@@ -538,6 +611,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         tcpTransportJob = null
         bleTransportJob?.cancel()
         bleTransportJob = null
+        bluetoothAdapterJob?.cancel()
+        bluetoothAdapterJob = null
         usbHsmSettingsRepository = null
 
         advertisingGeneration.end()
@@ -560,6 +635,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         biometricLauncher = null
         sessionAuthManager = null
 
+        // A cancel does not end a handler that is already running, so the
+        // state is closed as well; see changeState.
+        componentJobs.forEach { it.cancel() }
+        componentJobs = emptyList()
+        cleanedUp = true
         _serviceState.value = ServiceState.Stopped
     }
 
@@ -569,32 +649,44 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      * This also acquires a partial wake lock to keep the BLE radio active
      * even when the phone screen is off or the device is in Doze mode.
      * While the enterprise policy forbids BLE, the start opens nothing and
-     * records a `POLICY_DENIED` entry.
+     * records a `POLICY_DENIED` entry. A start that follows a stop while an
+     * older start still waits on the stack runs once that one has ended.
      */
     fun startAdvertising() {
         Log.d(TAG, "Starting advertising")
 
-        if (isStartingAdvertising) {
-            Log.w(TAG, "Already starting advertising, ignoring duplicate call")
-            return
+        val bluetoothOn = bluetoothAdapter?.isEnabled == true
+        synchronized(startLock) {
+            if (isStartingAdvertising) {
+                val running = startingToken
+                if (running != null && !advertisingGeneration.isCurrent(running)) {
+                    Log.i(TAG, "A stopped start is still ending, starting again after it")
+                    startPending = true
+                    if (bluetoothOn) advertisingWanted = true
+                } else {
+                    Log.w(TAG, "Already starting advertising, ignoring duplicate call")
+                }
+                return
+            }
+            isStartingAdvertising = true
+            startPending = false
         }
-        isStartingAdvertising = true
 
         val server = gattServer
         val adv = advertiser
 
         if (server == null || adv == null) {
             Log.e(TAG, "Components not initialized")
-            _serviceState.value = ServiceState.Error("Components not initialized")
-            isStartingAdvertising = false
+            changeState { ServiceState.Error("Components not initialized") }
+            finishStart()
             return
         }
 
         // Validate Bluetooth state before proceeding
-        if (bluetoothAdapter?.isEnabled != true) {
+        if (!bluetoothOn) {
             Log.e(TAG, "Bluetooth not enabled, cannot start advertising")
-            _serviceState.value = ServiceState.Error("Bluetooth not enabled")
-            isStartingAdvertising = false
+            changeState { BLUETOOTH_NOT_ENABLED }
+            finishStart()
             return
         }
 
@@ -603,8 +695,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
         // A stopAdvertising() while this start waits on the stack wins: the
         // start then publishes nothing (no FIDO service, no advertising).
-        val token = advertisingGeneration.begin() ?: run {
-            isStartingAdvertising = false
+        val token = synchronized(startLock) {
+            advertisingGeneration.begin()?.also {
+                startingToken = it
+                advertisingWanted = true
+            }
+        } ?: run {
+            finishStart()
             return
         }
         val stale = { !advertisingGeneration.isCurrent(token) }
@@ -617,6 +714,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 // through observeBleTransport, which makes this start stale.
                 if (!bleAllowedByPolicy()) {
                     refuseBleAdvertising()
+                    synchronized(startLock) { if (!stale()) advertisingWanted = false }
                     releaseWakeLock()
                     return@launch
                 }
@@ -634,8 +732,10 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                     if (!started && stale()) return@launch
                     if (!started) {
                         Log.e(TAG, "Failed to start GATT server")
-                        _serviceState.value = ServiceState.Error("Failed to start GATT server")
-                        releaseWakeLock()
+                        advertisingGeneration.publish(token) {
+                            changeState { ServiceState.Error("Failed to start GATT server") }
+                            releaseWakeLock()
+                        }
                         return@launch
                     }
                 }
@@ -659,21 +759,58 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 // Start advertising (must be on main thread for BLE APIs), only
                 // while no stop has run: a stop after this takes it down.
                 launch(Dispatchers.Main) {
-                    advertisingGeneration.publish(token) {
-                        val advStarted = adv.startAdvertising()
-                        if (!advStarted) {
-                            Log.e(TAG, "Failed to start advertising")
-                            // Don't return - GATT server is still running
-                        }
-
-                        _serviceState.value = ServiceState.Advertising
-                        updateNotification()
-                    }
+                    advertisingGeneration.publish(token) { beginAdvertising(adv) }
                 }
             } finally {
-                isStartingAdvertising = false
+                finishStart()
             }
         }
+    }
+
+    /** Ends the start in progress and carries out the one that waited for it. */
+    private fun finishStart() {
+        val again = synchronized(startLock) {
+            isStartingAdvertising = false
+            startingToken = null
+            startPending
+        }
+        if (!again) return
+        serviceScope.launch(Dispatchers.Main) {
+            // A stop, or a start that came first, has taken the request back.
+            val stillWanted = synchronized(startLock) { startPending.also { startPending = false } }
+            if (stillWanted) startAdvertising()
+        }
+    }
+
+    /**
+     * Asks [adv] to advertise and publishes how that went. The GATT server
+     * keeps running when it fails, so a connected desktop is not disturbed.
+     */
+    private fun beginAdvertising(adv: Advertiser) {
+        val started = adv.startAdvertising()
+        if (started) {
+            publishUnlessConnected(ServiceState.Advertising)
+            // Read after publishing: a failure the stack reported before that
+            // is seen here, a later one by handleAdvertisingStateChange. The
+            // error of an earlier start also counts until the stack answers.
+            (adv.advertisingState.value as? AdvertisingState.Error)?.let { failAdvertising(it.message) }
+        } else {
+            Log.e(TAG, "Failed to start advertising")
+            val reason = (adv.advertisingState.value as? AdvertisingState.Error)?.message
+            publishUnlessConnected(ServiceState.Error(reason ?: "Failed to start advertising"))
+        }
+        updateNotification()
+    }
+
+    /** Publishes [next] unless a desktop is connected or connecting. */
+    private fun publishUnlessConnected(next: ServiceState) {
+        changeState { now -> next.takeUnless { now is ServiceState.Connected || now is ServiceState.Connecting } }
+    }
+
+    /** Turns Advertising into an error; every other state stays as it is. */
+    private fun failAdvertising(message: String) {
+        val failed = changeState { now -> ServiceState.Error(message).takeIf { now is ServiceState.Advertising } }
+        if (failed) updateNotification()
     }
 
     /**
@@ -681,15 +818,26 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      */
     fun stopAdvertising() {
         Log.d(TAG, "Stopping advertising")
+        tearDownAdvertising(keepWanted = false)
+    }
 
+    /**
+     * Ends the advertising, both GATT servers and any start in progress or
+     * waiting. Only with [keepWanted] does Bluetooth coming on start again.
+     */
+    private fun tearDownAdvertising(keepWanted: Boolean) {
         // First, so a start still waiting on the stack publishes nothing.
-        advertisingGeneration.advance()
+        synchronized(startLock) {
+            startPending = false
+            if (!keepWanted) advertisingWanted = false
+            advertisingGeneration.advance()
+        }
         advertiser?.stopAdvertising()
         gattServer?.stop()
         fidoGattServer?.stop()
         releaseWakeLock()
 
-        _serviceState.value = ServiceState.Ready
+        changeState { ServiceState.Ready }
         updateNotification()
     }
 
@@ -712,7 +860,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
         when (state) {
             is ConnectionState.Connected -> {
-                _serviceState.value = ServiceState.Connected(state.deviceName, state.deviceAddress)
+                changeState { ServiceState.Connected(state.deviceName, state.deviceAddress) }
                 updateNotification()
                 AuditLogger.logConnectionEstablished(
                     deviceId = state.deviceAddress,
@@ -721,7 +869,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 )
             }
             is ConnectionState.Connecting -> {
-                _serviceState.value = ServiceState.Connecting
+                changeState { ServiceState.Connecting }
                 updateNotification()
             }
             is ConnectionState.Disconnected -> {
@@ -739,9 +887,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 sessionAuthManager?.clearSession()
 
                 if (advertiser?.isAdvertising() == true) {
-                    _serviceState.value = ServiceState.Advertising
-                } else {
-                    _serviceState.value = ServiceState.Ready
+                    changeState { ServiceState.Advertising }
+                } else if (previousState !is ServiceState.Error) {
+                    // An error stays: the first value of a server that never
+                    // had a connection is Disconnected too.
+                    changeState { now -> ServiceState.Ready.takeIf { now == previousState } }
                 }
                 updateNotification()
             }
@@ -756,18 +906,16 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
         when (state) {
             is AdvertisingState.Advertising -> {
-                if (_serviceState.value !is ServiceState.Connected &&
-                    _serviceState.value !is ServiceState.Connecting) {
-                    _serviceState.value = ServiceState.Advertising
-                }
+                val recovered = _serviceState.value is ServiceState.Error
+                publishUnlessConnected(ServiceState.Advertising)
+                if (recovered) updateNotification()
             }
             is AdvertisingState.Stopped -> {
-                if (_serviceState.value is ServiceState.Advertising) {
-                    _serviceState.value = ServiceState.Ready
-                }
+                changeState { now -> ServiceState.Ready.takeIf { now is ServiceState.Advertising } }
             }
             is AdvertisingState.Error -> {
                 Log.e(TAG, "Advertising error: ${state.error} - ${state.message}")
+                failAdvertising(state.message)
             }
         }
     }
@@ -909,11 +1057,17 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             val usbRouter = BidirectionalMessageRouter(handler)
             // The password and seal stores are served over USB only, so their
             // methods go to this session rather than the RequestHandler BLE and
-            // TCP share. A vault per session: every new USB connection starts
-            // locked, while its failed-unlock counter persists with the PINs'.
+            // TCP share. A vault per session: it becomes the connected
+            // desktop's once the handshake proves the desktop's static key,
+            // and starts locked, while its failed-unlock counter persists.
+            // It is built once the files of an earlier release's vault are gone.
+            (application as? XKeyApplication)?.retiredVaultRemoval?.join()
             val passwordVault = PasswordVault(
-                FilePasswordVaultFactorStore(java.io.File(filesDir, PASSWORD_VAULT_DIR)),
-                PinSettingsVaultUnlockAttemptStore(PinSettingsRepository(this@XKeyGattService))
+                filesDir,
+                PinSettingsRepository(this@XKeyGattService),
+                com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                    com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+                )::requiresApprovedAlgorithms
             )
             val storeMethods = listOf(
                 PasswordStoreMethods(
@@ -922,12 +1076,12 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 ),
                 SealStoreMethods(SealStore(java.io.File(filesDir, SEAL_STORE_DIR)))
             )
-            // Each app lock locks this session's vault, so the desktop must
-            // unlock it again; the wipe goes when the server closes.
-            val vaultWipe = UsbVaultLockWipe.register(passwordVault, serviceScope)
+            // Each app lock and each seal locks this session's vault, so the
+            // desktop must unlock it again; the vault is closed when the
+            // server closes or is never opened.
             // The slot drops a server that closes, so the next attach builds
             // a fresh one without a service restart (#134).
-            val server = try {
+            UsbVaultLockWipe.serve(passwordVault, serviceScope) {
                 usbAttachPath.attach {
                     open(
                         context = this@XKeyGattService,
@@ -937,17 +1091,13 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                         pairingCallback = newDevicePairingGate.guarding(this@XKeyGattService),
                         pairedDeviceRepository = pairedDeviceRepository,
                         storeMethods = storeMethods,
+                        checkDesktop = desktopCheck::checkDesktop,
                     )
                 }
-            } catch (e: Throwable) {
-                LockWipeRegistry.unregister(vaultWipe)
-                throw e
             } ?: run {
-                LockWipeRegistry.unregister(vaultWipe)
                 Log.w(TAG, "USB accessory not served: its open was refused, or a server is already active")
                 return@launch
             }
-            serviceScope.launch { UsbVaultLockWipe.unregisterOnClose(vaultWipe, server) }
             Log.i(TAG, "USB accessory server started")
             AuditLogger.logConnectionEstablished(
                 deviceId = accessory.toString(),
@@ -968,11 +1118,18 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
     /**
      * Starts the TCP pairing server (loopback :8444) for ADB-forwarded and
-     * emulator connections. Idempotent. Shares the [RequestHandler] and pairing
-     * protocol with the BLE and USB transports.
+     * emulator connections. Idempotent, except that a server that failed is
+     * replaced by a new one. Shares the [RequestHandler] and pairing protocol
+     * with the BLE and USB transports.
      */
     private fun startTcpHsmServer() {
-        if (tcpHsmServer != null) return
+        tcpHsmServer?.let { held ->
+            // Only an error says the server is gone: a new one reports Stopped
+            // until its loop has bound the port.
+            if (held.state.value !is com.automatethethings.xkey.tcp.TcpHsmState.Error) return
+            Log.w(TAG, "TCP HSM server failed earlier, replacing it")
+            tearDownTcpHsmServer()
+        }
         if (!usbDebuggingOn()) {
             Log.i(TAG, "USB debugging is off, TCP HSM server not started")
             return
@@ -984,7 +1141,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         val tcpRouter = BidirectionalMessageRouter(handler)
         tcpMessageRouter = tcpRouter
         tcpHsmServer = TcpHsmServer(
-            handler, tcpRouter, newDevicePairingGate.guarding(this), pairedDeviceRepository
+            handler, tcpRouter, newDevicePairingGate.guarding(this), pairedDeviceRepository, desktopCheck::checkDesktop
         ).also { server ->
             server.start(this)
             // A TCP desktop connecting or dropping changes the desktop session.
@@ -997,12 +1154,17 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      * Stops the TCP pairing server if running.
      */
     private fun stopTcpHsmServer() {
+        tearDownTcpHsmServer()
+        refreshDesktopSession()
+    }
+
+    /** Stops and drops the held TCP pairing server with its router and state job. */
+    private fun tearDownTcpHsmServer() {
         tcpStateJob?.cancel()
         tcpStateJob = null
         tcpHsmServer?.stop()
         tcpHsmServer = null
         tcpMessageRouter = null
-        refreshDesktopSession()
     }
 
     /**
@@ -1069,6 +1231,48 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 Log.i(TAG, "Enterprise policy forbids BLE: advertising stopped")
                 withContext(mainContext) { stopAdvertising() }
             }
+        }
+    }
+
+    /**
+     * Follows the phone's Bluetooth. Turning it off ends the GATT servers and
+     * the advertising in the stack, so it runs the teardown of a stop; turning
+     * it on starts them again if they were wanted before. [mainContext] is
+     * where both run, as in [observeBleTransport].
+     */
+    @VisibleForTesting
+    internal fun observeBluetoothAdapter(
+        enabled: Flow<Boolean>,
+        scope: CoroutineScope = serviceScope,
+        mainContext: CoroutineContext = Dispatchers.Main
+    ): Job = scope.launch {
+        var before: Boolean? = null
+        enabled.distinctUntilChanged().collect { on ->
+            val was = before
+            before = on
+            withContext(mainContext) {
+                if (on) onBluetoothOn(turnedOn = was == false) else onBluetoothOff(turnedOff = was == true)
+            }
+        }
+    }
+
+    /**
+     * Runs the teardown of a stop and keeps what was wanted. An adapter found
+     * off at the start, with nothing wanted, has nothing to end.
+     */
+    private fun onBluetoothOff(turnedOff: Boolean) {
+        if (!turnedOff && !synchronized(startLock) { advertisingWanted }) return
+        Log.i(TAG, "Bluetooth turned off")
+        tearDownAdvertising(keepWanted = true)
+    }
+
+    /** Ends the service's own "Bluetooth not enabled" and starts again what an off ended. */
+    private fun onBluetoothOn(turnedOn: Boolean) {
+        val ended = changeState { now -> ServiceState.Ready.takeIf { now == BLUETOOTH_NOT_ENABLED } }
+        if (ended) updateNotification()
+        if (turnedOn && synchronized(startLock) { advertisingWanted }) {
+            Log.i(TAG, "Bluetooth turned on again, resuming advertising")
+            startAdvertising()
         }
     }
 
@@ -1245,9 +1449,21 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         password: CharArray,
         include: RemoteBackupClient.Include
     ): RemoteBackupClient.CreateResult {
+        var peer: String? = null
+        var id = ""
+        var size = 0
+        var audited = false
+        fun audit(error: String?) {
+            audited = true
+            if (!AuditLogger.isInitialized()) return
+            AuditLogger.logBackupCreated(
+                id, size, peer, null, startedOnPhone = true, success = error == null, errorMessage = error
+            )
+        }
         try {
             val desktop = connectedDesktop()
                 ?: throw IllegalStateException("No desktop connected; pair and connect before a backup")
+            peer = desktop.peerKeyHex
             Log.i(TAG, "Starting phone-initiated backup")
             val policy = com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
             val result = RemoteBackupClient(desktop, enterprisePolicy = policy)
@@ -1257,11 +1473,22 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             // The store checks the policy again: one that forbids backups
             // since createBackup's check refuses here and writes that row
             // (createBackup wrote none, it passed).
+            // The entry is written inside the block: a cancel that arrives
+            // once the envelope is stored makes withContext throw.
             val storedId = withContext(Dispatchers.IO) {
-                BackupStore(applicationContext, policy).store(result.backupId, result.backupData)
+                BackupStore(applicationContext, policy).store(result.backupId, result.backupData).also {
+                    id = it
+                    size = result.backupData.size
+                    audit(null)
+                }
             }
             if (storedId == result.backupId) return result
             return RemoteBackupClient.CreateResult(result.backupData, storedId, result.itemCount)
+        } catch (e: com.automatethethings.xkey.enterprise.PolicyLockedException) {
+            throw e // the check that refused has written its entry
+        } catch (e: Throwable) {
+            if (!audited) audit(auditError(e))
+            throw e
         } finally {
             password.fill('\u0000')
         }
@@ -1304,27 +1531,50 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
      *   send fails.
      */
     suspend fun restoreDesktopBackup(backupId: String, password: CharArray): RemoteBackupClient.RestoreResult {
+        var peer: String? = null
+        var size = 0
+        fun audit(error: String?) {
+            if (!AuditLogger.isInitialized()) return
+            AuditLogger.logBackupRestored(
+                backupId, size, peer, null, startedOnPhone = true, success = error == null, errorMessage = error
+            )
+        }
         try {
             val desktop = connectedDesktop()
                 ?: throw IllegalStateException("No desktop connected; pair and connect before a restore")
+            peer = desktop.peerKeyHex
             val envelope = withContext(Dispatchers.IO) { BackupStore(applicationContext).load(backupId) }
                 ?: throw IllegalStateException("No stored backup $backupId")
+            size = envelope.size
             Log.i(TAG, "Starting phone-initiated restore")
-            return RemoteBackupClient(desktop).restoreBackup(envelope, password)
+            val result = RemoteBackupClient(desktop).restoreBackup(envelope, password)
+            audit(if (result.success) null else "the desktop did not complete the restore")
+            return result
+        } catch (e: Throwable) {
+            audit(auditError(e))
+            throw e
         } finally {
             password.fill('\u0000')
         }
     }
 
+    /** What the audit log says about [e]: never its message, which can be the desktop's text. */
+    private fun auditError(e: Throwable): String =
+        if (e is CancellationException) "cancelled" else e.javaClass.simpleName
+
     /**
      * Checks the connected desktop [publicKeyHex] over its own session, as
-     * [AttestationHelper.checkDesktop] describes. A desktop that is not
+     * [AttestationHelper.checkDesktop] describes. When a check of that desktop
+     * already runs, for an operation on any transport or because the desktop
+     * connected ([observeDesktopConnections]), this waits for it
+     * instead ([RequestHandler.checkDesktopNow]). A desktop that is not
      * connected is a [AttestationHelper.AttestationResult.Failure];
      * cancellation is passed on.
      */
     suspend fun requestDeviceAttestation(publicKeyHex: String): AttestationHelper.AttestationResult {
-        val connectedKey = requestHandler?.getConnectedDevicePublicKeyHex()
-        if (connectedKey != publicKeyHex) {
+        val handler = requestHandler
+        val connectedKey = handler?.getConnectedDevicePublicKeyHex()
+        if (handler == null || connectedKey != publicKeyHex) {
             Log.w(TAG, "Cannot attest device $publicKeyHex - not connected (connected: $connectedKey)")
             return AttestationHelper.AttestationResult.Failure("The desktop is not connected")
         }
@@ -1336,7 +1586,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 Log.e(TAG, "No single confirmed session with $publicKeyHex for device attestation")
                 return AttestationHelper.AttestationResult.Failure("No confirmed session with the desktop")
             }
-            desktopCheck.checkDesktop(publicKeyHex, EnrollmentRequester(session.client::requestResult))
+            check(session.peerPublicKeyHex == publicKeyHex)
+            val check = suspend { checkDesktopOn(session) }
+            // With no record to share a check under, the check says itself what is wrong.
+            val device = (pairedDeviceRepository?.lookupDevice(publicKeyHex) as? DeviceLookup.Paired)?.device
+            if (device == null) check() else handler.checkDesktopNow(device, check)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -1345,6 +1599,37 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
             Log.e(TAG, "Device attestation failed", e)
             AttestationHelper.AttestationResult.Failure(e.message ?: "Unknown error")
         }
+    }
+
+    /** Asks [session]'s own desktop for a quote, on that session, and records what comes of it. */
+    private suspend fun checkDesktopOn(session: DesktopPeerSession): AttestationHelper.AttestationResult =
+        desktopCheck.checkDesktop(session.peerPublicKeyHex, EnrollmentRequester { method, params ->
+            try {
+                session.client.requestResult(method, params)
+            } catch (_: MalformedResultException) {
+                // An answer with nothing in it: the check says what is missing.
+                JSONObject()
+            }
+        })
+
+    /**
+     * Follows [desktopSession] and checks a paired desktop once when its
+     * session becomes the active one and its recorded check is too old, as
+     * [DesktopConnectionCheck] describes. An operation or a
+     * [requestDeviceAttestation] that comes meanwhile waits for that check.
+     */
+    @VisibleForTesting
+    internal fun observeDesktopConnections(scope: CoroutineScope = serviceScope): Job = scope.launch {
+        DesktopConnectionCheck(
+            published = desktopSession,
+            currentSession = { desktopSessions.session() },
+            lookup = { peer -> pairedDeviceRepository?.lookupDevice(peer) ?: DeviceLookup.NotPaired },
+            checkNow = { device, check ->
+                requestHandler?.checkDesktopNow(device, check)
+                    ?: AttestationHelper.AttestationResult.Failure("The service has stopped")
+            },
+            ask = { session -> checkDesktopOn(session) }
+        ).run()
     }
 
     /**
@@ -1391,23 +1676,44 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
 
 /**
  * Locks a USB session's [PasswordVault] on each app lock, through
- * [LockWipeRegistry]. Every session registers under its own name, from its
- * attach until its server closes.
+ * [LockWipeRegistry], and on each app seal, through [AppSeal]: a seal of an
+ * app that is locked already is no app lock. Every session registers under
+ * its own name, from its attach until its server closes; the vault is then
+ * closed for good, so its data key does not outlive the session.
  *
- * The lock runs on the given scope because [PasswordVault.lock] waits for
- * the vault's own lock; until it lands, the session's store methods are
- * already refused for the app lock.
+ * The data key is wiped before the lock or the seal returns. The rest of
+ * [PasswordVault.lock] runs on the given scope, because it waits for a call
+ * under way and wipes what that call opened; until it lands, the session's
+ * store methods are already refused for the app lock.
  */
 internal object UsbVaultLockWipe {
 
     private const val TAG = "UsbVaultLockWipe"
     private val sessions = AtomicLong()
 
-    /** Registers the wipe of [vault] and returns its name. */
-    fun register(vault: PasswordVault, scope: CoroutineScope): String {
-        val name = "usb-session-vault-${sessions.incrementAndGet()}"
-        LockWipeRegistry.register(name) {
-            scope.launch {
+    /** A session's registration: its [name] with [LockWipeRegistry], and its listener for the app seal. */
+    class Session internal constructor(
+        val name: String,
+        private val vault: PasswordVault,
+        private val scope: CoroutineScope
+    ) {
+        private val onSeal = AppSeal.Listener { sealed, _ -> if (sealed) wipe() }
+
+        internal fun start() {
+            LockWipeRegistry.register(name) { wipe() }
+            AppSeal.addListener(onSeal)
+        }
+
+        /** Drops both registrations and closes the vault for good. */
+        fun end() {
+            LockWipeRegistry.unregister(name)
+            AppSeal.removeListener(onSeal)
+            vault.close()
+        }
+
+        // Undispatched: the data key is wiped before the first wait.
+        private fun wipe() {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
                 try {
                     vault.lock()
                 } catch (e: PasswordVaultException) {
@@ -1416,18 +1722,48 @@ internal object UsbVaultLockWipe {
                 }
             }
         }
-        return name
+    }
+
+    /** Registers the wipe of [vault] and returns its session. */
+    fun register(vault: PasswordVault, scope: CoroutineScope): Session =
+        Session("usb-session-vault-${sessions.incrementAndGet()}", vault, scope).apply { start() }
+
+    /**
+     * Registers the wipe of [vault], opens its session's server with [attach]
+     * and returns that server without waiting for its end. The session ends,
+     * and [vault] is closed, when the server closes or [scope] is cancelled,
+     * and at once when [attach] throws, is cancelled or returns no server.
+     */
+    suspend fun serve(
+        vault: PasswordVault,
+        scope: CoroutineScope,
+        attach: suspend () -> UsbAccessoryServer?
+    ): UsbAccessoryServer? {
+        val session = register(vault, scope)
+        val server = try {
+            attach()
+        } catch (e: Throwable) {
+            session.end()
+            throw e
+        }
+        if (server == null) {
+            session.end()
+            return null
+        }
+        // Undispatched: a scope that is cancelled already must still end the session.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { endOnClose(session, server) }
+        return server
     }
 
     /**
-     * Waits until [server] closes (disconnected, or failed to open), then
-     * unregisters the wipe [name]. A cancelled wait unregisters it too.
+     * Waits until [server] closes (disconnected, or failed to open), then ends
+     * [session]. A cancelled wait ends it too.
      */
-    suspend fun unregisterOnClose(name: String, server: UsbAccessoryServer) {
+    private suspend fun endOnClose(session: Session, server: UsbAccessoryServer) {
         try {
             server.state.first { it is UsbAccessoryState.Disconnected || it is UsbAccessoryState.Error }
         } finally {
-            LockWipeRegistry.unregister(name)
+            session.end()
         }
     }
 }

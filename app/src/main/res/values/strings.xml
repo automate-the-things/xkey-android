@@ -385,6 +385,7 @@
     <string name="device_require_attest_key_use">Require attestation for key use</string>
     <string name="device_require_attest_key_attest">Require attestation for key attestation</string>
     <string name="device_grace_period_label">Grace Period</string>
+    <string name="device_fresh_check_every_operation">Fresh check at every operation</string>
     <string name="device_unpair_button">Unpair Device</string>
     <string name="device_unpair_title">Unpair Device</string>
     <string name="device_unpair_message">Are you sure you want to unpair \"%1$s\"? This device will need to be re-paired to use.</string>
@@ -513,6 +514,12 @@
     <string name="trust_store_clear_message">Remove all trusted CA certificates? This will prevent verification of all device IDevID certificates.</string>
     <string name="trust_store_clear_all">Clear All</string>
     <string name="trust_store_cleared">Trust store cleared</string>
+    <string name="trust_store_clear_failed">The trust store could not be cleared. The list shows what is still trusted.</string>
+    <plurals name="trust_store_partly_cleared">
+        <item quantity="one">Trust store only partly cleared: %1$d certificate could not be removed and is still trusted</item>
+        <item quantity="other">Trust store only partly cleared: %1$d certificates could not be removed and are still trusted</item>
+    </plurals>
+    <string name="trust_cert_still_trusted">Certificate could not be removed; it is still trusted</string>
     <string name="trust_record_not_deleted">The certificate is no longer trusted, but its record could not be deleted. Delete it again on the Certificates screen.</string>
     <string name="trust_records_not_deleted">The removed certificates are no longer trusted, but some records could not be deleted. Delete them on the Certificates screen.</string>
     <string name="trust_store_item_expires">Expires %1$s</string>
@@ -524,6 +531,7 @@
     <string name="cert_install_success">Certificate installed to system trust store</string>
     <string name="cert_install_failed">Certificate installation was cancelled or failed</string>
     <string name="cert_already_system">Already in system trust store</string>
+    <string name="cert_system_status_not_saved">Which certificates are installed in the system trust store could not be saved. The list may show an old status.</string>
     <string name="syncing_ca_certs">Syncing CA certificates…</string>
 
     <!-- Biometric Notification Channel -->
@@ -648,6 +656,7 @@
     <string name="audit_log_op_service_stopped">Service Stopped</string>
     <string name="audit_log_op_cert_issued">Certificate Issued</string>
     <string name="audit_log_op_cert_revoked">Certificate Revoked</string>
+    <string name="audit_log_op_cert_deleted">Certificate Deleted</string>
     <string name="audit_log_op_csr_signed">CSR Signed</string>
     <string name="audit_log_op_crl_generated">CRL Generated</string>
     <string name="audit_log_op_cert_exported">Certificate Exported</string>
@@ -847,6 +856,11 @@
     <string name="cert_detail_validity">Validity</string>
     <string name="cert_detail_security">Security</string>
     <string name="cert_detail_signature_algorithm">Signature Algorithm</string>
+    <string name="cert_detail_class">Signature class</string>
+    <string name="cert_ca_class">Authority class: %1$s</string>
+    <string name="algorithm_class_hybrid">Hybrid</string>
+    <string name="algorithm_class_classical">Classical</string>
+    <string name="algorithm_class_unknown">Unknown</string>
     <string name="cert_detail_basic_constraints">Basic Constraints</string>
     <string name="cert_detail_is_ca">Certificate Authority</string>
     <string name="cert_detail_path_length">Path Length Constraint</string>
@@ -1038,6 +1052,7 @@
     <string name="contact_management_card_desc">Manage recipient public keys</string>
     <string name="contact_empty_title">No Contacts</string>
     <string name="contact_empty_description">Import recipient public keys to encrypt files for them</string>
+    <string name="contact_import">Import Contact</string>
     <string name="contact_import_file">Import from File</string>
     <string name="contact_import_qr">Scan QR Code</string>
     <string name="contact_import_paste">Paste Public Key</string>
@@ -1048,6 +1063,7 @@
     <string name="contact_import_error">Failed to import contact: %1$s</string>
     <string name="contact_import_duplicate">Contact with this key already exists</string>
     <string name="contact_deleted">Contact deleted</string>
+    <string name="contact_already_deleted">This contact was already deleted.</string>
     <string name="contact_delete_failed">The contact could not be deleted. It is still in your list.</string>
     <string name="contact_delete_title">Delete Contact</string>
     <string name="contact_delete_message">Remove \"%1$s\" from your contacts?</string>
@@ -1160,6 +1176,7 @@
     <!-- Verified Media Viewer -->
     <string name="verified_viewer_title">Verified Media</string>
     <string name="verified_viewer_no_signatures">No signatures found in this file</string>
+    <string name="verified_viewer_check_failed">The signatures of this file could not be checked</string>
     <string name="verified_viewer_verification_title">Signature Verification</string>
     <string name="verified_viewer_signers">Signers (%1$d)</string>
     <string name="verified_viewer_claims">Claims: %1$s</string>
@@ -1226,6 +1243,7 @@
     <string name="piv_generate_success">Key generated in slot %s</string>
     <string name="piv_generate_error">Key generation failed: %s</string>
     <string name="piv_generate_incomplete">The key was not created. The slot may now be empty.</string>
+    <string name="piv_generate_running">A key is already being made in slot %s. Wait until it is finished.</string>
     <string name="piv_section_retired">Retired Key History Slots</string>
     <string name="piv_cert_subject">Subject</string>
     <string name="piv_cert_issuer">Issuer</string>
@@ -1411,4 +1429,14 @@
     <string name="password_delete_title">Delete password?</string>
     <string name="password_delete_message">Delete \"%1$s\"? This cannot be undone.</string>
     <string name="password_copied">Password copied</string>
+
+    <!-- Notice: the file formats that a later version stops reading -->
+    <string name="format_change_notice_title">File formats change in a later version</string>
+    <string name="format_change_notice_encrypted">Encrypted files: a later version of the app will not open .xkeyenc files made by this version. Decrypt them before you update.</string>
+    <string name="format_change_notice_signed">Signed photos and files: a later version of the app will not check photos and .xkeysig files signed by this version. Sign them again after the update.</string>
+    <string name="format_change_notice_dismiss">Got it</string>
+
+    <!-- An import that both refused certificates as self-signed and failed for others; the last argument is the first failure. -->
+    <string name="trust_store_import_rejected_and_failed">Rejected %1$d certificate(s) as untrusted, %2$d error(s): %3$s</string>
+    <string name="trust_store_import_partial_rejected_and_failed">Imported %1$d certificate(s), rejected %2$d as untrusted, %3$d error(s): %4$s</string>
 </resources>

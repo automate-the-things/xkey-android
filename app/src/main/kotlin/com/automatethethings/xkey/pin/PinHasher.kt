@@ -27,7 +27,11 @@ import java.security.SecureRandom
  * - Time cost: 3 iterations
  * - Parallelism: 4 lanes
  * - Hash length: 32 bytes
- * - Salt length: 16 bytes
+ * - Salt length: 32 bytes for a new salt; a stored one of 16 bytes or more is used as it is
+ *
+ * These costs are version 1 of [PasswordKeyParams], the record stored beside
+ * what was derived. A PIN whose record is version 2 is hashed by
+ * [ApprovedPbkdf2] instead ([hashPinWith], [verifyPinWith]).
  *
  * Hashing runs Argon2id version 1.3, the recommended variant for password
  * hashing per RFC 9106, through Bouncy Castle's pure-Java
@@ -38,19 +42,19 @@ import java.security.SecureRandom
 object PinHasher {
 
     /** Memory cost in KiB (64 MiB). */
-    private const val MEMORY_COST_KIB = 65536
+    internal const val MEMORY_COST_KIB = 65536
 
     /** Number of iterations (time cost). */
-    private const val TIME_COST = 3
+    internal const val TIME_COST = 3
 
     /** Degree of parallelism (number of lanes). */
-    private const val PARALLELISM = 4
+    internal const val PARALLELISM = 4
 
     /** Output hash length in bytes. */
-    private const val HASH_LENGTH = 32
+    internal const val HASH_LENGTH = 32
 
-    /** Salt length in bytes. */
-    private const val SALT_LENGTH = 16
+    /** Length of a new salt in bytes. */
+    private const val SALT_LENGTH = 32
 
     /** Minimum PIN length in UTF-8 bytes. */
     const val MIN_PIN_LENGTH = 6
@@ -77,14 +81,27 @@ object PinHasher {
      * verification without storing the plaintext PIN.
      *
      * @param pin The plaintext PIN string to hash.
-     * @param salt The salt bytes to use (must be [SALT_LENGTH] bytes).
+     * @param salt The salt bytes to use: a new one from [generateSalt], or the stored one.
      * @return A [HASH_LENGTH]-byte Argon2id hash.
      * @throws IllegalArgumentException if the PIN length is outside the
      *         allowed range of [MIN_PIN_LENGTH]..[MAX_PIN_LENGTH] UTF-8 bytes.
      */
     fun hashPin(pin: String, salt: ByteArray): ByteArray {
         validatePinLength(pin)
-        return derive(pin.toByteArray(Charsets.UTF_8), salt, "PIN hash")
+        return withPinBytes(pin) { derive(it, salt, "PIN hash") }
+    }
+
+    /**
+     * Runs [block] on the UTF-8 bytes of [pin] and clears them afterwards. The
+     * [pin] itself is a string and cannot be cleared.
+     */
+    private inline fun <T> withPinBytes(pin: String, block: (ByteArray) -> T): T {
+        val bytes = pin.toByteArray(Charsets.UTF_8)
+        try {
+            return block(bytes)
+        } finally {
+            bytes.fill(0)
+        }
     }
 
     /** Serialises derivations: each one holds a [MEMORY_COST_KIB] matrix on the heap. */
@@ -171,6 +188,36 @@ object PinHasher {
     }
 
     /**
+     * Hash a PIN as [derivation] says: the algorithm of its version, its salt.
+     *
+     * Version 1 is [hashPin]. Every other version goes through
+     * [PasswordKeyParams.derive], and none falls back to another one.
+     *
+     * @throws IllegalArgumentException if the PIN length is outside the allowed range.
+     * @throws UnknownDerivationException if the app does not know the record.
+     * @throws ApprovedDerivationException if version 2 cannot be derived.
+     */
+    internal fun hashPinWith(derivation: PasswordKeyParams, pin: String): ByteArray {
+        if (derivation.version == PasswordKeyParams.ARGON2ID_VERSION) return hashPin(pin, derivation.salt)
+        validatePinLength(pin)
+        return withPinBytes(pin) { PasswordKeyParams.derive(derivation, it, "PIN hash") }
+    }
+
+    /**
+     * Verify a PIN against a hash that was derived as [derivation] says. The
+     * comparison is [verifyPin]'s, in constant time.
+     *
+     * @return `true` if the PIN matches; an algorithm that is refused gives no
+     *         answer but the exception of [hashPinWith].
+     */
+    internal fun verifyPinWith(derivation: PasswordKeyParams, pin: String, expectedHash: ByteArray): Boolean {
+        if (derivation.version == PasswordKeyParams.ARGON2ID_VERSION) {
+            return verifyPin(pin, derivation.salt, expectedHash)
+        }
+        return MessageDigest.isEqual(hashPinWith(derivation, pin), expectedHash)
+    }
+
+    /**
      * Validate that a PIN's UTF-8 byte length is within the allowed range.
      *
      * @param pin The PIN string to validate.
@@ -178,7 +225,7 @@ object PinHasher {
      *         [MIN_PIN_LENGTH]..[MAX_PIN_LENGTH] UTF-8 bytes.
      */
     fun validatePinLength(pin: String) {
-        val byteLength = pin.toByteArray(Charsets.UTF_8).size
+        val byteLength = withPinBytes(pin) { it.size }
         require(byteLength in MIN_PIN_LENGTH..MAX_PIN_LENGTH) {
             "PIN must be $MIN_PIN_LENGTH-$MAX_PIN_LENGTH UTF-8 bytes, got $byteLength"
         }

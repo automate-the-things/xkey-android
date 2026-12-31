@@ -1,10 +1,11 @@
-# Privacy policy draft
+# Privacy policy
 
-> **Status: REFERENCE** · Scope: the text of the app's privacy policy · Last verified: 2026-12-23
-> For the owner to fill in the placeholders (in angle brackets), review and
-> publish at a public URL, then enter that URL in the Play Console. Everything
-> below the line is the policy text. It matches
-> [data-safety.md](data-safety.md); change both together.
+> **Status: REFERENCE** · Scope: the text of the app's privacy policy · Last verified: 2026-12-27
+> The policy is published at <https://automatethethings.com/privacy/xkey-android/>,
+> the address to enter in the Play Console. Everything below the line is the
+> policy text, with the publisher's details as placeholders in angle brackets.
+> Change it together with [data-safety.md](data-safety.md) and the published
+> page.
 
 ---
 
@@ -22,9 +23,9 @@ xKey keeps your keys, contacts and logs on your phone, unless you share a key
 with a paired computer or export a log. Passwords and one-time-password
 secrets are stored on your phone. They are also copied to a computer you have
 paired when you, or that computer, sync them. We do not run a server for the
-app, have no account system and receive none of your data. Google can receive
-two things: diagnostics that its ML Kit library sends, and the name of a
-server you download CA certificates from (both below).
+app, have no account system and receive none of your data. When you download
+CA certificates, Google can receive the name of the server and your phone's IP
+address (see DNS below).
 
 ## What stays on your phone
 
@@ -93,14 +94,6 @@ phone by Android.
   downloads started in Settings you can choose another DNS server or DNS over
   TLS. Downloads started on the Trust Store screen with DANE always use Google
   Public DNS.
-- **Google ML Kit diagnostics.** The QR scanner uses Google's ML Kit barcode
-  library, which runs on the phone. ML Kit sends Google
-  diagnostic and usage data: device and app information (such as model, OS
-  version, app version), a per-installation identifier that is not meant to
-  identify you, performance metrics and error codes. It is sent over HTTPS
-  and Google states it is not shared with third parties. See
-  <https://developers.google.com/ml-kit/android-data-disclosure> and Google's
-  privacy policy, <https://policies.google.com/privacy>.
 
 We do not sell data, show ads, or use analytics or crash-reporting services
 of our own.
@@ -116,9 +109,7 @@ remove the photo's metadata or delete the photo. Copies you shared keep their
 signature. Anything you sent to a paired computer has to be deleted there.
 
 We hold no data about you, so there is nothing for us to delete on request.
-We also cannot delete the diagnostics that Google's ML Kit library has already
-sent to Google: the app has no way to request that. You can still write to us
-at the address below.
+You can still write to us at the address below.
 
 ## Children
 

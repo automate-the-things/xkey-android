@@ -343,6 +343,9 @@ class FileOperationActivity : AppCompatActivity() {
         // 6. Result card
         contentLayout.addView(buildResultCard(dp))
 
+        // Above the cards, until the user dismisses it
+        FormatChangeNotice(this).showIn(contentLayout)
+
         scrollView.addView(contentLayout)
         rootLayout.addView(scrollView)
 
@@ -510,7 +513,7 @@ class FileOperationActivity : AppCompatActivity() {
         }
         cardContent.addView(keySelectorLabel)
 
-        keySpinner = Spinner(this).apply {
+        keySpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -566,7 +569,7 @@ class FileOperationActivity : AppCompatActivity() {
         }
         cardContent.addView(recipientSelectorLabel)
 
-        recipientSpinner = Spinner(this).apply {
+        recipientSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1103,7 +1106,8 @@ class FileOperationActivity : AppCompatActivity() {
      * Flow:
      * 1. Hash the file content.
      * 2. Try reading an embedded signature via [XmpMetadataHelper.readSignatureFromUri].
-     * 3. If none found, prompt user to pick a `.xkeysig` sidecar file.
+     * 3. If none found, prompt user to pick a `.xkeysig` sidecar file. If the
+     *    read failed, first say that the signatures could not be checked.
      * 4. For each [SignatureEntry], look up the signer by key fingerprint.
      * 5. Show verification results.
      */
@@ -1114,9 +1118,20 @@ class FileOperationActivity : AppCompatActivity() {
             try {
                 // Try reading embedded signature
                 val mimeType = contentResolver.getType(uri)
-                val embeddedData = XmpMetadataHelper.readSignatureFromUri(
-                    contentResolver, uri, mimeType
-                )
+                val embeddedData = try {
+                    XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, mimeType)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Not "no signature": say so, then still offer the sidecar.
+                    Log.e(TAG, "Signature read failed: ${e.javaClass.simpleName}")
+                    withContext(Dispatchers.Main) {
+                        showResult(getString(R.string.verified_viewer_check_failed), isError = true)
+                        // Process waits for the picker.
+                        showProgress(true)
+                    }
+                    null
+                }
 
                 if (embeddedData != null) {
                     // The stored content hash must match this file before any
@@ -1150,6 +1165,8 @@ class FileOperationActivity : AppCompatActivity() {
                         pickSidecarLauncher.launch(arrayOf("application/json", "*/*"))
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { showError(e) }
             }
