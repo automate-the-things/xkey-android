@@ -244,7 +244,7 @@ false and 0).
 
 - Unit (`app/src/test`):
   - Service, settings and errors: `XKeyCredentialServiceTest`, `XKeyCredentialServiceSealTest`, `CredentialProviderEnableGateTest`, `CredentialProviderSettingsUnitTest`, `CredentialProviderErrorsTest`, `CredentialsLibraryUpgradeTest`.
-  - Ceremonies: `PasskeyCallerOriginTest`, `RelyingPartyOriginTest`, `BrowserAllowlistTest`, `BrowserAllowlistMatchTest`, `UserVerificationComplianceTest`, `PasskeyTimeWindowUvTest`, `PasskeyScreenLockTest`, `AttestationObjectCborLengthTest`, `CredentialPendingIntentHelperTest`.
+  - Ceremonies: `PasskeyCeremonyTest` (a whole registration and the sign-ins after it, checked as a relying party checks them), `PasskeyCallerOriginTest`, `RelyingPartyOriginTest`, `BrowserAllowlistTest`, `BrowserAllowlistMatchTest`, `UserVerificationComplianceTest`, `PasskeyTimeWindowUvTest`, `PasskeyScreenLockTest`, `AttestationObjectCborLengthTest`, `CredentialPendingIntentHelperTest`. The callers in these tests are real `CallingAppInfo` objects, and the library's own check decides whether their origin counts.
   - Counter and storage: `PasskeySignCounterTest`, `PasskeySignCounterHandlerTest`, `AssertionSignCountTest`, `CredentialMetadataEntityTest`.
   - Activity: `CredentialSelectorRotationTest`, `CredentialSelectorStopTest`.
 - Instrumented (`app/src/androidTest`): `CreateCredentialHandlerTest`, `GetCredentialHandlerTest`, `CredentialHandlerResidueTest`, `CredentialProviderSettingsRepositoryTest`, `CredentialSelectorErrorPathTest`, `CredentialSelectorActivityTest`, `WebAuthnE2ETest` (drives the system picker and turns the switch on in its setup).

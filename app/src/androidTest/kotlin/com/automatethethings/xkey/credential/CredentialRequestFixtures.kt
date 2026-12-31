@@ -15,6 +15,7 @@
 
 package com.automatethethings.xkey.credential
 
+import android.content.pm.PackageManager
 import android.content.pm.SigningInfo
 import android.os.Bundle
 import android.util.Base64
@@ -27,8 +28,10 @@ import androidx.credentials.provider.BeginGetPublicKeyCredentialOption
 import androidx.credentials.provider.CallingAppInfo
 import androidx.credentials.provider.ProviderCreateCredentialRequest
 import androidx.credentials.provider.ProviderGetCredentialRequest
+import androidx.test.platform.app.InstrumentationRegistry
+import com.automatethethings.xkey.credential.handler.BrowserAllowlist
 import io.mockk.every
-import io.mockk.mockk
+import io.mockk.mockkObject
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -72,17 +75,35 @@ object CredentialRequestFixtures {
     /**
      * A privileged browser that Android verified to be on `https://<rpId>`:
      * the only caller whose own `clientDataHash` the handlers accept, and the
-     * caller every successful ceremony needs. Android verifies a browser by its
-     * package and signing certificate, which a test cannot present, so the
-     * verified origin is mocked.
+     * caller every successful ceremony needs. A browser is known by its package
+     * and signing certificate. The caller here carries the certificate that
+     * signed the running test package, as the device's package manager reports
+     * it, and the shipped browser list is replaced with one that names
+     * [packageName] with that certificate, made by the code that makes the
+     * shipped list. The library's own check then decides, as it does for a
+     * real browser. The replaced list stays until the mocks are released;
+     * every call sets it again.
      */
     fun privilegedBrowserOn(
         rpId: String,
         packageName: String = "com.android.chrome"
-    ): CallingAppInfo = mockk(relaxed = true) {
-        every { this@mockk.packageName } returns packageName
-        every { isOriginPopulated() } returns true
-        every { getOrigin(any()) } returns "https://$rpId"
+    ): CallingAppInfo {
+        val signingInfo = testPackageSigningInfo()
+        val certificate = signingInfo.apkContentsSigners.first().toByteArray()
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(certificate)
+            .joinToString("") { "%02X".format(it) }
+        val list = BrowserAllowlist.allowlistJson(listOf(packageName to sha256))
+        mockkObject(BrowserAllowlist)
+        every { BrowserAllowlist.PRIVILEGED_BROWSERS } returns list
+        return CallingAppInfo(packageName, signingInfo, "https://$rpId")
+    }
+
+    /** How the running test package is signed, from the device's package manager. */
+    private fun testPackageSigningInfo(): SigningInfo {
+        val context = InstrumentationRegistry.getInstrumentation().context
+        val info = context.packageManager
+            .getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        return checkNotNull(info.signingInfo) { "The test package has no signing information" }
     }
 
     /** The default caller: a privileged browser on [rpId], or no origin when there is none. */
