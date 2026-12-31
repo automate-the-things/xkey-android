@@ -59,6 +59,12 @@ All three run the pre-handshake identity exchange before Noise_XX. All
 three also accept a desktop that skips it: a first message that is not an
 identity message is taken as the first Noise message.
 
+A desktop program can end while its system keeps the BLE link up, so the phone
+sees no disconnect. An identity message that arrives on such a link, which the
+finished session cannot decrypt, ends that session as a disconnect does and
+starts a new, unconfirmed one on the same link. Any other message that does
+not decrypt ends the session and the connection.
+
 The TCP server runs only while its setting (`tcpHsmEnabled`, off by default)
 and USB debugging are both on. The setting reads as off while enterprise
 policy sets `phone_allow_tcp_transport` to false or cannot be read.
@@ -270,7 +276,10 @@ private fun observeServiceState() {
 ```
 
 Prompts that need an activity use the screen in front, which
-`PromptActivityTracker` (`ui/PromptActivityTracker.kt`) follows.
+`PromptActivityTracker` (`ui/PromptActivityTracker.kt`) follows. When no screen
+can show the `pairing.confirm` question, the pairing is refused with
+`PAIRING_REJECTED` and a message that says nobody could be asked; over BLE the
+audit reason is then `no_screen`, not `user_rejected`.
 
 Other screens bind to reach the connected desktop. Device detail and desktop
 keys also use `BIND_AUTO_CREATE`. Paired devices, OATH, PIV and key sharing
