@@ -138,6 +138,7 @@ class DeviceDetailRefusalAfterUnpairUiTest {
             ca = mockk(),
             enrolledRepo = enrolled,
             pairedRepo = paired,
+            pairing = paired.pairingGeneration(DEVICE_KEY)!!,
             idevidVerifier = mockk(),
             isCurrent = { true },
             xkmsServerConfigured = { false },
