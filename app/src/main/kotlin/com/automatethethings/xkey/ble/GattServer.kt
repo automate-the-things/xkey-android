@@ -293,12 +293,31 @@ class GattServer(
      * frame is encrypted for a peer once its removal has been seen. The
      * removal listener takes only this monitor: it can run on a thread that
      * is already inside [noiseMutex], when the removal lands mid-handshake.
+     *
+     * A pairing approval takes effect under it as one step ([approvePairing]),
+     * and every place that ends or replaces [noiseSession] changes the session
+     * and what belongs to it under it too, so neither falls into the other.
+     *
+     * Lock order: [stateMutex], [sendMutex], [noiseMutex], this monitor, the
+     * paired-device store's own lock. The mutexes are not reentrant and none
+     * is taken by a thread that holds a later one. This monitor is reentrant:
+     * the store tells its removal listeners outside its lock, on the thread
+     * that changed it, which can be inside the approval. The approval thus
+     * calls the stream transports' listeners, and those never call back here
+     * while they hold a lock of their own.
      */
     private val revocationLock = Any()
 
     /** The session a removal revoked: nothing more is decrypted, encrypted or confirmed on it. */
     @Volatile
     private var revokedSession: NoiseSession? = null
+
+    /**
+     * The session whose peer the user approved on it, and the number of the
+     * pairing that wrote ([PairedDeviceRepository.pairingGeneration]).
+     * Guarded by [revocationLock].
+     */
+    private var approvedPairing: Pair<NoiseSession, Long>? = null
 
     /** The session abandoned after a frame it encrypted could not be delivered. */
     @Volatile
@@ -494,15 +513,19 @@ class GattServer(
         connectedDevice?.let { device ->
             try { gattServer?.cancelConnection(device) } catch (_: Exception) {}
         }
-        val ended = noiseSession
-        connectedDevice = null
-        noiseSession = null
+        val ended = synchronized(revocationLock) {
+            val session = noiseSession
+            connectedDevice = null
+            noiseSession = null
+            approvedPairing = null
+            pairingConfirmed = false
+            identityExchangeComplete = false
+            remotePublicKeyHex = null
+            authenticatedPeerKeyHex = null
+            session
+        }
         // Ended first, so no lookup caches a sender for it after this.
         ended?.let { senders.retire(it, scope) }
-        pairingConfirmed = false
-        identityExchangeComplete = false
-        remotePublicKeyHex = null
-        authenticatedPeerKeyHex = null
         messageRouter?.cancelAllPending()
 
         // The stack throws once Bluetooth is off or the permission is gone;
@@ -1148,10 +1171,14 @@ class GattServer(
         fragmentBuffer[device.address] = FragmentReassembler()
         // The CCCD writes the link recorded before this, and from here on.
         synchronized(eventQueuesLock) { publish(device, link) }
-        pairingConfirmed = false
-        identityExchangeComplete = false
-        remotePublicKeyHex = null
-        authenticatedPeerKeyHex = null
+        // Without an authenticated peer a session still here approves nobody
+        // from now on, so the new one starts unconfirmed.
+        synchronized(revocationLock) {
+            pairingConfirmed = false
+            identityExchangeComplete = false
+            remotePublicKeyHex = null
+            authenticatedPeerKeyHex = null
+        }
 
         // Create new Noise session
         Log.i(TAG, "Creating Noise session...")
@@ -1165,10 +1192,12 @@ class GattServer(
             session.loadStaticKey(context)
             Log.i(TAG, "Static key loaded")
 
-            sessionQueue = currentCoroutineContext()[EventQueue]
+            val queue = currentCoroutineContext()[EventQueue]
             connectionIds[session] = "ble:${UUID.randomUUID()}"
-            val replaced = noiseSession
-            noiseSession = session
+            val replaced = synchronized(revocationLock) {
+                sessionQueue = queue
+                noiseSession.also { noiseSession = session }
+            }
             // The same device reconnected over its old session: that one has ended.
             replaced?.let { senders.retire(it, scope) }
         } catch (e: Exception) {
@@ -1201,27 +1230,31 @@ class GattServer(
         messageRouter?.cancelAllPending()
 
         // Cleared under the Noise lock, so a handshake completing on another
-        // coroutine either publishes before this or sees its session gone.
+        // coroutine either publishes before this or sees its session gone;
+        // and under the monitor an approval takes effect in, for the same.
         val ended = noiseMutex.withLock {
-            val session = noiseSession
-            // Clear connected device public key from request handler
-            requestHandler.setConnectedDevicePublicKeyHex(null)
+            synchronized(revocationLock) {
+                val session = noiseSession
+                // Clear connected device public key from request handler
+                requestHandler.setConnectedDevicePublicKeyHex(null)
 
-            connectedDevice = null
-            noiseSession = null
-            sessionQueue = null
-            establishedSession = null
-            deviceMtu.remove(device.address)
-            fragmentBuffer.remove(device.address)
-            notificationEnabled.remove(device.address)
-            notificationReady.remove(device.address)?.cancel()
-            pairingConfirmed = false
-            identityExchangeComplete = false
-            remotePublicKeyHex = null
-            authenticatedPeerKeyHex = null
+                connectedDevice = null
+                noiseSession = null
+                sessionQueue = null
+                establishedSession = null
+                approvedPairing = null
+                deviceMtu.remove(device.address)
+                fragmentBuffer.remove(device.address)
+                notificationEnabled.remove(device.address)
+                notificationReady.remove(device.address)?.cancel()
+                pairingConfirmed = false
+                identityExchangeComplete = false
+                remotePublicKeyHex = null
+                authenticatedPeerKeyHex = null
 
-            _connectionState.value = ConnectionState.Disconnected
-            session
+                _connectionState.value = ConnectionState.Disconnected
+                session
+            }
         }
 
         // A request the peer left waiting -- on a prompt nobody will answer --
@@ -1241,20 +1274,61 @@ class GattServer(
      * handshake, so it takes only [revocationLock]: the session is marked
      * revoked and unconfirmed there, its request coroutines are cancelled,
      * and the rest of the teardown runs off this thread.
+     *
+     * A removal can take the record out just before an approval writes it and
+     * reach this only after that step. The removal wins: the record that
+     * step wrote is taken back, but never one of a later pairing.
      */
     private fun revoke(publicKeyHex: String) {
-        val session = synchronized(revocationLock) {
+        val (session, approved) = synchronized(revocationLock) {
             val session = noiseSession ?: return
             val peers = listOfNotNull(authenticatedPeerKeyHex, remotePublicKeyHex)
             if (peers.none { it.equals(publicKeyHex, ignoreCase = true) }) return
             if (revokedSession === session) return
             revokedSession = session
             pairingConfirmed = false
-            session
+            session to approvedPairing?.takeIf { it.first === session }?.second
         }
         Log.i(TAG, "Paired device removed; revoking its live session")
         requestJobs.forEach { (job, owner) -> if (owner === session) job.cancel() }
         scope.launchCleanup { tearDown(session) }
+        val repo = pairedDeviceRepository ?: return
+        if (approved != null && repo.pairingGeneration(publicKeyHex) == approved) {
+            repo.removeDevice(publicKeyHex, approved)
+        }
+    }
+
+    /**
+     * The one place where a pairing approval takes effect: the record of
+     * [peerKeyHex], the session's confirmation and the request handler's
+     * peer key, in one step under [revocationLock]. [session] ends and is
+     * replaced under the same monitor, so an approval of a session that has
+     * ended or was replaced writes nothing and touches neither the records
+     * nor the state of the session after it.
+     *
+     * @return false when [session] is no longer live, or an unpairing from
+     *   inside the step ended it: then nothing is confirmed
+     */
+    private fun approvePairing(
+        repo: PairedDeviceRepository,
+        session: NoiseSession,
+        peerKeyHex: String,
+        deviceName: String
+    ): Boolean = synchronized(revocationLock) {
+        if (!isCurrent(session) || !peerKeyHex.equals(authenticatedPeerKeyHex, ignoreCase = true)) return false
+        // Always upsert device: addDevice removes stale entries matching by key
+        // or BLE address, so a re-pairing over the same radio replaces its entry.
+        // The address is that of the session's own connection.
+        repo.addDevice(peerKeyHex, deviceName, (sessionQueue?.device ?: connectedDevice)?.address)
+        // addDevice tells the listeners of the record it replaced, on this
+        // thread: one that unpairs this desktop has revoked the session.
+        if (!isCurrent(session)) return false
+        approvedPairing = repo.pairingGeneration(peerKeyHex)?.let { session to it }
+        pairingConfirmed = true
+        // Notify the request handler of the connected device's public key
+        // so PAIRED_DEVICES_SKIP attestation policy can check device trust
+        requestHandler.setConnectedDevicePublicKeyHex(peerKeyHex)
+        true
     }
 
     /**
@@ -1758,7 +1832,13 @@ class GattServer(
         // could sign, list keys, or export shared material unapproved.
         // A server without a paired-device store cannot approve anyone, so it
         // is gated like any other: nothing it serves runs unpaired.
-        if (!pairingConfirmed) {
+        val confirmed = synchronized(revocationLock) {
+            // Read with the session: the confirmation of one that replaced
+            // this meanwhile is not this one's.
+            if (!isCurrent(session)) return null
+            pairingConfirmed
+        }
+        if (!confirmed) {
             handlePairingConfirmIfNeeded(plaintext, session)?.let { return it }
             if (!isCurrent(session)) return null
             return rejectUnpaired(plaintext)
@@ -2002,16 +2082,9 @@ class GattServer(
         }
 
         if (confirmed) {
-            // Always upsert device: addDevice removes stale entries matching by key
-            // or BLE address, so a re-pairing over the same radio replaces its entry
-            repo.addDevice(peerKeyHex, pairingParams.deviceName, connectedDevice?.address)
-            val accepted = synchronized(revocationLock) {
-                isCurrent(session).also { if (it) pairingConfirmed = true }
-            }
-            if (!accepted) {
-                // Revoked between the check above and the record landing:
-                // the removal wins, so the record it raced is taken back.
-                if (session === revokedSession) repo.removeDevice(peerKeyHex)
+            // The session may have ended since the check above.
+            if (!approvePairing(repo, session, peerKeyHex, pairingParams.deviceName)) {
+                Log.w(TAG, "pairing.confirm approved for a session that is no longer live; ignoring")
                 return null
             }
 
@@ -2021,10 +2094,6 @@ class GattServer(
                 deviceName = pairingParams.deviceName,
                 fingerprint = peerKeyHex.take(16)
             )
-
-            // Notify the request handler of the connected device's public key
-            // so PAIRED_DEVICES_SKIP attestation policy can check device trust
-            requestHandler.setConnectedDevicePublicKeyHex(peerKeyHex)
 
             val result = PairingConfirmResult(confirmed = true, deviceName = phoneModelName())
             val response = ProtocolResponse.success(id, result.toJson(), generation = generation)
@@ -2126,6 +2195,14 @@ class GattServer(
         session: NoiseSession
     ) {
         val settingsRepo = trustedComputingSettingsRepository ?: return
+        // Read before anything suspends: a refusal below ends this pairing
+        // and no later one.
+        val pairing = try {
+            pairedDeviceRepository?.pairingGeneration(publicKeyHex)
+        } catch (e: Exception) {
+            Log.e(TAG, "The current pairing could not be read", e)
+            null
+        }
         val settings = settingsRepo.getSettings()
 
         if (!settings.enabled) {
@@ -2147,7 +2224,7 @@ class GattServer(
             )
             if (onboardingRequired) {
                 refuseUnonboardable(
-                    publicKeyHex, deviceName, settings,
+                    publicKeyHex, pairing, deviceName, settings,
                     "the certificate authority is ${settings.caSource}, so this phone cannot enroll it"
                 )
             }
@@ -2161,7 +2238,7 @@ class GattServer(
             Log.w(TAG, "AndroidCA or EnrolledDeviceRepository not configured, skipping enrollment")
             if (onboardingRequired) {
                 refuseUnonboardable(
-                    publicKeyHex, deviceName, settings,
+                    publicKeyHex, pairing, deviceName, settings,
                     "this phone's certificate authority is not configured"
                 )
             }
@@ -2188,10 +2265,12 @@ class GattServer(
      * Refuses a desktop that trusted computing requires to be onboarded when
      * the enrollment ceremony cannot run for it ([why]): one refusal is
      * audited and recorded, and its paired record is removed, which also ends
-     * its session. Throws [EnrollmentRefusedException].
+     * its session. Only the record of [pairing] is removed, unless that is
+     * not known. Throws [EnrollmentRefusedException].
      */
     private fun refuseUnonboardable(
         publicKeyHex: String,
+        pairing: Long?,
         deviceName: String,
         settings: TrustedComputingSettingsData,
         why: String
@@ -2204,7 +2283,11 @@ class GattServer(
                 EnrollmentRefusal.ActivationUnsupported("$setting: $why")
             )
         } finally {
-            pairedDeviceRepository?.removeDevice(publicKeyHex)
+            if (pairing == null) {
+                pairedDeviceRepository?.removeDevice(publicKeyHex)
+            } else {
+                pairedDeviceRepository?.removeDevice(publicKeyHex, pairing)
+            }
         }
     }
 
