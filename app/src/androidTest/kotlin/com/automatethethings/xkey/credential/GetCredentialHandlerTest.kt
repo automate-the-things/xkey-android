@@ -50,6 +50,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Assume.assumeTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.security.MessageDigest
@@ -73,6 +74,9 @@ import java.util.concurrent.ConcurrentLinkedQueue
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
 class GetCredentialHandlerTest {
+
+    @get:Rule
+    val shippedBrowserList = CredentialRequestFixtures.ShippedBrowserList()
 
     private lateinit var context: Context
     private lateinit var handler: GetCredentialHandler
