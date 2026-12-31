@@ -32,8 +32,10 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.automatethethings.xkey.credential.handler.BrowserAllowlist
 import io.mockk.every
 import io.mockk.mockkObject
+import io.mockk.unmockkObject
 import org.json.JSONArray
 import org.json.JSONObject
+import org.junit.rules.ExternalResource
 import java.security.MessageDigest
 
 /**
@@ -53,6 +55,31 @@ object CredentialRequestFixtures {
 
     /** An RS256-only request, which this authenticator must refuse. */
     const val COSE_RS256 = -257
+
+    /** Whether a [ShippedBrowserList] is in force for the running test. */
+    private var browserListIsPutBack = false
+
+    /**
+     * Puts the shipped browser list back after every test, passed or failed,
+     * so no later test in the process sees the one [privilegedBrowserOn] set.
+     * It runs after the class's own `@After` methods and releases nothing but
+     * the list. Every class that uses these fixtures takes it:
+     *
+     * ```
+     * @get:Rule
+     * val shippedBrowserList = CredentialRequestFixtures.ShippedBrowserList()
+     * ```
+     */
+    class ShippedBrowserList : ExternalResource() {
+        override fun before() {
+            browserListIsPutBack = true
+        }
+
+        override fun after() {
+            browserListIsPutBack = false
+            unmockkObject(BrowserAllowlist)
+        }
+    }
 
     /**
      * A caller with no origin at all — an ordinary app. `getOrigin` returns
@@ -81,13 +108,17 @@ object CredentialRequestFixtures {
      * it, and the shipped browser list is replaced with one that names
      * [packageName] with that certificate, made by the code that makes the
      * shipped list. The library's own check then decides, as it does for a
-     * real browser. The replaced list stays until the mocks are released;
-     * every call sets it again.
+     * real browser. Every call sets the replaced list again, and
+     * [ShippedBrowserList] puts the shipped one back after the test; without
+     * that rule this refuses to replace it.
      */
     fun privilegedBrowserOn(
         rpId: String,
         packageName: String = "com.android.chrome"
     ): CallingAppInfo {
+        check(browserListIsPutBack) {
+            "A test that needs a privileged browser takes the rule CredentialRequestFixtures.ShippedBrowserList"
+        }
         val signingInfo = testPackageSigningInfo()
         val certificate = signingInfo.apkContentsSigners.first().toByteArray()
         val sha256 = MessageDigest.getInstance("SHA-256").digest(certificate)

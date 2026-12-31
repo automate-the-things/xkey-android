@@ -18,6 +18,7 @@ import android.content.Context
 import android.security.keystore.KeyInfo
 import android.security.keystore.UserNotAuthenticatedException
 import android.util.Log
+import androidx.biometric.BiometricPrompt
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -36,6 +37,7 @@ import java.security.spec.ECGenParameterSpec
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -63,28 +65,38 @@ class KeystoreManagerSignWithPromptTest {
     /** Taken before [Signature.getInstance] is replaced: checks what the manager returned. */
     private val checker = Signature.getInstance(JCA)
 
-    /** Whether a prompt has run. */
-    private var authenticated = false
+    /** Whether a prompt without a CryptoObject has run: it opens the window of a time-window key. */
+    private var windowOpen = false
+
+    /** The signature inside each CryptoObject a prompt was given, in order. */
+    private val prompted = mutableListOf<Signature?>()
 
     /** What Keystore does at each step of a handle, before the provider's own work. */
     private var atInitSign: () -> Unit = {}
-    private var atSign: () -> Unit = {}
+    private var atSign: (KeystoreHandle) -> Unit = {}
+
+    /** A signature and the handle that made it. */
+    private class Made(val by: Signature, val signature: ByteArray)
 
     /** Every signature a handle made, in order. */
-    private val made = mutableListOf<ByteArray>()
+    private val made = mutableListOf<Made>()
 
     /** The provider's own handle [real], behind the refusals Keystore adds to it. */
     private inner class KeystoreHandle(private val real: Signature) : Signature(JCA) {
+        /** Whether a prompt was given this handle since its last `initSign`. */
+        var unlocked = false
+
         override fun engineInitVerify(publicKey: PublicKey) = real.initVerify(publicKey)
         override fun engineInitSign(privateKey: PrivateKey) {
+            unlocked = false
             atInitSign()
             real.initSign(privateKey)
         }
         override fun engineUpdate(b: Byte) = real.update(b)
         override fun engineUpdate(b: ByteArray, off: Int, len: Int) = real.update(b, off, len)
         override fun engineSign(): ByteArray {
-            atSign()
-            return real.sign().also { made += it }
+            atSign(this)
+            return real.sign().also { made += Made(this, it) }
         }
         override fun engineVerify(sigBytes: ByteArray): Boolean = real.verify(sigBytes)
 
@@ -115,10 +127,12 @@ class KeystoreManagerSignWithPromptTest {
         every { Signature.getInstance(any<String>()) } answers { KeystoreHandle(callOriginal()) }
 
         coEvery { biometricHelper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) } answers {
-            authenticated = true
+            windowOpen = true
         }
         coEvery { biometricHelper.authenticate(any(), any(), any(), any(), any()) } answers {
-            authenticated = true
+            val bound = firstArg<BiometricPrompt.CryptoObject>().signature
+            prompted += bound
+            (bound as? KeystoreHandle)?.unlocked = true
         }
 
         manager = KeystoreManager(mockk<Context>(relaxed = true), sdkInt = 34)
@@ -133,12 +147,12 @@ class KeystoreManagerSignWithPromptTest {
     fun `a time-window key whose window expired prompts once and signs`() = runBlocking {
         manager.keyInfoReader = { _, _ -> keyInfo(validity = 5) }
         atInitSign = {
-            if (!authenticated) throw mockk<UserNotAuthenticatedException>(relaxed = true) { every { cause } returns null }
+            if (!windowOpen) throw mockk<UserNotAuthenticatedException>(relaxed = true) { every { cause } returns null }
         }
 
         val result = sign()
 
-        assertArrayEquals(made.single(), result)
+        assertArrayEquals(made.single().signature, result)
         assertSignedBy(approvedPair, result)
         coVerify(exactly = 1) { biometricHelper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) }
         coVerify(exactly = 0) { biometricHelper.authenticate(any(), any(), any(), any(), any()) }
@@ -147,11 +161,12 @@ class KeystoreManagerSignWithPromptTest {
     @Test
     fun `a per-operation key signs through a prompt bound to its signature`() = runBlocking {
         manager.keyInfoReader = { _, _ -> keyInfo(validity = 0) }
-        atSign = { check(authenticated) { "signed before the prompt that unlocks the handle" } }
+        atSign = { handle -> check(handle.unlocked) { "signed with a handle no prompt has unlocked" } }
 
         val result = sign()
 
-        assertArrayEquals(made.single(), result)
+        assertArrayEquals(made.single().signature, result)
+        assertSame("the prompt's own signature object signed", prompted.single(), made.single().by)
         assertSignedBy(approvedPair, result)
         coVerify(exactly = 1) { biometricHelper.authenticate(any(), any(), any(), any(), any()) }
         coVerify(exactly = 0) { biometricHelper.authenticateWithoutCrypto(any(), any(), any(), any(), any()) }
@@ -171,11 +186,12 @@ class KeystoreManagerSignWithPromptTest {
                 every { cause } returns null
             }
         )
-        atSign = { if (!authenticated) throw refusal }
+        atSign = { handle -> if (!handle.unlocked) throw refusal }
 
         assertThrows(ApprovedKeyChangedException::class.java) { runBlocking { sign() } }
         // The prompt did sign, with the key that took the approved one's place.
-        assertSignedBy(replacement, made.single())
+        assertSignedBy(replacement, made.single().signature)
+        assertSame("the prompt's own signature object signed", prompted.single(), made.single().by)
         coVerify(exactly = 1) { biometricHelper.authenticate(any(), any(), any(), any(), any()) }
     }
 
