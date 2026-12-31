@@ -1635,7 +1635,8 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     /**
      * Shows a Material dialog for pairing confirmation.
      *
-     * If no activity is resumed, nobody is asked and it throws
+     * If no activity is resumed, or it goes away before the dialog is shown,
+     * nobody is asked and it throws
      * [PairingPromptUnavailableException], which its callers refuse
      * (security: no unattended pairing).
      */
@@ -1665,7 +1666,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         }
 
         // Bound to the host: a host destroyed under the dialog is a refusal.
-        return awaitHostedAnswer(activity) { dialog, answer ->
+        var shown = false
+        val allowed = awaitHostedAnswer(activity) { dialog, answer ->
+            // Built and shown in one run of the main thread, and only on a
+            // host that is still there.
+            shown = true
             dialog
                 .setTitle(getString(R.string.pairing_dialog_title))
                 .setMessage(message)
@@ -1673,6 +1678,11 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 .setNegativeButton(getString(R.string.pairing_dialog_deny)) { _, _ -> answer(false) }
                 .setCancelable(false)
         }
+        if (!shown) {
+            Log.w(TAG, "The activity went away before the pairing dialog was shown, rejecting")
+            throw PairingPromptUnavailableException()
+        }
+        return allowed
     }
 }
 
