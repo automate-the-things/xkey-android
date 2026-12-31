@@ -506,6 +506,37 @@ class SSHCertificateEncoderTest {
         )
     }
 
+    /** OpenSSH refuses a certificate in which one of these carries data. */
+    @Test
+    fun `a flag of OpenSSH with a value is refused, and one without is written`() {
+        val flags = listOf(
+            "permit-X11-forwarding", "permit-agent-forwarding", "permit-port-forwarding", "permit-pty",
+            "permit-user-rc", "no-touch-required", "verify-required"
+        )
+        for (flag in flags) {
+            for (value in listOf("yes", " ")) {
+                val options = mapOf("force-command" to "/bin/sh", flag to value)
+                assertThrows("$flag as an extension", IllegalArgumentException::class.java) {
+                    buildBody(extensions = options)
+                }
+                assertThrows("$flag as a critical option", IllegalArgumentException::class.java) {
+                    buildBody(critical = options)
+                }
+            }
+            val parsed = parseBody(buildBody(critical = mapOf(flag to ""), extensions = mapOf(flag to "")), ec = true)
+            assertEquals(listOf(flag to ""), parsed.criticalOptions)
+            assertEquals(listOf(flag to ""), parsed.extensions)
+        }
+    }
+
+    @Test
+    fun `an option of another name keeps its value`() {
+        val options = mapOf("login@example.com" to "alice", "permit-pty@example.com" to "yes")
+        val parsed = parseBody(buildBody(critical = options, extensions = options), ec = true)
+        assertEquals(options.toList(), parsed.criticalOptions)
+        assertEquals(options.toList(), parsed.extensions)
+    }
+
     @Test
     fun `buildCertificateBody keeps a negative serial as an unsigned uint64`() {
         val parsed = parseBody(buildBody(serial = -1L), ec = true)

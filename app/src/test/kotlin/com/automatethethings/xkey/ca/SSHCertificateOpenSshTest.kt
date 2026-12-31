@@ -172,6 +172,27 @@ class SSHCertificateOpenSshTest {
         }
     }
 
+    /** OpenSSH refuses a certificate with such a flag, so none is signed. */
+    @Test
+    fun `a flag with a value is refused before anything is signed`() = runBlocking {
+        val flag = mapOf("permit-pty" to "yes")
+        val requests = listOf(flag to emptyMap(), emptyMap<String, String>() to flag)
+        for ((extensions, criticalOptions) in requests) {
+            val failure = runCatching {
+                authority.issueUserCertificate(
+                    ecKeys().public,
+                    "alice@example.com",
+                    listOf("alice"),
+                    extensions = extensions,
+                    criticalOptions = criticalOptions
+                )
+            }.exceptionOrNull()
+
+            assertTrue("$failure", failure is IllegalArgumentException)
+            assertEquals("the certificate was signed", 0, signatures)
+        }
+    }
+
     @Test
     fun `OpenSSH refuses a certificate whose signature was altered`() {
         // The last byte is the low byte of the signature's s: the encoding stays valid.

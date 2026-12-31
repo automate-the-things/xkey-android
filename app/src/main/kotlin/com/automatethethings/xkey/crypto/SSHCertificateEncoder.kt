@@ -39,8 +39,19 @@ object SSHCertificateEncoder {
     const val SSH_CERT_TYPE_USER = 1
     const val SSH_CERT_TYPE_HOST = 2
 
-    /** The options OpenSSH defines with a value; every other one it defines is a flag. */
+    /** The options OpenSSH defines with a value; every other one it defines is one of the [FLAG_OPTIONS]. */
     private val VALUE_OPTIONS = setOf("force-command", "source-address")
+
+    /** The options OpenSSH defines as flags: their presence is all they say. */
+    private val FLAG_OPTIONS = setOf(
+        "permit-X11-forwarding",
+        "permit-agent-forwarding",
+        "permit-port-forwarding",
+        "permit-pty",
+        "permit-user-rc",
+        "no-touch-required",
+        "verify-required"
+    )
 
     /**
      * Build the certificate body (everything before the signature).
@@ -382,12 +393,17 @@ object SSHCertificateEncoder {
      * such as `permit-pty`. OpenSSH refuses a flag that carries data, and one of the
      * [VALUE_OPTIONS] that carries none, also when its value is empty. Any other name
      * without a value is written as a flag.
+     *
+     * @throws IllegalArgumentException if one of the [FLAG_OPTIONS] has a value
      */
     private fun writeSortedOptions(out: ByteArrayOutputStream, options: Map<String, String>) {
         val optionsBlob = ByteArrayOutputStream()
         for (key in options.keys.sorted()) {
             writeSSHString(optionsBlob, key.toByteArray(Charsets.UTF_8))
             val value = options[key]!!
+            require(value.isEmpty() || key !in FLAG_OPTIONS) {
+                "The SSH certificate option $key is a flag and takes no value"
+            }
             if (value.isEmpty() && key !in VALUE_OPTIONS) {
                 // A flag: its data is empty, not a string containing an empty string
                 writeSSHString(optionsBlob, ByteArray(0))

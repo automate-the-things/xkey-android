@@ -523,7 +523,8 @@ class SSHCertificateAuthority private constructor(
      * @param signingAlias Android Keystore alias of the CA signing key; one other than [SSH_CA_ALIAS] must exist
      * @return IssuedSSHCertificate with the full certificate string
      * @throws IllegalArgumentException if `source-address` is empty or has an empty entry;
-     *   nothing is signed and no key is made
+     *   nothing is signed and no key is made. Also if a flag of OpenSSH such as `permit-pty`
+     *   has a value; nothing is signed
      */
     suspend fun issueUserCertificate(
         publicKey: PublicKey,
