@@ -67,6 +67,20 @@ in the same way when the handshake on that link never finished, or when a
 refused pairing left the link without a session. Any other message that a
 finished session cannot decrypt ends the session and the connection.
 
+A session whose pairing was refused ends when the attempt to send the refusal
+has ended, delivered or not. An identity message that comes while it ends is
+answered as above.
+
+An approval is written in one step of the paired-device store, on every
+transport. The store writes nothing when the desktop was unpaired since the
+session learned its key, also when the session has not heard of it yet. The
+step returns the generation of the record it wrote, and whatever undoes the
+pairing later, a refused enrollment included, removes only that generation: a
+later pairing of the same desktop stays. Unpairing a key that a desktop named
+or authenticated with ends its connection. Over BLE a desktop whose identity
+message names another key than the one it authenticates with is refused with
+`PAIRING_REJECTED` before the user is asked.
+
 The TCP server runs only while its setting (`tcpHsmEnabled`, off by default)
 and USB debugging are both on. The setting reads as off while enterprise
 policy sets `phone_allow_tcp_transport` to false or cannot be read.

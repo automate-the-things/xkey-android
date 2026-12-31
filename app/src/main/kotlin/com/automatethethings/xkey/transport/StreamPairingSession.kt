@@ -293,8 +293,8 @@ class StreamPairingSession(
         @Volatile var revoked = false
         @Volatile var ended = false
 
-        /** The pairing generation of the record this connection's approval stored; see [approvePairing]. */
-        @Volatile var approvedPairing: Long? = null
+        /** How often the peer's key had been unpaired when this connection learned it; see [approvePairing]. */
+        @Volatile var removalsSeen = 0L
 
         /** The handshake did not complete by the deadline, which ended the connection. */
         @Volatile var handshakeExpired = false
@@ -350,7 +350,12 @@ class StreamPairingSession(
             synchronized(activeLock) {
                 synchronized(state) {
                     ensureLive()
-                    peerKeyHex = noise.getRemoteStaticKey()?.toHex()
+                    val key = noise.getRemoteStaticKey()?.toHex()
+                    peerKeyHex = key
+                    // Learned only now; for the claimed key it was read when the peer named it.
+                    if (key != null && !key.equals(claimedPeerKeyHex, ignoreCase = true)) {
+                        removalsSeen = pairedDeviceRepository?.removalCount(key) ?: 0L
+                    }
                     binding = noise.sessionBinding()
                     established = true
                     activeConnection = this
@@ -393,32 +398,24 @@ class StreamPairingSession(
             return if (isCurrent && confirmed && !peer.isNullOrEmpty()) ConfirmedConnection(peer, this) else null
         }
 
+        /**
+         * Ends the connection when the key its peer named or authenticated
+         * with is unpaired. No record is removed here: an approval that the
+         * removal overtook writes none, and a record written since is a later
+         * pairing, or one of another key; see [approvePairing].
+         */
         override fun onDeviceRemoved(publicKeyHex: String) {
-            val approved = synchronized(state) {
+            synchronized(state) {
                 val matches = publicKeyHex.equals(peerKeyHex, ignoreCase = true) ||
                     publicKeyHex.equals(claimedPeerKeyHex, ignoreCase = true)
                 if (!matches || revoked) return
                 revoked = true
                 ended = true
                 confirmed = false
-                approvedPairing
             }
             Log.i(TAG, "[$transportLabel] peer ${publicKeyHex.take(16)} was unpaired; revoking its connection")
             stop()
             teardownScope.launch { closeStreams() }
-            // An approval that was being written as the record was removed
-            // stored a new one; the removal wins. A later pairing is left.
-            takeBack(approved)
-        }
-
-        /**
-         * Removes the peer's record if it is still the one [pairing] names.
-         * Not under [state] or [activeLock]: the store tells its listeners.
-         */
-        fun takeBack(pairing: Long?) {
-            val key = peerKeyHex ?: return
-            val repo = pairedDeviceRepository ?: return
-            if (pairing != null && repo.pairingGeneration(key) == pairing) repo.removeDevice(key, pairing)
         }
 
         /**
@@ -639,6 +636,7 @@ class StreamPairingSession(
         val publicKeyHex = publicKey.toHex()
         // Named before the lookup, so a removal from here on revokes the handshake.
         connection.claimedPeerKeyHex = publicKeyHex
+        connection.removalsSeen = pairedDeviceRepository?.removalCount(publicKeyHex) ?: 0L
         val paired = pairedDeviceRepository?.getDevice(publicKeyHex)
         // The phone's OWN attested-key SPKI fingerprint, captured at pairing
         // (#93). The desktop byte-compares it and mixes it into the prologue.
@@ -1165,8 +1163,10 @@ class StreamPairingSession(
      * The one place where the user's approval of [connection] takes effect:
      * the record is stored and the connection confirmed in one step, which
      * the end of the connection and its replacement by another come before
-     * or after. If either came first, or the peer was unpaired meanwhile,
-     * the approval stores nothing that stays and confirms nothing.
+     * or after. If either came first, or the peer was unpaired since the
+     * connection learned its key, the approval stores nothing that stays and
+     * confirms nothing. The store itself knows of the removal, also when this
+     * connection has not heard of it yet.
      */
     private fun approvePairing(
         repo: PairedDeviceRepository,
@@ -1174,19 +1174,19 @@ class StreamPairingSession(
         peerKeyHex: String,
         deviceName: String
     ): Boolean {
-        var pairing: Long? = null
+        val pairing: Long
         val approved = synchronized(activeLock) {
             synchronized(connection.state) {
                 if (!connection.isCurrent) return false
-                // addDevice upserts, removing a stale entry under the same key.
-                repo.addDevice(peerKeyHex, deviceName)
-                pairing = repo.pairingGeneration(peerKeyHex)
-                connection.approvedPairing = pairing
+                // Upserts, removing a stale entry under the same key.
+                pairing = repo.approveDevice(peerKeyHex, deviceName, bleAddress = null, connection.removalsSeen)
+                    ?: return false
                 confirm(connection, peerKeyHex)
             }
         }
-        // Unpaired from inside the step: the removal wins.
-        if (!approved) connection.takeBack(pairing)
+        // Not confirmed after all: exactly the record written here goes, and
+        // not under the locks, because the store tells its listeners.
+        if (!approved) repo.removeDevice(peerKeyHex, pairing)
         return approved
     }
 
