@@ -18,6 +18,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import android.view.Menu
 import android.view.View
 import android.widget.EditText
@@ -52,6 +53,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -78,8 +80,9 @@ import java.io.File
  *   authentication step refused (nothing deleted); and confirmed and
  *   authenticated (rows deleted, exactly one AUDIT_LOG_CLEARED/_PRUNED entry
  *   written). The authentication step is swapped through
- *   `AuditLogActivity.deleteConfirmation`; the approved clear-all empties the
- *   device's table by design
+ *   `AuditLogActivity.deleteConfirmation`. The approved clear-all empties the
+ *   app's whole table by design, so it runs only when the table holds no row
+ *   but this run's; the approved prune deletes every row older than 30 days
  * - the `android.R.id.home` branch of `onOptionsItemSelected`
  *
  * Menu items are invoked through [Menu.performIdentifierAction] on the toolbar's
@@ -90,7 +93,9 @@ import java.io.File
  *
  * Determinism: every seeded row carries a `nanoTime` token, teardown deletes
  * them by key id, and no assertion uses an absolute row count -- the counts that
- * matter are read live from [AuditLogDao]. Export files this run creates are
+ * matter are read live from [AuditLogDao]. The entry an approved deletion writes
+ * is deleted by its id when it counts only rows this run seeded; one that counts
+ * other rows stays, as the only trace of them. Export files this run creates are
  * deleted in teardown too.
  */
 @RunWith(AndroidJUnit4::class)
@@ -134,6 +139,9 @@ class AuditLogMenuTest {
     /** Key ids seeded by this suite, removed wholesale in teardown. */
     private val seededKeyIds = mutableListOf<String>()
 
+    /** Row ids of the entries this run's own deletions wrote, removed in teardown. */
+    private val ownDeletionEntryIds = mutableListOf<Long>()
+
     /** Export files that existed before the test, so new ones can be told apart. */
     private lateinit var preExistingExports: Set<String>
 
@@ -162,6 +170,10 @@ class AuditLogMenuTest {
             .forEach { it.delete() }
         runBlocking {
             seededKeyIds.forEach { auditLogDao.deleteByKeyId(it) }
+        }
+        ownDeletionEntryIds.forEach { id ->
+            XKeyDatabase.getInstance(context).openHelper.writableDatabase
+                .delete("audit_logs", "id = ?", arrayOf(id.toString()))
         }
         seededKeyIds.clear()
     }
@@ -425,11 +437,17 @@ class AuditLogMenuTest {
      * "Clear All Logs", confirmed and authenticated, empties the table and then
      * records itself: exactly one AUDIT_LOG_CLEARED entry naming the count.
      *
-     * This wipes every row on the device by design; the audit trail it leaves
-     * is the behaviour under test.
+     * This wipes every row of the app by design; the audit trail it leaves is
+     * the behaviour under test. In an app whose log holds any other row than the
+     * ones this run seeded, it ends before it opens the menu.
      */
     @Test
     fun clearAllLogs_approved_deletesEveryRowAndRecordsOneEntry() {
+        assumeTrue(
+            "This test clears the app's whole audit log. It did not run, because the log holds " +
+                "entries of the app or because it could not be checked that it holds none.",
+            logHoldsOnlySeededRows()
+        )
         val prompts = useConfirmation(approve = true)
 
         selectMenuItem(R.id.menu_clear_all_logs)
@@ -438,6 +456,7 @@ class AuditLogMenuTest {
         awaitCondition("The clear-all should record one AUDIT_LOG_CLEARED entry") {
             entriesOf(AuditOperationType.AUDIT_LOG_CLEARED).isNotEmpty()
         }
+        rememberOwnDeletions(entriesOf(AuditOperationType.AUDIT_LOG_CLEARED), ownRows = seededKeyIds.size)
         assertEquals("The authentication step should run once", 1, prompts.size)
         assertTrue(
             "The seeded rows should be gone",
@@ -493,6 +512,7 @@ class AuditLogMenuTest {
         awaitCondition("The prune should record an AUDIT_LOG_PRUNED entry") {
             prunedSinceStart().isNotEmpty()
         }
+        rememberOwnDeletions(prunedSinceStart(), ownRows = 1)
         assertEquals(1, prompts.size)
         assertTrue(
             "The row older than 30 days should be gone",
@@ -770,6 +790,21 @@ class AuditLogMenuTest {
 
     private fun prunedSinceStart(): List<AuditLogEntity> =
         entriesOf(AuditOperationType.AUDIT_LOG_PRUNED).filter { it.timestamp >= testStart }
+
+    /** False also when the log cannot be read. */
+    private fun logHoldsOnlySeededRows(): Boolean = try {
+        runBlocking { auditLogDao.getAll() }.all { it.keyId in seededKeyIds }
+    } catch (e: Exception) {
+        Log.w("AuditLogMenuTest", "The audit log could not be checked", e)
+        false
+    }
+
+    /** Has teardown delete those of [entries] that count exactly the [ownRows] this run seeded. */
+    private fun rememberOwnDeletions(entries: List<AuditLogEntity>, ownRows: Int) {
+        ownDeletionEntryIds += entries
+            .filter { JSONObject(it.details!!).getInt("deleted") == ownRows }
+            .map { it.id }
+    }
 
     private companion object {
 
