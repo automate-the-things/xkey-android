@@ -164,6 +164,12 @@ android {
         jacocoVersion = libs.versions.jacoco.get()
     }
 
+    // Helpers the unit tests and the instrumented tests share, so that a unit
+    // test can check what the instrumented tests rely on.
+    sourceSets {
+        listOf("test", "androidTest").forEach { getByName(it).kotlin.directories.add("src/sharedTest/kotlin") }
+    }
+
     // Robolectric tests start the real activities, which read the app's
     // layouts and strings.
     testOptions {

@@ -69,6 +69,10 @@ Some targets need more than the Android SDK:
 | Live E2E | `make e2e-setup`, then the probe command it prints | Interop with the real go-xkey initiator |
 | WebAuthn | `make webauthn-test` | Passkey ceremonies verified by the go-xkms relying party |
 
+Test helpers that both the unit tests and the instrumented tests use are in
+`app/src/sharedTest/kotlin`, which is compiled into both. A helper there can be
+checked by a unit test, so CI runs that check without a device.
+
 CI (`.github/workflows/ci.yml`) has no device. It runs lint, the build and the
 unit tests with coverage in the devcontainer image and `make lint-gates`, and
 ends in the `CI Gate` job that branch protection requires. The unit suite runs
