@@ -105,19 +105,11 @@ class BrowserAllowlistMatchTest {
      */
     @Test
     fun `no test replaces the caller or the library's answer about it`() {
-        val replacements = listOf(
-            Regex("""\b(mockk|spyk)\s*<\s*CallingAppInfo\s*>"""),
-            Regex(""":\s*CallingAppInfo\s*=\s*(mockk|spyk)\b"""),
-            Regex("""\bmockk(Constructor|Static|Object)\s*\(\s*CallingAppInfo\b"""),
-            Regex("""\bevery\s*\{[^}]*\b(getOrigin|isOriginPopulated)\s*\("""),
-        )
         val sources = listOf("src/test/kotlin", "src/androidTest/kotlin").flatMap { root ->
             File(root).walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
-        }
-        val replacing = sources
-            .filter { file -> file.readText().let { text -> replacements.any { it.containsMatchIn(text) } } }
-            .map { it.invariantSeparatorsPath }
-            .sorted()
+        }.associate { it.invariantSeparatorsPath to it.readText() }
+        val guard = CallerReplacementGuard(sources.values)
+        val replacing = sources.filterValues(guard::refuses).keys.sorted()
 
         assertTrue("found no test sources", sources.isNotEmpty())
         assertTrue(
@@ -127,9 +119,97 @@ class BrowserAllowlistMatchTest {
         )
     }
 
+    /**
+     * What the guard above finds. It reads this file too, so a `~` breaks the
+     * forbidden lines here and is taken out before the check.
+     */
+    @Test
+    fun `the source guard finds every form of a replaced caller and no other mock`() {
+        val fixture = "object Callers { fun listed(origin: String = name()): CallingAppInfo { TODO() } }"
+        val guard = CallerReplacementGuard(listOf(fixture))
+        val forbidden = listOf(
+            "val caller = moc~kk<CallingAppInfo>(relaxed = true)",
+            "val caller = sp~yk<CallingAppInfo>(real)",
+            "val caller: CallingAppInfo = moc~kk()",
+            "val caller: CallingAppInfo = sp~yk(real)",
+            "moc~kkConstructor(CallingAppInfo::class)",
+            "moc~kkStatic(CallingAppInfo::class)",
+            "eve~ry { caller.getOrigin(any()) } returns ORIGIN",
+            "eve~ry { caller.isOriginPopulated() } returns true",
+            "val caller = moc~kkClass(CallingAppInfo::class)",
+            "val caller = moc~kkClass(type = CallingAppInfo::class, relaxed = true)",
+            "val caller = moc~kkClass(\n    androidx.credentials.provider.CallingAppInfo::class\n)",
+            "val caller = sp~yk(CallingAppInfo(name, signingInfo, ORIGIN))",
+            "val caller = sp~yk(objToCopy = CallingAppInfo(name, signingInfo))",
+            "val caller = sp~yk(Callers.listed(ORIGIN))",
+            "val real = CallingAppInfo(name, signingInfo)\nval caller = sp~yk(real)",
+            "val real = Callers.listed(ORIGIN)\nval caller = sp~yk(real, recordPrivateCalls = true)",
+            "fun spied(real: CallingAppInfo) = sp~yk(real)",
+            "private fun real(): CallingAppInfo = make()\nval caller = sp~yk(real())",
+            "val caller = sp~yk(request.callingAppInfo)",
+            "val real = Callers.listed(ORIGIN)\nmoc~kkObject(real)",
+        )
+        val allowed = listOf(
+            "val caller = CallingAppInfo(name, signingInfo, ORIGIN)",
+            "val caller = Callers.listed(ORIGIN)\nval origin = caller.getOrigin(list)",
+            "val signingInfo = moc~kk<SigningInfo>()",
+            "val signingInfo = moc~kkClass(SigningInfo::class)",
+            "eve~ry { signingInfo.apkContentsSigners } returns arrayOf(signature)",
+            "val caller = Callers.listed(ORIGIN)\nval handler = sp~yk(CreateCredentialHandler(context))",
+            "val caller = Callers.listed(ORIGIN)\nval signingInfo = sp~yk(caller.signingInfo)",
+            "moc~kkObject(BrowserAllowlist)",
+        )
+
+        val found = (forbidden + allowed).filter { guard.refuses(it.replace("~", "")) }
+
+        assertEquals(forbidden.joinToString("\n---\n"), found.joinToString("\n---\n"))
+    }
+
     // --- Helpers ---
 
     private class Refused(message: String, cause: Throwable?) : Exception(message, cause)
+
+    /**
+     * Finds a mock or spy of the library's caller in test source text. It
+     * reads text, not types: a spied value counts as a caller when it is
+     * built on the spot, comes from a function that one of [sources] declares
+     * to return a caller, or has a name that the same text gives to a caller.
+     */
+    private class CallerReplacementGuard(sources: Collection<String>) {
+        private val type = """(?:\w+\.)*CallingAppInfo\b"""
+
+        /** A call that gives a caller: the constructor, or a function declared to return one. */
+        private val call: String
+
+        private val replacements = listOf(
+            Regex("""\b(mockk|spyk)\s*<\s*$type\s*>"""),
+            Regex(""":\s*$type\s*=\s*(mockk|spyk)\b"""),
+            Regex("""\bmockk(Constructor|Static|Object)\s*\(\s*$type"""),
+            Regex("""\bmockkClass\s*\(\s*(type\s*=\s*)?$type"""),
+            Regex("""\bevery\s*\{[^}]*\b(getOrigin|isOriginPopulated)\s*\("""),
+        )
+
+        init {
+            val declared = Regex("""\bfun\s+(\w+)\s*\((?:(?!\bfun\b)[^{}])*?\)\s*:\s*$type""")
+            val functions = sources.flatMap { text -> declared.findAll(text).map { it.groupValues[1] } }.toSet()
+            call = callOf(functions)
+        }
+
+        private fun callOf(functions: Set<String>) =
+            """(?:\w+\.)*(?:${(functions + "CallingAppInfo").joinToString("|")})\s*\("""
+
+        fun refuses(text: String): Boolean = replacements.any { it.containsMatchIn(text) } || spiesACaller(text)
+
+        private fun spiesACaller(text: String): Boolean {
+            val spy = """\b(?:spyk|mockkObject)\s*\(\s*(?:objToCopy\s*=\s*)?"""
+            if (!Regex(spy).containsMatchIn(text)) return false
+            val typed = Regex("""\b(\w+)\s*(?:\(\s*\))?\s*:\s*$type""").findAll(text)
+            val assigned = Regex("""\b(?:val|var)\s+(\w+)\s*=\s*$call""").findAll(text)
+            val names = (typed + assigned).map { it.groupValues[1] }.toSet() + "callingAppInfo"
+            val value = """(?:\w+[?!]*\.)*(?:${names.joinToString("|")})\b(?!\s*[?!]*\.)"""
+            return Regex("""$spy(?:$call|$value)""").containsMatchIn(text)
+        }
+    }
 
     private companion object {
         const val ORIGIN = "https://login.example.com"
