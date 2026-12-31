@@ -106,6 +106,17 @@ class AuditLogActivity : AppCompatActivity() {
         @VisibleForTesting
         @Volatile
         var deleteConfirmation: DeleteConfirmation = BiometricConfirmation
+
+        /**
+         * Where the screen takes its log from. Reading, export, Clear all and
+         * Delete older all go through this one DAO. Tests swap it; production
+         * uses the app's database.
+         */
+        @VisibleForTesting
+        @Volatile
+        internal var auditLogSource: (Context) -> AuditLogDao = {
+            XKeyDatabase.getInstance(it).auditLogDao()
+        }
     }
 
     /** Confirms a destructive audit log action is the device owner's. */
@@ -136,7 +147,7 @@ class AuditLogActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private val auditLogDao: AuditLogDao by lazy {
-        XKeyDatabase.getInstance(this).auditLogDao()
+        auditLogSource(this)
     }
 
     // -------------------------------------------------------------------------
