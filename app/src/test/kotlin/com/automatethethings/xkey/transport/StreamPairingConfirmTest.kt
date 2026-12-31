@@ -377,6 +377,10 @@ class StreamPairingConfirmTest {
         val reply = desktop.raw(confirmText(id = 26, generation = 260, key = desktop.publicKeyHex))
 
         assertError(reply, id = 26, generation = 260, code = ErrorCodes.PAIRING_REJECTED)
+        assertEquals(
+            "Nobody could be asked about this pairing: unlock the phone and open xKey, then try again",
+            reply.getJSONObject("error").getString("message"),
+        )
         assertFalse(repo.isDeviceKnown(desktop.publicKeyHex))
         assertNull(pairing.confirmedConnection())
         desktop.assertClosedByPhone()

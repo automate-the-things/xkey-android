@@ -416,8 +416,19 @@ class GattServerReconnectTest {
      */
     @Test
     fun aPairingNobodyCouldBeAskedAboutSaysSo() = runBlocking<Unit> {
-        every { AuditLogger.logPairingDenied(any(), any(), any()) } just runs
         coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } throws PairingPromptUnavailableException()
+        assertRefusedUnasked()
+    }
+
+    /** The same for a server that was given no way to ask. */
+    @Test
+    fun aPairingWithoutAnyWayToAskSaysSo() = runBlocking<Unit> {
+        rebuildServer(asks = null)
+        assertRefusedUnasked()
+    }
+
+    private suspend fun assertRefusedUnasked() {
+        every { AuditLogger.logPairingDenied(any(), any(), any()) } just runs
         val desktop = NoiseInitiatorSession(randomKey())
         val keyHex = desktop.getLocalStaticPublicKey().hex()
         reconnect(desktop, claimedPeerKeyHex = keyHex)
@@ -1344,13 +1355,13 @@ class GattServerReconnectTest {
     }
 
     /** Replaces [server] by one built after [repo] or a removal listener was set up. */
-    private fun rebuildServer() {
+    private fun rebuildServer(asks: PairingConfirmationCallback? = callback) {
         server.destroy()
         server = GattServer(
             context,
             requestHandler,
             messageRouter = router,
-            pairingCallback = callback,
+            pairingCallback = asks,
             pairedDeviceRepository = repo
         )
         setField("gattServer", gatt)
