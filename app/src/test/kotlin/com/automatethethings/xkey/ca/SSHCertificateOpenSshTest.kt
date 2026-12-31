@@ -82,11 +82,20 @@ class SSHCertificateOpenSshTest {
     /** The exit code and the output of `ssh-keygen -L` on [certificate]. */
     private fun list(certificate: String): Pair<Int, String> {
         val file = folder.newFile().apply { writeText("$certificate\n") }
-        val process = ProcessBuilder("ssh-keygen", "-L", "-f", file.path).redirectErrorStream(true).start()
-        process.outputStream.close()
-        val output = process.inputStream.bufferedReader().readText()
-        assertTrue("ssh-keygen did not end", process.waitFor(30, TimeUnit.SECONDS))
-        return process.exitValue() to output
+        // The output goes to a file: reading it from the program would wait for the
+        // program without the limit.
+        val output = folder.newFile()
+        val process = ProcessBuilder("ssh-keygen", "-L", "-f", file.path)
+            .redirectErrorStream(true)
+            .redirectOutput(output)
+            .start()
+        try {
+            process.outputStream.close()
+            assertTrue("ssh-keygen did not end", process.waitFor(30, TimeUnit.SECONDS))
+            return process.exitValue() to output.readText()
+        } finally {
+            process.destroyForcibly()
+        }
     }
 
     /** The certificate line [certificate] with [change] made to its bytes. */
@@ -124,6 +133,25 @@ class SSHCertificateOpenSshTest {
         assertEquals(output, listOf("alice", "deploy"), principals)
         assertTrue(output, "permit-pty" in lines.drop(lines.indexOf("Extensions:")))
         assertEquals(listOf("xkey_ssh_ca"), aliases)
+    }
+
+    @Test
+    fun `OpenSSH reads options with an empty value next to the flags`() {
+        val issued = runBlocking {
+            authority.issueUserCertificate(
+                ecKeys().public,
+                "alice@example.com",
+                listOf("alice"),
+                criticalOptions = mapOf("force-command" to "", "source-address" to "")
+            )
+        }
+        val (exit, output) = list(issued.certificate)
+
+        assertEquals(output, 0, exit)
+        val lines = output.lines().map { it.trim() }
+        val options = lines.subList(lines.indexOf("Critical Options:") + 1, lines.indexOf("Extensions:"))
+        assertEquals(output, listOf("force-command", "source-address"), options)
+        assertTrue(output, "permit-pty" in lines.drop(lines.indexOf("Extensions:")))
     }
 
     @Test
