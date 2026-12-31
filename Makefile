@@ -129,8 +129,10 @@ tlsproof: ## Build the TLS proof test app (tlsproof/README.md), never part of a 
 # so the target fails: the script exits 1 when the release guard refuses the
 # build with its own message and left no release artifact it should have
 # refused (make reports Error 1), 2 with GUARD BROKEN when it does not (Error 2).
-release-check: ## Build a release APK and App Bundle signed with a throwaway key; verify the signer (apksigner, jarsigner), bundletool validate and the bundle's versionCode
+# Then scripts/native-lib-check.sh looks at the native library in the APK.
+release-check: ## Build a release APK and App Bundle signed with a throwaway key; verify the signer (apksigner, jarsigner), bundletool validate, the bundle's versionCode and the native library
 	GRADLE="$(GRADLE)" ./scripts/release-check.sh
+	scripts/native-lib-check.sh app/build/outputs/apk/release/app-release.apk
 
 # build/docker/ is tracked source (the devcontainer image), so the root build/
 # is emptied around it, never removed. Gradle's clean is app:clean and
