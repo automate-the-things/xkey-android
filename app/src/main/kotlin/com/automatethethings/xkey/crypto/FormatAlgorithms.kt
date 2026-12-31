@@ -56,6 +56,8 @@ enum class FormatAlgorithm(
     ECDSA_SHA384("ECDSA-SHA384", CLASSICAL, setOf(SIGNATURE, CERTIFICATE)),
     ECDSA_SHA512("ECDSA-SHA512", CLASSICAL, setOf(SIGNATURE, CERTIFICATE)),
     RSA_SHA256("SHA256-RSA", CLASSICAL, setOf(SIGNATURE)),
+    RSA_SHA384("SHA384-RSA", CLASSICAL, setOf(SIGNATURE)),
+    RSA_SHA512("SHA512-RSA", CLASSICAL, setOf(SIGNATURE)),
     HPKE_P256_ML_KEM_768("DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM", HYBRID, setOf(FILE)),
     HPKE_P256("DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", CLASSICAL, setOf(FILE)),
     SSH_ECDSA_P256("ecdsa-sha2-nistp256-cert-v01@openssh.com", CLASSICAL, setOf(SSH_CERTIFICATE))
@@ -88,6 +90,8 @@ object FormatAlgorithms {
         "ES384" -> FormatAlgorithm.ECDSA_SHA384
         "ES512" -> FormatAlgorithm.ECDSA_SHA512
         "RS256" -> FormatAlgorithm.RSA_SHA256
+        "RS384" -> FormatAlgorithm.RSA_SHA384
+        "RS512" -> FormatAlgorithm.RSA_SHA512
         else -> null
     }
 

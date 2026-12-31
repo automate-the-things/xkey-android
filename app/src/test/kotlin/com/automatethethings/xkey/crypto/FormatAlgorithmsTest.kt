@@ -40,6 +40,8 @@ class FormatAlgorithmsTest {
         Row("ECDSA-SHA384", CLASSICAL, setOf(SIGNATURE, CERTIFICATE)),
         Row("ECDSA-SHA512", CLASSICAL, setOf(SIGNATURE, CERTIFICATE)),
         Row("SHA256-RSA", CLASSICAL, setOf(SIGNATURE)),
+        Row("SHA384-RSA", CLASSICAL, setOf(SIGNATURE)),
+        Row("SHA512-RSA", CLASSICAL, setOf(SIGNATURE)),
         Row("DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM", HYBRID, setOf(FILE)),
         Row("DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", CLASSICAL, setOf(FILE)),
         Row("ecdsa-sha2-nistp256-cert-v01@openssh.com", CLASSICAL, setOf(SSH_CERTIFICATE))
@@ -88,7 +90,7 @@ class FormatAlgorithmsTest {
     @Test
     fun `a name that is not in the table is refused`() {
         val names = listOf(
-            "", " ", "ES256", "RS256", "SHA256withECDSA", "SHA384-RSA", "SHA512-RSA", "ML-DSA-65",
+            "", " ", "ES256", "RS256", "SHA256withECDSA", "SHA384-RSA-PSS", "SHA512-RSA-PSS", "ML-DSA-65",
             "ML-DSA-65+ECDSA-SHA384", "ECDSA-SHA256+ML-DSA-65", "ECDSA-SHA1", "none"
         )
         for (name in names) for (use in AlgorithmUse.entries) assertRefused(name, use)
@@ -115,11 +117,13 @@ class FormatAlgorithmsTest {
         assertEquals("ECDSA-SHA384", FormatAlgorithms.forKeyAlgorithm("ES384")?.contractName)
         assertEquals("ECDSA-SHA512", FormatAlgorithms.forKeyAlgorithm("ES512")?.contractName)
         assertEquals("SHA256-RSA", FormatAlgorithms.forKeyAlgorithm("RS256")?.contractName)
+        assertEquals("SHA384-RSA", FormatAlgorithms.forKeyAlgorithm("RS384")?.contractName)
+        assertEquals("SHA512-RSA", FormatAlgorithms.forKeyAlgorithm("RS512")?.contractName)
     }
 
     @Test
     fun `a key algorithm without a contract name maps to none`() {
-        for (key in listOf("RS384", "RS512", "PS256", "EdDSA", "es256", " ES256", "")) {
+        for (key in listOf("PS256", "PS384", "PS512", "EdDSA", "es256", " ES256", "rs384", "")) {
             assertNull(key, FormatAlgorithms.forKeyAlgorithm(key))
         }
     }
