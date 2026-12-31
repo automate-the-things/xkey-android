@@ -67,13 +67,35 @@ import java.util.Base64
  * second alias ("can only replace keys with same alias"). Numbering the aliases
  * and moving a pointer achieves the same staging without the key ever leaving
  * hardware.
+ *
+ * ## Names
+ *
+ * The app's identity is `DeviceIdentity(context)`. The internal constructor
+ * takes other names, so that a test that runs inside the app keeps an identity
+ * of its own there. Keys are found by prefix and [reset] deletes every key it
+ * finds, so names that reach the app's keys or preferences are refused.
  */
-class DeviceIdentity(private val context: Context) {
+class DeviceIdentity internal constructor(
+    private val context: Context,
+    private val aliasPrefix: String,
+    private val prefsName: String
+) {
+
+    constructor(context: Context) : this(context, ALIAS_PREFIX, PREFS_NAME)
+
+    init {
+        if (aliasPrefix != ALIAS_PREFIX || prefsName != PREFS_NAME) {
+            require(!aliasPrefix.startsWith(ALIAS_PREFIX) && !ALIAS_PREFIX.startsWith(aliasPrefix)) {
+                "The alias prefix '$aliasPrefix' reaches the app's device identity keys"
+            }
+            require(prefsName != PREFS_NAME) { "The preferences '$prefsName' are the app's device identity" }
+        }
+    }
 
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
     private val prefs by lazy {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
     }
 
     /** True when this device holds a credential issued by an external CA. */
@@ -302,7 +324,7 @@ class DeviceIdentity(private val context: Context) {
      *   saved. The credential, the request and every key then stay as they were.
      */
     fun reset() {
-        val identityKeys = keyStore.aliases().toList().filter { it.startsWith(ALIAS_PREFIX) }
+        val identityKeys = keyStore.aliases().toList().filter { it.startsWith(aliasPrefix) }
         val before = prefs.all
         if (!prefs.edit().clear().commit()) {
             restoreCredentialState(before)
@@ -313,14 +335,14 @@ class DeviceIdentity(private val context: Context) {
         Log.i(TAG, "Device identity reset")
     }
 
-    private fun aliasFor(generation: Int): String = "$ALIAS_PREFIX$generation"
+    private fun aliasFor(generation: Int): String = "$aliasPrefix$generation"
 
     private fun generationOf(alias: String): Int =
-        alias.removePrefix(ALIAS_PREFIX).toInt()
+        alias.removePrefix(aliasPrefix).toInt()
 
     /** The generation number of [alias], or null when it is not an identity key's. */
     private fun numberOf(alias: String): Int? =
-        if (alias.startsWith(ALIAS_PREFIX)) alias.removePrefix(ALIAS_PREFIX).toIntOrNull() else null
+        if (alias.startsWith(aliasPrefix)) alias.removePrefix(aliasPrefix).toIntOrNull() else null
 
     /**
      * The generation a new enrollment takes.

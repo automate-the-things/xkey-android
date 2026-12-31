@@ -18,6 +18,7 @@ package com.automatethethings.xkey.crypto
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.protocol.AttestTranscript
 import com.automatethethings.xkey.protocol.AttestedKeyFingerprint
+import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -25,8 +26,10 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.security.KeyStore
 import java.security.SecureRandom
 import java.security.Signature
+import java.util.UUID
 
 /**
  * The Device Attestation Key itself, against real Keystore hardware.
@@ -35,11 +38,23 @@ import java.security.Signature
  * a key that persists, a fingerprint that does not move, and a rotation that
  * breaks the binding on purpose — are what the desktop's stable
  * `DeviceFingerprint` rests on.
+ *
+ * The key is one of the test's own, under an alias with an id made for this
+ * run: the rotation below replaces it and [deleteTheKey] deletes it, and the
+ * key by which paired desktops know the app stays as it is.
  */
 @RunWith(AndroidJUnit4::class)
 class DeviceAttestationKeyTest {
 
-    private val dak = DeviceAttestationKey()
+    private val alias = "attestation_test_${UUID.randomUUID()}"
+    private val dak = DeviceAttestationKey(alias)
+
+    @After
+    fun deleteTheKey() {
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.run {
+            if (containsAlias(alias)) deleteEntry(alias)
+        }
+    }
 
     /**
      * Identity persists. This is the property version 1 could not have: with the
@@ -50,7 +65,7 @@ class DeviceAttestationKeyTest {
     fun theKeyAndItsFingerprintPersistAcrossCalls() {
         val first = dak.fingerprintHex()
         val second = dak.fingerprintHex()
-        val third = DeviceAttestationKey().fingerprintHex()
+        val third = DeviceAttestationKey(alias).fingerprintHex()
 
         assertEquals("the same instance must report a stable identity", first, second)
         assertEquals("a fresh instance must find the same key", first, third)

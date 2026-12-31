@@ -27,7 +27,6 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
-import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.enterprise.PolicyFlowSigner.p256
 import com.automatethethings.xkey.enterprise.PolicyFlowSigner.payload
@@ -50,8 +49,6 @@ import com.automatethethings.xkey.tcp.TcpHsmState
 import com.automatethethings.xkey.transport.RawStreamPeer
 import com.automatethethings.xkey.ui.PolicyImportActivity
 import com.automatethethings.xkey.ui.awaitCondition
-import java.io.File
-import java.security.KeyStore
 import java.security.SecureRandom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -87,9 +84,10 @@ import org.junit.runner.RunWith
  * application's own settings follower keeps the store it opened at start-up,
  * so the test follows the new store the same way the application does.
  *
- * The test touches the app's policy record and its Keystore keys, which it
- * deletes before and after, and one paired-device entry, removed after. The
- * audit entries it causes stay, as every audit entry does.
+ * The screen uses the app's own policy record and Keystore keys, so the test
+ * fails at its start in an app that holds any, and otherwise deletes them
+ * after ([AppPolicyGuard]). It also makes one paired-device entry, removed after.
+ * The audit entries it causes stay, as every audit entry does.
  */
 @RunWith(AndroidJUnit4::class)
 class AppLockPolicyImportRequestTest {
@@ -102,6 +100,7 @@ class AppLockPolicyImportRequestTest {
     private lateinit var context: Context
     private lateinit var pairedDevices: PairedDeviceRepository
     private lateinit var server: TcpHsmServer
+    private val policyGuard = AppPolicyGuard(ApplicationProvider.getApplicationContext())
     private val soKey = p256()
     private val registeredPeers = mutableSetOf<String>()
     private val follower = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -109,7 +108,7 @@ class AppLockPolicyImportRequestTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        clearPolicyStore()
+        policyGuard.requireTheAppHoldsNoPolicy()
         AuditLogger.initialize(context)
         followSettingsInForce()
         pairedDevices = PairedDeviceRepository(context)
@@ -132,13 +131,15 @@ class AppLockPolicyImportRequestTest {
 
     @After
     fun tearDown() {
+        // setUp failed before it changed anything, so there is nothing to put back.
+        if (!policyGuard.appHeldNoPolicy) return
         AppLock.machine.unlocked()
         if (::server.isInitialized) server.stop()
         for (peer in registeredPeers) {
             runCatching { pairedDevices.removeDevice(peer) }
         }
         follower.cancel()
-        clearPolicyStore()
+        policyGuard.deleteTheTestsPolicy()
         AppLockState.requestsAllowedWhileLocked = false
     }
 
@@ -256,16 +257,4 @@ class AppLockPolicyImportRequestTest {
 
     private fun appliedSerial(store: EnterprisePolicyStore): Long? =
         (store.effectivePolicy.value as? EffectivePolicy.Applied)?.policy?.policySerial
-
-    /** Deletes the app's policy record, its Keystore keys and the process's store. */
-    private fun clearPolicyStore() {
-        val record = File(context.filesDir, EnterprisePolicyStore.FILE_NAME)
-        record.delete()
-        File(record.path + ".tmp").delete()
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        keyStore.aliases().toList()
-            .filter { it.startsWith(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX) }
-            .forEach { keyStore.deleteEntry(it) }
-        EnterprisePolicyStoreHolder.resetForTest()
-    }
 }
