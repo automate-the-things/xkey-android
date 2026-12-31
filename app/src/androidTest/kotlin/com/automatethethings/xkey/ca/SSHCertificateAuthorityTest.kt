@@ -15,7 +15,9 @@
 package com.automatethethings.xkey.ca
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.test.core.app.ApplicationProvider
@@ -35,7 +37,10 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.math.BigInteger
+import java.security.KeyFactory
+import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
@@ -73,18 +78,7 @@ class SSHCertificateAuthorityTest {
     fun setUp() {
         authority = SSHCertificateAuthority(ApplicationProvider.getApplicationContext<Context>())
 
-        KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
-            initialize(
-                KeyGenParameterSpec.Builder(
-                    caAlias,
-                    KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
-                )
-                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
-                    .setDigests(KeyProperties.DIGEST_SHA256)
-                    .setUserAuthenticationRequired(false)
-                    .build()
-            )
-        }.generateKeyPair()
+        generateKey(caAlias)
 
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         caPublicKey = keyStore.getCertificate(caAlias).publicKey
@@ -93,6 +87,21 @@ class SSHCertificateAuthorityTest {
             .apply { initialize(ECGenParameterSpec("secp256r1")) }
             .generateKeyPair().public
     }
+
+    /** Makes a P-256 key that signs, under [alias], as the authority makes its own in the TEE. */
+    private fun generateKey(alias: String): KeyPair =
+        KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+            initialize(
+                KeyGenParameterSpec.Builder(
+                    alias,
+                    KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
+                )
+                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                    .setDigests(KeyProperties.DIGEST_SHA256)
+                    .setUserAuthenticationRequired(false)
+                    .build()
+            )
+        }.generateKeyPair()
 
     @After
     fun tearDown() {
@@ -396,6 +405,27 @@ class SSHCertificateAuthorityTest {
     // The authority's own key
     // -------------------------------------------------------------------------
 
+    /** Whether this phone holds a key in hardware, from a probe key made and deleted here. */
+    private fun phoneHoldsKeysInHardware(keyStore: KeyStore): Boolean {
+        val probeAlias = "${run}_probe"
+        try {
+            val info = KeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+                .getKeySpec(generateKey(probeAlias).private, KeyInfo::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                return info.securityLevel in listOf(
+                    KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
+                    KeyProperties.SECURITY_LEVEL_STRONGBOX,
+                    KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE
+                )
+            }
+            @Suppress("DEPRECATION")
+            return info.isInsideSecureHardware
+        } finally {
+            keyStore.deleteEntry(probeAlias)
+        }
+    }
+
+    /** In hardware the key signs both kinds; a phone that holds keys in software gets no certificate. */
     @Test
     fun byDefaultBothKindsAreSignedByTheAuthoritysOwnKey() = runBlocking {
         val ownAlias = "${run}_own"
@@ -408,7 +438,18 @@ class SSHCertificateAuthorityTest {
             alias = ownAlias,
             recordName = recordName
         )
+        val inHardware = phoneHoldsKeysInHardware(keyStore)
         try {
+            if (!inHardware) {
+                val refusal = runCatching {
+                    ownAuthority.issueUserCertificate(subjectKey, "alice@example.com", listOf("alice"))
+                }.exceptionOrNull()
+                assertTrue("a key in software must be refused, got $refusal", refusal is IllegalStateException)
+                assertFalse("the refused key is left", keyStore.containsAlias(ownAlias))
+                assertFalse("a record is left", File(context.noBackupFilesDir, recordName).exists())
+                return@runBlocking
+            }
+
             val user = ownAuthority.issueUserCertificate(subjectKey, "alice@example.com", listOf("alice"))
             val own = keyStore.getCertificate(ownAlias).publicKey
             val host = ownAuthority.issueHostCertificate(subjectKey, "server.example.com", listOf("server"))
