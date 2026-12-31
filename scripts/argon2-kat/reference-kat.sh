@@ -9,7 +9,8 @@
 #   with two calls at once, and it refuses wrong arguments;
 # - when memory or a thread cannot be had, that function answers the error,
 #   leaves the caller's array as it was, and has overwritten and given back
-#   what it held.
+#   what it held; after a thread failure the working memory is overwritten and
+#   stays mapped.
 #
 # usage: reference-kat.sh [vectors.json]
 # Needs: Linux with glibc, gcc (or CC), jq, a JDK with include/jni.h.
@@ -172,8 +173,10 @@ static struct array salt = {sizeof salt_bytes, salt_bytes};
 static struct array out = {sizeof out_bytes, out_bytes};
 
 /* The call of each kind that fails, counted from 1; 0 for none. */
-static struct faults { int map, thread, callocs, mallocs, read; } fail, calls;
+static struct faults { int map, thread, join, callocs, mallocs, read; } fail, calls;
 static int mapped, dirty, exception;
+static unsigned char *mapping;
+static size_t mapping_length;
 static size_t sizes[8];
 static void *blocks[8];
 
@@ -183,14 +186,20 @@ void *__real_malloc(size_t);
 void *__real_calloc(size_t, size_t);
 void __real_free(void *);
 int __real_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
+int __real_pthread_join(pthread_t, void **);
 
 void *__wrap_mmap(void *at, size_t n, int prot, int flags, int fd, off_t offset) {
     if (++calls.map == fail.map) { errno = ENOMEM; return MAP_FAILED; }
     mapped++;
-    return __real_mmap(at, n, prot, flags, fd, offset);
+    mapping = __real_mmap(at, n, prot, flags, fd, offset);
+    mapping_length = n;
+    return mapping;
+}
+static void look_at(const unsigned char *memory, size_t n) {
+    for (size_t i = 0; i < n; i++) dirty |= memory[i];
 }
 int __wrap_munmap(void *at, size_t n) {
-    for (size_t i = 0; i < n; i++) dirty |= ((unsigned char *)at)[i];
+    look_at(at, n);
     mapped--;
     return __real_munmap(at, n);
 }
@@ -215,6 +224,11 @@ void __wrap_free(void *block) {
 }
 int __wrap_pthread_create(pthread_t *t, const pthread_attr_t *a, void *(*f)(void *), void *x) {
     return ++calls.thread == fail.thread ? EAGAIN : __real_pthread_create(t, a, f, x);
+}
+/* The thread has ended all the same, so that nothing here depends on its speed. */
+int __wrap_pthread_join(pthread_t t, void **value) {
+    int answer = __real_pthread_join(t, value);
+    return ++calls.join == fail.join ? ESRCH : answer;
 }
 
 static jsize JNICALL length_of(JNIEnv *env, jarray a) { (void)env; return ((struct array *)a)->length; }
@@ -251,10 +265,17 @@ static int run(const char *name, struct faults faults, int want) {
     int kept = 0;
     for (int i = 0; i < 8; i++) { kept += blocks[i] != NULL; blocks[i] = NULL; }
     int written = memcmp(before, out_bytes, sizeof before) != 0;
-    int ok = answer == want && !dirty && !mapped && !kept && written == (want == 0);
+    /* After a thread failure the working memory is still there, overwritten. */
+    int want_mapped = want == -33;
+    int still_mapped = mapped;
+    if (still_mapped) {
+        look_at(mapping, mapping_length);
+        __real_munmap(mapping, mapping_length);
+    }
+    int ok = answer == want && !dirty && still_mapped == want_mapped && !kept && written == (want == 0);
     printf("%s jni %s: answer %d", ok ? "ok  " : "FAIL", name, answer);
-    if (!ok) printf(", not %d; memory not overwritten %d, not given back %d, hash written %d",
-                    want, dirty != 0, mapped + kept, written);
+    if (!ok) printf(", not %d; memory not overwritten %d, still mapped %d, not %d, not given back %d, hash written %d",
+                    want, dirty != 0, still_mapped, want_mapped, kept, written);
     printf("\n");
     return !ok;
 }
@@ -270,12 +291,13 @@ int main(void) {
     bad |= run("first thread not started", (struct faults){.thread = 1}, -33);
     bad |= run("fourth thread not started", (struct faults){.thread = 4}, -33);
     bad |= run("a thread of the last pass not started", (struct faults){.thread = 46}, -33);
+    bad |= run("fourth thread not waited for", (struct faults){.join = 4}, -33);
     bad |= run("exception while the input is read", (struct faults){.read = 2}, -22);
     return bad;
 }
 EOF
 "${glue[@]}" "$work/faults.c" "$cpp/argon2_jni.c" "$work"/obj/*.o -o "$work/faults" \
-    -Wl,--wrap=mmap,--wrap=munmap,--wrap=malloc,--wrap=calloc,--wrap=free,--wrap=pthread_create
+    -Wl,--wrap=mmap,--wrap=munmap,--wrap=malloc,--wrap=calloc,--wrap=free,--wrap=pthread_create,--wrap=pthread_join
 "$work/faults" || failed=1
 
 [ "$failed" -eq 0 ] || fail "the Argon2 source did not pass (see FAIL above)"
