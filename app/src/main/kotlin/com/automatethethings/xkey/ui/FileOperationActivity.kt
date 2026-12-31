@@ -1024,18 +1024,21 @@ class FileOperationActivity : AppCompatActivity() {
 
                 if (MediaHasher.isJpegUri(contentResolver, uri)) {
                     // Copy to a staging file, write EXIF, then copy back. The JPEG
-                    // type makes it a .jpg, so the EXIF write lands in it.
-                    val tempFile = staging.stage(fileName, MediaHasher.JPEG_MIME_TYPE) { staged ->
-                        contentResolver.openInputStream(uri)?.use { input ->
-                            FileOutputStream(staged).use { output ->
-                                input.copyTo(output)
-                            }
-                        } ?: throw IllegalStateException("Cannot open input file")
-                        XmpMetadataHelper.writeSignature(staged.absolutePath, cad)
-                    }
+                    // type makes it a .jpg, so the EXIF write lands in it. The lock
+                    // keeps a co-signature being added from writing the old data back.
+                    XmpMetadataHelper.withContentLock(hashHex) {
+                        val tempFile = staging.stage(fileName, MediaHasher.JPEG_MIME_TYPE) { staged ->
+                            contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(staged).use { output ->
+                                    input.copyTo(output)
+                                }
+                            } ?: throw IllegalStateException("Cannot open input file")
+                            XmpMetadataHelper.writeSignature(staged.absolutePath, cad)
+                        }
 
-                    // Copy the signed staging file back to the original URI
-                    staging.deliverTo(tempFile) { contentResolver.openOutputStream(uri) }
+                        // Copy the signed staging file back to the original URI
+                        staging.deliverTo(tempFile) { contentResolver.openOutputStream(uri) }
+                    }
 
                     // Record usage and audit
                     recordUsage(key.keyId)
