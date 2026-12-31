@@ -22,8 +22,10 @@ import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothProfile
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.lock.appSealed
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.Response
@@ -37,6 +39,7 @@ import com.automatethethings.xkey.remote.ShareSession
 import com.automatethethings.xkey.remote.SharedKeyStore
 import com.automatethethings.xkey.remote.sendOnBoundSession
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
+import com.automatethethings.xkey.settings.PairedDeviceRemovalListener
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
@@ -59,8 +62,13 @@ import java.lang.reflect.InvocationTargetException
 import java.security.SecureRandom
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,6 +111,7 @@ class GattServerReconnectTest {
         const val TIMEOUT_MS = 5_000L
         const val LINK_MTU = 247
         const val SHARE_TIMEOUT_MS = 1_000L
+        const val HELD_MS = 300L
         const val PEM = "-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----\n"
         const val BACKUP_ID = 42L
         val BACKUP_REQUEST = """{"jsonrpc":"2.0","id":$BACKUP_ID,"method":"remote.backup.create","params":{}}"""
@@ -668,6 +677,190 @@ class GattServerReconnectTest {
     }
 
     /**
+     * The user approved the old session, and the approval passed its last
+     * check when the link restarted and another desktop paired on it. The old
+     * approval then takes no effect: it writes no record, and the new
+     * desktop's record, which has the same BLE address, its confirmation and
+     * its key in the request handler all stay.
+     */
+    @Test
+    fun anApprovalOvertakenByANewSessionChangesNothingOfIt() = runBlocking<Unit> {
+        val asked = AtomicBoolean()
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } coAnswers {
+            asked.set(true)
+            true
+        }
+        mockkStatic("com.automatethethings.xkey.lock.AppSealStateKt")
+        // Asked after the approval and before it takes effect: the first
+        // approval waits here, the later ones pass.
+        every { appSealed() } answers {
+            if (asked.get() && held.count > 0) {
+                held.countDown()
+                release.await(TIMEOUT_MS * 2, TimeUnit.MILLISECONDS)
+            }
+            false
+        }
+        val approvals = CopyOnWriteArrayList<String?>()
+        every { requestHandler.setConnectedDevicePublicKeyHex(any()) } answers { approvals.add(firstArg()) }
+        val fragments = captureFragments()
+        openLink()
+        val old = NoiseInitiatorSession(randomKey())
+        val oldHex = old.getLocalStaticPublicKey().hex()
+        handshakeOnLink(old, fragments)
+        writeOnLink(old.encrypt(pairingConfirm(oldHex)))
+        assertTrue("the old approval is held", held.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+        val oldRequests = getField<ConcurrentHashMap<Job, NoiseSession>>("requestJobs").keys.toList()
+        assertEquals("the old approval still runs", 1, oldRequests.size)
+
+        val desktop = NoiseInitiatorSession(randomKey())
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+        handshakeOnLink(desktop, fragments)
+        val answer = requestOnLink(desktop, pairingConfirm(keyHex), fragments)
+        assertEquals(true, answer.getJSONObject("result").getBoolean("confirmed"))
+        val session = getField<NoiseSession>("noiseSession")
+
+        release.countDown()
+        withTimeout(TIMEOUT_MS) { oldRequests.forEach { it.join() } }
+
+        assertFalse("the old approval writes no record", repo.isDeviceKnown(oldHex))
+        assertTrue("the new desktop stays paired", repo.isDeviceKnown(keyHex))
+        assertSame("the new session goes on", session, getField<NoiseSession>("noiseSession"))
+        assertEquals(true, getField<Boolean>("pairingConfirmed"))
+        assertEquals("the handler knows the new desktop", keyHex, approvals.last())
+        assertFalse("the handler never hears of the old one", oldHex in approvals)
+        verify(exactly = 0) { AuditLogger.logPairingApproved(oldHex, any(), any()) }
+        verify(exactly = 0) { gatt.cancelConnection(any()) }
+    }
+
+    /**
+     * A new program's identity message that arrives while an approval is
+     * being written waits for it: the approval takes effect whole or not at
+     * all, and the new session starts after it, unconfirmed.
+     */
+    @Test
+    fun aNewSessionWaitsForAnApprovalThatIsBeingWritten() = runBlocking<Unit> {
+        val hold = AtomicBoolean()
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val store = InMemorySharedPreferences()
+        repo = PairedDeviceRepository(object : SharedPreferences by store {
+            override fun edit(): SharedPreferences.Editor {
+                if (hold.compareAndSet(true, false)) {
+                    held.countDown()
+                    release.await(TIMEOUT_MS * 2, TimeUnit.MILLISECONDS)
+                }
+                return store.edit()
+            }
+        })
+        rebuildServer()
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns true
+        val fragments = captureFragments()
+        openLink()
+        val old = NoiseInitiatorSession(randomKey())
+        val oldHex = old.getLocalStaticPublicKey().hex()
+        handshakeOnLink(old, fragments)
+        val oldSession = getField<NoiseSession>("noiseSession")
+        hold.set(true)
+        writeOnLink(old.encrypt(pairingConfirm(oldHex)))
+        assertTrue("the approval is being written", held.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+        val desktop = NoiseInitiatorSession(randomKey())
+        val answered = reassemble(fragments).size
+        writeOnLink(identityOf(desktop))
+        Thread.sleep(HELD_MS)
+        val meanwhile = getField<NoiseSession?>("noiseSession")
+        release.countDown()
+        assertSame("the old session is not replaced meanwhile", oldSession, meanwhile)
+
+        eventually("a new session has started") {
+            getField<NoiseSession?>("noiseSession").let { it != null && it !== oldSession }
+        }
+        eventually("the new session answers the identity") {
+            reassemble(fragments).drop(answered).any { it.contentEquals(byteArrayOf(0x00)) }
+        }
+        assertEquals("the new session is unconfirmed", false, getField<Boolean>("pairingConfirmed"))
+        assertTrue("the approval took effect whole", repo.isDeviceKnown(oldHex))
+    }
+
+    /**
+     * Unpairing wins over an approval that is being written, also when it
+     * comes from inside that step: here the record the pairing replaces is
+     * reported as removed, and whoever hears of it unpairs the new desktop.
+     */
+    @Test
+    fun anUnpairingFromInsideTheApprovalWins() = runBlocking<Unit> {
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns true
+        val desktop = NoiseInitiatorSession(randomKey())
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+        val replacedHex = randomKey().hex()
+        repo.addDevice(replacedHex, "replaced", ADDRESS)
+        val unpairs = PairedDeviceRemovalListener { if (it == replacedHex) repo.removeDevice(keyHex) }
+        PairedDeviceRepository.addRemovalListener(unpairs)
+        try {
+            val fragments = captureFragments()
+            openLink()
+            handshakeOnLink(desktop, fragments)
+            val answered = reassemble(fragments).size
+
+            writeOnLink(desktop.encrypt(pairingConfirm(keyHex)))
+
+            verify(timeout = TIMEOUT_MS) { gatt.cancelConnection(device) }
+            assertFalse("the record is gone", repo.isDeviceKnown(keyHex))
+            assertEquals("the session is unconfirmed", false, getField<Boolean>("pairingConfirmed"))
+            assertEquals("nothing is confirmed to the desktop", answered, reassemble(fragments).size)
+            verify(exactly = 0) { requestHandler.setConnectedDevicePublicKeyHex(keyHex) }
+        } finally {
+            PairedDeviceRepository.removeRemovalListener(unpairs)
+        }
+    }
+
+    /**
+     * The removal took the record out just before the approval wrote it, and
+     * the server hears of the removal only afterwards: the record the
+     * approval wrote is taken back and the session ends.
+     */
+    @Test
+    fun anUnpairingHeardOfAfterTheApprovalTakesTheRecordBack() = runBlocking<Unit> {
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns true
+        val desktop = NoiseInitiatorSession(randomKey())
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+        val removed = CountDownLatch(1)
+        val tell = CountDownLatch(1)
+        val first = AtomicBoolean(true)
+        val slow = PairedDeviceRemovalListener {
+            if (it == keyHex && first.compareAndSet(true, false)) {
+                removed.countDown()
+                tell.await(TIMEOUT_MS * 2, TimeUnit.MILLISECONDS)
+            }
+        }
+        // Listeners are told in the order they were added: this one, then the server.
+        PairedDeviceRepository.addRemovalListener(slow)
+        try {
+            rebuildServer()
+            val fragments = captureFragments()
+            openLink()
+            handshakeOnLink(desktop, fragments)
+            val removal = thread { repo.removeDevice(keyHex) }
+            assertTrue(removed.await(TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            val answer = requestOnLink(desktop, pairingConfirm(keyHex), fragments)
+            assertEquals(true, answer.getJSONObject("result").getBoolean("confirmed"))
+
+            tell.countDown()
+            removal.join(TIMEOUT_MS)
+
+            assertFalse("the removal came through", removal.isAlive)
+            assertFalse("the record is gone", repo.isDeviceKnown(keyHex))
+            assertEquals("the session is unconfirmed", false, getField<Boolean>("pairingConfirmed"))
+            verify(timeout = TIMEOUT_MS) { gatt.cancelConnection(device) }
+        } finally {
+            tell.countDown()
+            PairedDeviceRepository.removeRemovalListener(slow)
+        }
+    }
+
+    /**
      * The old program turned notifications off as it ended. The new session
      * answers once the new program has turned them on again.
      */
@@ -1029,6 +1222,20 @@ class GattServerReconnectTest {
             pairingCallback = callback,
             pairedDeviceRepository = repo,
             trustedComputingSettingsRepository = trustedComputing
+        )
+        setField("gattServer", gatt)
+        setField("responseCharacteristic", mockk<BluetoothGattCharacteristic>(relaxed = true))
+    }
+
+    /** Replaces [server] by one built after [repo] or a removal listener was set up. */
+    private fun rebuildServer() {
+        server.destroy()
+        server = GattServer(
+            context,
+            requestHandler,
+            messageRouter = router,
+            pairingCallback = callback,
+            pairedDeviceRepository = repo
         )
         setField("gattServer", gatt)
         setField("responseCharacteristic", mockk<BluetoothGattCharacteristic>(relaxed = true))
