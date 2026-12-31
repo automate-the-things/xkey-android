@@ -185,7 +185,7 @@ class DeviceAttestationKey internal constructor(private val alias: String) {
      */
     private fun generate(): List<X509Certificate> {
         val spec = {
-            KeyGenParameterSpec.Builder(alias,KeyProperties.PURPOSE_SIGN)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec(EC_CURVE))
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .setAttestationChallenge(AttestTranscript.GENESIS_CHALLENGE)
