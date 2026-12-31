@@ -177,14 +177,14 @@ class KeystoreManagerScreenLockSignTest {
 
     @Test
     fun `a biometric-only key keeps the biometric-only prompt`() {
-        sign(manager { keyInfo(validity = 0, types = BIOMETRIC) }, allowDeviceCredential = true)
+        assertSigned(sign(manager { keyInfo(validity = 0, types = BIOMETRIC) }, allowDeviceCredential = true))
         assertEquals(listOf(CRYPTO to false), prompts)
 
         for (required in listOf(true, false)) {
-            prompts.clear()
+            forgetLastRun()
             refuseUntilPrompted()
             val validity = if (required) 5 else 0
-            sign(manager { keyInfo(validity, BIOMETRIC, required) }, allowDeviceCredential = true)
+            assertSigned(sign(manager { keyInfo(validity, BIOMETRIC, required) }, allowDeviceCredential = true))
             assertEquals("validity $validity", listOf(WINDOW to false), prompts)
         }
     }
@@ -192,7 +192,7 @@ class KeystoreManagerScreenLockSignTest {
     @Test
     fun `a key whose KeyInfo cannot be read keeps the biometric-only prompt`() {
         refuseUntilPrompted()
-        sign(manager { throw IllegalStateException("no KeyInfo") }, allowDeviceCredential = true)
+        assertSigned(sign(manager { throw IllegalStateException("no KeyInfo") }, allowDeviceCredential = true))
 
         assertEquals(listOf(WINDOW to false), prompts)
     }
@@ -200,18 +200,18 @@ class KeystoreManagerScreenLockSignTest {
     @Test
     fun `an API level below 30 keeps the biometric-only prompt`() {
         // The strict KeyInfo has no authentication types: reading them would fail the case.
-        sign(manager(sdkInt = 29) { keyInfo(validity = 0, types = null) }, allowDeviceCredential = true)
+        assertSigned(sign(manager(sdkInt = 29) { keyInfo(validity = 0, types = null) }, allowDeviceCredential = true))
         assertEquals(listOf(CRYPTO to false), prompts)
 
-        prompts.clear()
+        forgetLastRun()
         refuseUntilPrompted()
-        sign(manager(sdkInt = 29) { keyInfo(validity = 5, types = null) }, allowDeviceCredential = true)
+        assertSigned(sign(manager(sdkInt = 29) { keyInfo(validity = 5, types = null) }, allowDeviceCredential = true))
         assertEquals(listOf(WINDOW to false), prompts)
 
         // Even types that name the screen lock do not count there.
-        prompts.clear()
+        forgetLastRun()
         refuseUntilPrompted()
-        sign(manager(sdkInt = 29) { keyInfo(validity = 5, types = BOTH) }, allowDeviceCredential = true)
+        assertSigned(sign(manager(sdkInt = 29) { keyInfo(validity = 5, types = BOTH) }, allowDeviceCredential = true))
         assertEquals(listOf(WINDOW to false), prompts)
     }
 
@@ -221,7 +221,7 @@ class KeystoreManagerScreenLockSignTest {
         assertSigned(runBlocking { perUse.sign(CREDENTIAL_ID, UserKeyKind.CREDENTIAL, data, biometricHelper) })
         assertEquals(listOf(CRYPTO to false), prompts)
 
-        prompts.clear()
+        forgetLastRun()
         refuseUntilPrompted()
         val timeWindow = manager { keyInfo(validity = 5, types = BOTH) }
         assertSigned(runBlocking { timeWindow.sign(CREDENTIAL_ID, UserKeyKind.CREDENTIAL, data, biometricHelper) })
@@ -233,7 +233,7 @@ class KeystoreManagerScreenLockSignTest {
         assertSigned(signApproved(manager { keyInfo(validity = 0, types = BOTH) }))
         assertEquals(listOf(CRYPTO to false), prompts)
 
-        prompts.clear()
+        forgetLastRun()
         refuseUntilPrompted()
         assertSigned(signApproved(manager { keyInfo(validity = 5, types = BOTH) }))
         assertEquals(listOf(WINDOW to false), prompts)
@@ -250,6 +250,13 @@ class KeystoreManagerScreenLockSignTest {
         manager.signApprovedWithPrompt(
             ALIAS, publicKeyDer, data, JCA, biometricHelper, "Sign File", "Verify"
         )
+    }
+
+    /** Before a case signs again: what it checks next comes from the next run alone. */
+    private fun forgetLastRun() {
+        prompts.clear()
+        prompted.clear()
+        made.clear()
     }
 
     /**

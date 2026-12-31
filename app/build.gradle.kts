@@ -1,3 +1,6 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
 import java.util.Properties
 import org.cyclonedx.model.Component
 import org.cyclonedx.model.ExternalReference
@@ -90,6 +93,7 @@ val releaseVersion: Pair<String, Int>? = run {
 android {
     namespace = "com.automatethethings.xkey"
     compileSdk = 37
+    ndkVersion = libs.versions.ndk.get()
 
     defaultConfig {
         applicationId = "com.automatethethings.xkey"
@@ -103,6 +107,24 @@ android {
 
         // Keeps a real phone awake and animation-free for the run and restores it after.
         testInstrumentationRunner = "com.automatethethings.xkey.XKeyTestRunner"
+
+        externalNativeBuild {
+            cmake {
+                // C only, so no C++ runtime library in the APK.
+                arguments += "-DANDROID_STL=none"
+                abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+            }
+        }
+    }
+
+    // The Argon2 reference implementation and its JNI function.
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = libs.versions.cmake.get()
+            // The default, app/.cxx, is outside the ignored build folder.
+            buildStagingDirectory = layout.buildDirectory.dir("cxx").get().asFile
+        }
     }
 
     signingConfigs {
@@ -162,6 +184,12 @@ android {
     // 0.8.14); the report tasks below read the data with jacoco.toolVersion.
     testCoverage {
         jacocoVersion = libs.versions.jacoco.get()
+    }
+
+    // Helpers the unit tests and the instrumented tests share, so that a unit
+    // test can check what the instrumented tests rely on.
+    sourceSets {
+        listOf("test", "androidTest").forEach { getByName(it).kotlin.directories.add("src/sharedTest/kotlin") }
     }
 
     // Robolectric tests start the real activities, which read the app's
@@ -485,6 +513,54 @@ tasks.register<JacocoReport>("coverageReportWithDevice") {
     }
 }
 
+/**
+ * Compares the Argon2 reference implementation with its SHA256SUMS, both ways: a
+ * file that differs, one that is missing and one the list does not name each fail
+ * the build. The files are the publisher's, byte for byte (docs/development.md).
+ */
+abstract class CheckArgon2Source : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val sourceDirectory: DirectoryProperty
+
+    @TaskAction
+    fun compare() {
+        val folder = sourceDirectory.get().asFile
+        val listed = folder.resolve("SHA256SUMS").readLines().associate { line ->
+            val match = Regex("([0-9a-f]{64})  (.+)").matchEntire(line)
+                ?: throw GradleException("$folder/SHA256SUMS has a line that is not from sha256sum: $line")
+            match.groupValues[2] to match.groupValues[1]
+        }
+        val present = folder.walkTopDown().filter { !it.isDirectory }
+            .map { it.relativeTo(folder).invariantSeparatorsPath }
+            .filter { it != "SHA256SUMS" }
+            .toSet()
+        val problems = (listed.keys - present).map { "$it is missing" } +
+            (present - listed.keys).map { "$it is not in SHA256SUMS" } +
+            (present intersect listed.keys).filter { name ->
+                val digest = MessageDigest.getInstance("SHA-256").digest(folder.resolve(name).readBytes())
+                digest.joinToString("") { "%02x".format(it) } != listed[name]
+            }.map { "$it differs from its SHA-256 in SHA256SUMS" }
+        if (listed.isEmpty() || problems.isNotEmpty()) {
+            throw GradleException(
+                "The Argon2 source in $folder is not the published one:\n" +
+                    problems.sorted().ifEmpty { listOf("SHA256SUMS names no file") }
+                        .joinToString("\n") { "  $it" }
+            )
+        }
+    }
+}
+
+// It has no output, so it runs in every build, before anything is compiled.
+val checkArgon2Source = tasks.register<CheckArgon2Source>("checkArgon2Source") {
+    group = "verification"
+    description = "Compares the Argon2 reference source with its SHA256SUMS."
+    sourceDirectory = layout.projectDirectory.dir("src/main/cpp/argon2")
+}
+tasks.matching {
+    it.name == "preBuild" || it.name.startsWith("configureCMake") || it.name.startsWith("buildCMake")
+}.configureEach { dependsOn(checkArgon2Source) }
+
 // `make sbom`: the CycloneDX JSON SBOM of what the release APK ships, read from
 // the resolved releaseRuntimeClasspath; no test, kapt, lint or plugin dependency.
 tasks.cyclonedxDirectBom {
@@ -504,6 +580,42 @@ tasks.cyclonedxDirectBom {
     )
     jsonOutput = layout.buildDirectory.file("reports/sbom/xkey-release.cdx.json")
     xmlOutput.convention(null as RegularFile?)
+
+    // The plugin sees Gradle dependencies only. The Argon2 reference implementation
+    // is compiled from src/main/cpp/argon2, so its entry is added here; the digest
+    // is that of SHA256SUMS, which covers every file.
+    val sums = layout.projectDirectory.file("src/main/cpp/argon2/SHA256SUMS").asFile
+    val sbom = jsonOutput
+    inputs.file(sums).withPropertyName("argon2Sums").withPathSensitivity(PathSensitivity.NONE)
+    doLast {
+        val purl = "pkg:github/P-H-C/phc-winner-argon2@20190702"
+        val digest = MessageDigest.getInstance("SHA-256").digest(sums.readBytes())
+            .joinToString("") { "%02x".format(it) }
+        val file = sbom.get().asFile
+        val bom = LinkedHashMap<Any?, Any?>(JsonSlurper().parse(file) as Map<*, *>)
+        val component = linkedMapOf(
+            "type" to "library",
+            "bom-ref" to purl,
+            "group" to "P-H-C",
+            "name" to "phc-winner-argon2",
+            "version" to "20190702",
+            "hashes" to listOf(mapOf("alg" to "SHA-256", "content" to digest)),
+            "licenses" to listOf(mapOf("license" to mapOf("id" to "Apache-2.0"))),
+            "purl" to purl,
+            "properties" to listOf(
+                mapOf("name" to "xkey:source:commit", "value" to "62358ba2123abd17fccf2a108a301d4b52c01a7c"),
+                mapOf("name" to "xkey:source:digest-of", "value" to "app/src/main/cpp/argon2/SHA256SUMS")
+            )
+        )
+        bom["components"] = (bom["components"] as List<*>) + component
+
+        val app = ((bom["metadata"] as Map<*, *>)["component"] as Map<*, *>)["bom-ref"]
+        val (ofApp, others) = (bom["dependencies"] as List<*>).map { it as Map<*, *> }.partition { it["ref"] == app }
+        val direct = ofApp.single()["dependsOn"] as List<*>
+        bom["dependencies"] = listOf(linkedMapOf("ref" to app, "dependsOn" to direct + purl)) + others +
+            linkedMapOf("ref" to purl, "dependsOn" to emptyList<String>())
+        file.writeText(JsonOutput.prettyPrint(JsonOutput.toJson(bom)) + "\n")
+    }
 }
 
 // Refuse to produce an unsigned release artifact. Without this the release tasks

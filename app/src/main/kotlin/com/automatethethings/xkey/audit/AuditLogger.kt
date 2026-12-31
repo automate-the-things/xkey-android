@@ -913,7 +913,7 @@ object AuditLogger {
     suspend fun editAuditedSetting(
         dataStore: DataStore<Preferences>,
         settingName: String,
-        transform: (MutablePreferences) -> SettingChange?
+        transform: suspend (MutablePreferences) -> SettingChange?
     ) {
         editAuditedSettings(dataStore) { preferences ->
             listOfNotNull(transform(preferences)?.let { settingName to it })
@@ -928,10 +928,11 @@ object AuditLogger {
      *
      * @param dataStore The settings DataStore to write.
      * @param transform Applies the write and returns the setting names and changes to audit.
+     *   It runs inside the edit and may suspend, never on this [dataStore] itself.
      */
     suspend fun editAuditedSettings(
         dataStore: DataStore<Preferences>,
-        transform: (MutablePreferences) -> List<Pair<String, SettingChange>>
+        transform: suspend (MutablePreferences) -> List<Pair<String, SettingChange>>
     ) {
         withContext(NonCancellable) {
             var changes: List<Pair<String, SettingChange>> = emptyList()

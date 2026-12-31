@@ -23,6 +23,7 @@ import io.mockk.mockkObject
 import org.json.JSONException
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -34,6 +35,11 @@ import org.junit.rules.TemporaryFolder
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * On API 30+ the app may not write to a camera's files, so the automatic
@@ -41,6 +47,11 @@ import java.io.IOException
  * kept where verification still finds it, never dropped with a log line.
  */
 class PrivateSignatureStoreTest {
+    private companion object {
+        /** The longest a test waits for another thread, in seconds. */
+        const val WAIT_S = 60L
+    }
+
     @get:Rule
     val releaseMocks = ReleaseMocks()
 
@@ -129,6 +140,71 @@ class PrivateSignatureStoreTest {
             fail("a non-hex key must be refused")
         } catch (_: IllegalArgumentException) {
         }
+    }
+
+    // --- writes at the same time ----------------------------------------
+
+    /** Two writers replace one entry again and again; each round starts them together. */
+    @Test
+    fun `writes at the same time each store a whole entry and leave no temporary file`() {
+        val rounds = 200
+        val hash = data().contentHash
+        val dir = File(tempFolder.root, "created-by-the-first-write")
+        val store = PrivateSignatureStore(dir)
+        // Of different lengths, so that a mix of the two cannot be read as one of them.
+        val versions = listOf(20_000, 60_000).map { size ->
+            data().run { copy(signatures = signatures.map { it.copy(value = "s".repeat(size)) }) }
+        }
+        val together = CyclicBarrier(versions.size + 1)
+        val refused = ConcurrentLinkedQueue<String>()
+        val writers = Executors.newFixedThreadPool(versions.size)
+        try {
+            versions.forEach { version ->
+                writers.execute {
+                    repeat(rounds) {
+                        together.await(WAIT_S, TimeUnit.SECONDS)
+                        runCatching { store.put(version) }.onFailure { refused += "$it, cause: ${it.cause}" }
+                        together.await(WAIT_S, TimeUnit.SECONDS)
+                    }
+                }
+            }
+            repeat(rounds) {
+                together.await(WAIT_S, TimeUnit.SECONDS)
+                together.await(WAIT_S, TimeUnit.SECONDS)
+                assertEquals("a write was refused", emptyList<String>(), refused.toList())
+                assertTrue("the entry is neither of the two", store.get(hash) in versions)
+                assertEquals("only the entry is left", listOf("$hash.json"), dir.list()!!.toList())
+            }
+        } finally {
+            writers.shutdownNow()
+        }
+    }
+
+    @Test
+    fun `a refused write leaves no temporary file`() {
+        val inTheWay = File(storeDir, "${data().contentHash}.json/entry")
+        assertTrue(inTheWay.mkdirs())
+
+        assertThrows(IOException::class.java) { XmpMetadataHelper.privateStore!!.put(data()) }
+
+        assertEquals(listOf("${data().contentHash}.json"), storeDir.list()!!.toList())
+        assertTrue("what was in the way is still there", inTheWay.isDirectory)
+    }
+
+    @Test
+    fun `a content hash in upper case has the same lock, and its holder may take it again`() {
+        val hash = data().contentHash
+        val entered = CountDownLatch(1)
+        val other = Thread { XmpMetadataHelper.withContentLock(hash.uppercase()) { entered.countDown() } }
+
+        XmpMetadataHelper.withContentLock(hash) {
+            other.start()
+            assertFalse("two threads hold the lock", entered.await(300, TimeUnit.MILLISECONDS))
+            XmpMetadataHelper.persistSignature(data()) { throw IOException("open failed: EACCES") }
+        }
+
+        assertTrue("the lock was not given back", entered.await(WAIT_S, TimeUnit.SECONDS))
+        assertEquals(data(), XmpMetadataHelper.privateStore!!.get(hash))
     }
 
     @Test

@@ -63,6 +63,8 @@ class SessionLengthSettingUiTest {
 
     @After
     fun tearDown() {
+        // A policy file that is gone while its key store record stays reads as unreadable.
+        FakeAndroidKeyStore.clear()
         removePolicy()
         store(BiometricSettingsData.DEFAULT)
         XKeyDatabase.closeAndClear()
@@ -213,6 +215,24 @@ class SessionLengthSettingUiTest {
         onSettings { assertEquals("2 hours", list(it).selectedItem) }
         removePolicy()
         assertEquals("the user's own choice is not rewritten", seconds, storedLength())
+    }
+
+    @Test
+    fun aLimitOfSecondsIsShownAsTheLength() = assertLimitIsTheLength("90s", "90 seconds")
+
+    @Test
+    fun aLimitOfTwoMinutesIsShownAsTheLength() = assertLimitIsTheLength("2m", "2 minutes")
+
+    private fun assertLimitIsTheLength(limit: String, entry: String) {
+        storeSession(3600)
+        storeLimit(limit)
+        onSettings { activity ->
+            assertTrue("the list is shown", isShown(activity))
+            assertEquals(listOf(entry) + offered, entries(list(activity)))
+            assertEquals(entry, list(activity).selectedItem)
+        }
+        removePolicy()
+        assertEquals("the user's own choice is not rewritten", 3600, storedLength())
     }
 
     @Test

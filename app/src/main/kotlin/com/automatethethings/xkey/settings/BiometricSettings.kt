@@ -18,7 +18,6 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
-import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -219,9 +218,8 @@ public enum class AuthTimeWindow(public val seconds: Int) {
  * The lengths offered for one [BiometricAuthMode.PER_SESSION] approval.
  *
  * No length at all, null in [BiometricSettingsData.sessionLengthSeconds],
- * means the approval ends only when the desktop disconnects. The shortest
- * length is the window a key made in this mode gets, so a session is never
- * shorter than its keys' window.
+ * means the approval ends only when the desktop disconnects. An enterprise
+ * limit can make a session shorter than any of these.
  *
  * @property seconds The length in seconds.
  */
@@ -309,7 +307,14 @@ public data class BiometricSettingsData(
      * from the user verification, or null for "until the desktop
      * disconnects". The disconnect ends the approval in either case.
      */
-    val sessionLengthSeconds: Int? = null
+    val sessionLengthSeconds: Int? = null,
+    /**
+     * The enterprise limit on a session in seconds, set when it is shorter
+     * than [SessionLength.MINUTES_5], else null. Only the policy sets it, on
+     * the settings [BiometricSettingsRepository.settingsFlow] reports; it is
+     * never stored.
+     */
+    val sessionLimitSeconds: Int? = null
 ) {
     /**
      * Indicates whether biometric authentication is enabled.
@@ -327,14 +332,19 @@ public data class BiometricSettingsData(
         get() = AuthTimeWindow.clampSeconds(timeWindowSeconds)
 
     /**
-     * The session length in seconds, at least [SessionLength.MINUTES_5], or
-     * null for "until the desktop disconnects"; read this, never
-     * [sessionLengthSeconds]. It has no upper bound of its own: a stored
-     * length is clamped to [SessionLength.HOURS_8] when it is read, and an
-     * enterprise limit past that is a session's length when the user chose none.
+     * The session length in seconds, or null for "until the desktop
+     * disconnects"; read this, never [sessionLengthSeconds]. A chosen length
+     * counts as at least [SessionLength.MINUTES_5]; only [sessionLimitSeconds]
+     * makes it shorter. It has no upper bound of its own: a stored length is
+     * clamped to [SessionLength.HOURS_8] when it is read, and an enterprise
+     * limit past that is a session's length when the user chose none.
      */
     val effectiveSessionLengthSeconds: Int?
-        get() = sessionLengthSeconds?.coerceAtLeast(SessionLength.MINUTES_5.seconds)
+        get() {
+            val chosen = sessionLengthSeconds?.coerceAtLeast(SessionLength.MINUTES_5.seconds)
+            val limit = sessionLimitSeconds ?: return chosen
+            return minOf(chosen ?: limit, limit)
+        }
 
     /**
      * Get the [AuthTimeWindow] enum value matching [timeWindowSeconds].
@@ -472,44 +482,28 @@ public class BiometricSettingsRepository internal constructor(
     /**
      * Update all biometric settings at once.
      *
-     * The enterprise policy does not refuse this write: it stores the user's
-     * values, and [settingsFlow] still applies the policy when they are read.
+     * The enterprise policy refuses only a changed session length, by the rule
+     * of [updateSessionLength]. The other values are stored as the user's, and
+     * [settingsFlow] still applies the policy when they are read.
      *
      * @param settings The new settings to persist.
+     * @throws PolicyLockedException when the session length differs from the
+     *   stored one and [updateSessionLength] would refuse it; no field is
+     *   stored.
      */
     public suspend fun updateSettings(settings: BiometricSettingsData) {
-        AuditLogger.editAuditedSettings(dataStore) { preferences ->
+        editUnderPolicy { preferences, current ->
             val old = mapPreferencesToSettings(preferences)
+            if (settings.sessionLengthSeconds != old.sessionLengthSeconds) {
+                refuseLongerSession(current, old.sessionLengthSeconds, settings.sessionLengthSeconds)
+            }
             preferences[KEY_UV_POLICY] = settings.uvPolicy.name
             preferences[KEY_AUTH_MODE] = settings.authMode.name
             preferences[KEY_TIME_WINDOW_SECONDS] = settings.timeWindowSeconds
             preferences[KEY_ATTESTATION_BIOMETRIC_POLICY] = settings.attestationBiometricPolicy.name
             preferences[KEY_STRICT_USER_VERIFICATION] = settings.strictUserVerification
             storeSessionLength(preferences, settings.sessionLengthSeconds)
-            listOfNotNull(
-                AuditLogger.changeOf("userVerificationPolicy", old.uvPolicy.name, settings.uvPolicy.name),
-                AuditLogger.changeOf("authMode", old.authMode.name, settings.authMode.name),
-                AuditLogger.changeOf(
-                    "timeWindowSeconds",
-                    old.timeWindowSeconds.toString(),
-                    settings.timeWindowSeconds.toString()
-                ),
-                AuditLogger.changeOf(
-                    "attestationBiometricPolicy",
-                    old.attestationBiometricPolicy.name,
-                    settings.attestationBiometricPolicy.name
-                ),
-                AuditLogger.changeOf(
-                    "strictUserVerification",
-                    old.strictUserVerification.toString(),
-                    settings.strictUserVerification.toString()
-                ),
-                AuditLogger.changeOf(
-                    AUDIT_SESSION_LENGTH,
-                    sessionLengthText(old.sessionLengthSeconds),
-                    sessionLengthText(settings.sessionLengthSeconds)
-                )
-            )
+            changesBetween(old, settings)
         }
     }
 
@@ -522,19 +516,19 @@ public class BiometricSettingsRepository internal constructor(
      *   `fido2_always_uv` or cannot be read; nothing is stored.
      */
     public suspend fun updateUserVerificationPolicy(policy: UserVerificationPolicy) {
-        if (policy == UserVerificationPolicy.DISABLED) {
-            when (val current = policyFlow.first()) {
-                EffectivePolicy.None -> Unit
-                EffectivePolicy.Unreadable -> refuseUnreadable(FIELD_FIDO2_ALWAYS_UV, AUDIT_UV_POLICY)
-                is EffectivePolicy.Applied -> if (current.policy.phone.fido2AlwaysUv == true) {
-                    refuseSet(FIELD_FIDO2_ALWAYS_UV, "true", AUDIT_UV_POLICY)
+        editUnderPolicy { preferences, current ->
+            if (policy == UserVerificationPolicy.DISABLED) {
+                when (current) {
+                    EffectivePolicy.None -> Unit
+                    EffectivePolicy.Unreadable -> refuseUnreadable(FIELD_FIDO2_ALWAYS_UV, AUDIT_UV_POLICY)
+                    is EffectivePolicy.Applied -> if (current.policy.phone.fido2AlwaysUv == true) {
+                        refuseSet(FIELD_FIDO2_ALWAYS_UV, "true", AUDIT_UV_POLICY)
+                    }
                 }
             }
-        }
-        AuditLogger.editAuditedSetting(dataStore, AUDIT_UV_POLICY) { preferences ->
             val oldValue = mapPreferencesToSettings(preferences).uvPolicy.name
             preferences[KEY_UV_POLICY] = policy.name
-            if (oldValue == policy.name) null else AuditLogger.SettingChange(oldValue, policy.name)
+            listOfNotNull(AuditLogger.changeOf(AUDIT_UV_POLICY, oldValue, policy.name))
         }
     }
 
@@ -561,23 +555,21 @@ public class BiometricSettingsRepository internal constructor(
      */
     public suspend fun updateTimeWindow(seconds: Int) {
         require(seconds > 0) { "Time window must be positive" }
-        when (val current = policyFlow.first()) {
-            EffectivePolicy.None -> Unit
-            EffectivePolicy.Unreadable -> {
-                val stored = mapPreferencesToSettings(dataStore.data.first()).timeWindowSeconds
-                if (seconds > stored) refuseUnreadable(FIELD_TIME_WINDOW_MAX, AUDIT_TIME_WINDOW)
-            }
-            is EffectivePolicy.Applied -> current.policy.phone.phoneAuthTimeWindowMax?.let { max ->
-                if (seconds > capSeconds(max)) {
-                    refuseSet(FIELD_TIME_WINDOW_MAX, "${max.seconds}s", AUDIT_TIME_WINDOW)
+        editUnderPolicy { preferences, current ->
+            // The clamped read, the window the app was using.
+            val stored = mapPreferencesToSettings(preferences).timeWindowSeconds
+            when (current) {
+                EffectivePolicy.None -> Unit
+                EffectivePolicy.Unreadable ->
+                    if (seconds > stored) refuseUnreadable(FIELD_TIME_WINDOW_MAX, AUDIT_TIME_WINDOW)
+                is EffectivePolicy.Applied -> current.policy.phone.phoneAuthTimeWindowMax?.let { max ->
+                    if (seconds > capSeconds(max)) {
+                        refuseSet(FIELD_TIME_WINDOW_MAX, "${max.seconds}s", AUDIT_TIME_WINDOW)
+                    }
                 }
             }
-        }
-        AuditLogger.editAuditedSetting(dataStore, AUDIT_TIME_WINDOW) { preferences ->
-            // The old value is the clamped read, the window the app was using.
-            val oldValue = mapPreferencesToSettings(preferences).timeWindowSeconds.toString()
             preferences[KEY_TIME_WINDOW_SECONDS] = seconds
-            if (oldValue == seconds.toString()) null else AuditLogger.SettingChange(oldValue, seconds.toString())
+            listOfNotNull(AuditLogger.changeOf(AUDIT_TIME_WINDOW, stored.toString(), seconds.toString()))
         }
     }
 
@@ -601,26 +593,14 @@ public class BiometricSettingsRepository internal constructor(
      */
     public suspend fun updateSessionLength(seconds: Int?) {
         require(seconds == null || seconds > 0) { "Session length must be positive" }
-        when (val current = policyFlow.first()) {
-            EffectivePolicy.None -> Unit
-            EffectivePolicy.Unreadable -> {
-                val stored = mapPreferencesToSettings(dataStore.data.first()).sessionLengthSeconds
-                if (stored != null && (seconds == null || seconds > stored)) {
-                    refuseUnreadable(FIELD_TIME_WINDOW_MAX, AUDIT_SESSION_LENGTH)
-                }
-            }
-            is EffectivePolicy.Applied -> current.policy.phone.phoneAuthTimeWindowMax?.let { max ->
-                if (seconds == null || seconds > capSeconds(max)) {
-                    refuseSet(FIELD_TIME_WINDOW_MAX, "${max.seconds}s", AUDIT_SESSION_LENGTH)
-                }
-            }
-        }
-        AuditLogger.editAuditedSetting(dataStore, AUDIT_SESSION_LENGTH) { preferences ->
+        editUnderPolicy { preferences, current ->
             // The old value is the clamped read, the length the app was using.
-            val oldValue = sessionLengthText(mapPreferencesToSettings(preferences).sessionLengthSeconds)
+            val stored = mapPreferencesToSettings(preferences).sessionLengthSeconds
+            refuseLongerSession(current, stored, seconds)
             storeSessionLength(preferences, seconds)
-            val newValue = sessionLengthText(seconds)
-            if (oldValue == newValue) null else AuditLogger.SettingChange(oldValue, newValue)
+            listOfNotNull(
+                AuditLogger.changeOf(AUDIT_SESSION_LENGTH, sessionLengthText(stored), sessionLengthText(seconds))
+            )
         }
     }
 
@@ -643,21 +623,21 @@ public class BiometricSettingsRepository internal constructor(
      *   is stored.
      */
     public suspend fun updateAttestationBiometricPolicy(policy: AttestationBiometricPolicy) {
-        when (val current = policyFlow.first()) {
-            EffectivePolicy.None -> Unit
-            EffectivePolicy.Unreadable -> if (policy != AttestationBiometricPolicy.ALWAYS) {
-                refuseUnreadable(FIELD_ATTESTATION_BIOMETRIC, AUDIT_ATTESTATION_BIOMETRIC)
-            }
-            is EffectivePolicy.Applied -> current.policy.phone.phoneAttestationBiometricPolicy?.let { text ->
-                if (policy != attestationBiometricPolicyOf(text)) {
-                    refuseSet(FIELD_ATTESTATION_BIOMETRIC, text, AUDIT_ATTESTATION_BIOMETRIC)
+        editUnderPolicy { preferences, current ->
+            when (current) {
+                EffectivePolicy.None -> Unit
+                EffectivePolicy.Unreadable -> if (policy != AttestationBiometricPolicy.ALWAYS) {
+                    refuseUnreadable(FIELD_ATTESTATION_BIOMETRIC, AUDIT_ATTESTATION_BIOMETRIC)
+                }
+                is EffectivePolicy.Applied -> current.policy.phone.phoneAttestationBiometricPolicy?.let { text ->
+                    if (policy != attestationBiometricPolicyOf(text)) {
+                        refuseSet(FIELD_ATTESTATION_BIOMETRIC, text, AUDIT_ATTESTATION_BIOMETRIC)
+                    }
                 }
             }
-        }
-        AuditLogger.editAuditedSetting(dataStore, AUDIT_ATTESTATION_BIOMETRIC) { preferences ->
             val oldValue = mapPreferencesToSettings(preferences).attestationBiometricPolicy.name
             preferences[KEY_ATTESTATION_BIOMETRIC_POLICY] = policy.name
-            if (oldValue == policy.name) null else AuditLogger.SettingChange(oldValue, policy.name)
+            listOfNotNull(AuditLogger.changeOf(AUDIT_ATTESTATION_BIOMETRIC, oldValue, policy.name))
         }
     }
 
@@ -683,6 +663,9 @@ public class BiometricSettingsRepository internal constructor(
 
     /**
      * Reset all settings to their default values.
+     *
+     * @throws PolicyLockedException as [updateSettings] does: the default is no
+     *   session length, which a limit refuses when one is stored.
      */
     public suspend fun resetToDefaults() {
         updateSettings(BiometricSettingsData.DEFAULT)
@@ -693,11 +676,65 @@ public class BiometricSettingsRepository internal constructor(
      *
      * After calling this method, [settingsFlow] will emit default values
      * until new settings are saved.
+     *
+     * @throws PolicyLockedException as [resetToDefaults] does: the enterprise
+     *   policy refuses to lose a stored session length; no field is removed.
      */
     public suspend fun clearSettings() {
-        dataStore.edit { preferences ->
+        editUnderPolicy { preferences, current ->
+            val old = mapPreferencesToSettings(preferences)
+            if (old.sessionLengthSeconds != null) {
+                refuseLongerSession(current, old.sessionLengthSeconds, null)
+            }
             preferences.clear()
+            changesBetween(old, mapPreferencesToSettings(preferences))
         }
+    }
+
+    /** The named changes to audit when a write replaces [old] with [new] as a whole. */
+    private fun changesBetween(
+        old: BiometricSettingsData,
+        new: BiometricSettingsData
+    ): List<Pair<String, AuditLogger.SettingChange>> =
+        listOfNotNull(
+            AuditLogger.changeOf("userVerificationPolicy", old.uvPolicy.name, new.uvPolicy.name),
+            AuditLogger.changeOf("authMode", old.authMode.name, new.authMode.name),
+            AuditLogger.changeOf(
+                "timeWindowSeconds",
+                old.timeWindowSeconds.toString(),
+                new.timeWindowSeconds.toString()
+            ),
+            AuditLogger.changeOf(
+                "attestationBiometricPolicy",
+                old.attestationBiometricPolicy.name,
+                new.attestationBiometricPolicy.name
+            ),
+            AuditLogger.changeOf(
+                "strictUserVerification",
+                old.strictUserVerification.toString(),
+                new.strictUserVerification.toString()
+            ),
+            AuditLogger.changeOf(
+                AUDIT_SESSION_LENGTH,
+                sessionLengthText(old.sessionLengthSeconds),
+                sessionLengthText(new.sessionLengthSeconds)
+            )
+        )
+
+    /**
+     * The one path of a write the enterprise policy can refuse: runs the
+     * audited edit with the policy in force when the edit runs. Edits wait for
+     * each other, so a policy read before the edit could be replaced by a
+     * stricter one while the write is queued. A refusal thrown by [transform]
+     * ends the edit, so nothing is stored.
+     *
+     * @param transform Checks the write against the policy, applies it and
+     *   returns the setting names and changes to audit.
+     */
+    private suspend fun editUnderPolicy(
+        transform: (MutablePreferences, EffectivePolicy) -> List<Pair<String, AuditLogger.SettingChange>>
+    ) {
+        AuditLogger.editAuditedSettings(dataStore) { preferences -> transform(preferences, policyFlow.first()) }
     }
 
     /**
@@ -757,13 +794,6 @@ public class BiometricSettingsRepository internal constructor(
         const val FIELD_ATTESTATION_BIOMETRIC = "phone_attestation_biometric_policy"
 
         /**
-         * Handler's auth duration for [BiometricAuthMode.PER_SESSION]
-         * (`Handler.DEFAULT_SESSION_DURATION_SECONDS`): a time-window cap
-         * below it turns a session into a capped time window.
-         */
-        const val SESSION_DURATION_SECONDS = 300
-
-        /**
          * [settings] as the enterprise [policy] lets the phone use them.
          *
          * - `fido2_always_uv = true` forces [UserVerificationPolicy.REQUIRED].
@@ -771,9 +801,8 @@ public class BiometricSettingsRepository internal constructor(
          *   when verification is required: a [BiometricAuthMode.TIME_WINDOW]
          *   window is cut to the cap; a [BiometricAuthMode.PER_SESSION] approval
          *   lasts no longer than the cap, which is its length when the user
-         *   chose none, and under a cap below [SESSION_DURATION_SECONDS] it
-         *   becomes a time window of the cap; a cap under the shortest window
-         *   ([AuthTimeWindow.SECONDS_30]) makes it
+         *   chose none; a cap under the shortest window
+         *   ([AuthTimeWindow.SECONDS_30]) makes either mode
          *   [BiometricAuthMode.PER_OPERATION].
          * - `phone_attestation_biometric_policy` sets the attestation policy
          *   (see [attestationBiometricPolicyOf]).
@@ -814,8 +843,7 @@ public class BiometricSettingsRepository internal constructor(
                         settings.copy(authMode = BiometricAuthMode.PER_OPERATION)
                     settings.authMode == BiometricAuthMode.TIME_WINDOW ->
                         settings.copy(timeWindowSeconds = minOf(settings.timeWindowSeconds, cap))
-                    cap < SESSION_DURATION_SECONDS ->
-                        settings.copy(authMode = BiometricAuthMode.TIME_WINDOW, timeWindowSeconds = cap)
+                    cap < SessionLength.MINUTES_5.seconds -> settings.copy(sessionLimitSeconds = cap)
                     else -> settings.copy(sessionLengthSeconds = minOf(settings.sessionLengthSeconds ?: cap, cap))
                 }
             }
@@ -835,6 +863,25 @@ public class BiometricSettingsRepository internal constructor(
                 "never" -> AttestationBiometricPolicy.NEVER
                 else -> AttestationBiometricPolicy.ALWAYS
             }
+
+        /**
+         * Refuses the session length [seconds] when [policy] does not allow it
+         * in place of [stored]. Called inside the edit that writes it, so
+         * [stored] is the value being replaced and the refusal ends the edit.
+         */
+        fun refuseLongerSession(policy: EffectivePolicy, stored: Int?, seconds: Int?) {
+            when (policy) {
+                EffectivePolicy.None -> Unit
+                EffectivePolicy.Unreadable -> if (stored != null && (seconds == null || seconds > stored)) {
+                    refuseUnreadable(FIELD_TIME_WINDOW_MAX, AUDIT_SESSION_LENGTH)
+                }
+                is EffectivePolicy.Applied -> policy.policy.phone.phoneAuthTimeWindowMax?.let { max ->
+                    if (seconds == null || seconds > capSeconds(max)) {
+                        refuseSet(FIELD_TIME_WINDOW_MAX, "${max.seconds}s", AUDIT_SESSION_LENGTH)
+                    }
+                }
+            }
+        }
 
         fun refuseSet(field: String, value: String, operation: String): Nothing =
             refusePolicyWrite(field, "enterprise policy sets $field to $value", operation)

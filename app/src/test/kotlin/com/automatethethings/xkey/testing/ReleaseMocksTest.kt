@@ -78,8 +78,7 @@ class ReleaseMocksTest {
     @Test
     fun `every test class that creates MockK mocks releases them`() {
         val creates = Regex("""\b(mockk|spyk|mockkStatic|mockkObject|mockkConstructor)\s*[<(]""")
-        val missing = File("src/test/kotlin").walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
+        val missing = unitTestSources()
             .filter { file ->
                 val text = file.readText()
                 "@Test" in text && creates.containsMatchIn(text) &&
@@ -103,8 +102,7 @@ class ReleaseMocksTest {
         // an object, so a class that leaves keys behind hands them to every later class.
         val installs = Regex("""\bFakeAndroidKeyStore\s*\.\s*install\s*\(""")
         val clears = Regex("""\bFakeAndroidKeyStore\s*\.\s*clear\s*\(""")
-        val missing = File("src/test/kotlin").walkTopDown()
-            .filter { it.isFile && it.extension == "kt" }
+        val missing = unitTestSources()
             .filter { file ->
                 val text = file.readText()
                 installs.containsMatchIn(text) && !clears.containsMatchIn(text)
@@ -120,6 +118,12 @@ class ReleaseMocksTest {
             missing.isEmpty()
         )
     }
+
+    /** Every Kotlin file compiled into the unit tests: their own and the shared helpers. */
+    private fun unitTestSources(): Sequence<File> =
+        sequenceOf("src/test/kotlin", "src/sharedTest/kotlin")
+            .flatMap { File(it).walkTopDown() }
+            .filter { it.isFile && it.extension == "kt" }
 
     private fun stubbedAndCalledMock(): WeakReference<Sealed> {
         val mock = mockk<Sealed>()

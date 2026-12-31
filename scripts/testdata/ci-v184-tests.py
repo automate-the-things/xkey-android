@@ -213,7 +213,9 @@ check(not holds(build_paths, "pull_request", "false", "false"), "R1 queue, PR wi
 for f in (".github/workflows/release.yml", ".github/workflows/release-on-push.yml", "Makefile",
           "scripts/release-check.sh", "scripts/release-version.sh", "scripts/release-bundle-verify.sh",
           "scripts/sbom-check.sh", "scripts/tool-pins.sh", "app/build.gradle.kts", "build.gradle.kts", "settings.gradle.kts",
-          "gradle.properties", "gradle/verification-metadata.txt", "build/docker/devcontainer/Dockerfile"):
+          "gradle.properties", "gradle/verification-metadata.txt", "build/docker/devcontainer/Dockerfile",
+          "app/src/main/cpp/CMakeLists.txt", "app/src/main/cpp/argon2_jni.c", "app/src/main/cpp/argon2/SHA256SUMS",
+          "app/src/main/cpp/argon2/src/blake2/blake2b.c"):
     rc, o = release_scenario([f], "pull_request")
     check(rc == 0 and o.get("release_paths") == "true" and o.get("docs_only") == "false" and
           holds(build_paths, "pull_request", o["release_paths"], o.get("code_paths")),
