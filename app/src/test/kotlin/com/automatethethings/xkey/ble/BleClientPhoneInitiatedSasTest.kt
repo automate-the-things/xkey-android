@@ -25,6 +25,7 @@ import com.automatethethings.xkey.testing.ThreadWait
 import com.automatethethings.xkey.testing.WatchedDispatcher
 import io.mockk.every
 import io.mockk.mockkStatic
+import io.mockk.verify
 import com.automatethethings.xkey.testing.releaseMocks
 import java.security.SecureRandom
 import java.util.concurrent.CopyOnWriteArrayList
@@ -148,6 +149,35 @@ class BleClientPhoneInitiatedSasTest {
         assertEquals(1, confirmation.asked.size)
         assertTrue("nothing may be served on a rejected session", handler.requests.isEmpty())
         assertTrue("nothing may be answered on a rejected session", h.receivedResponses.isEmpty())
+        assertFalse(h.client.isConnected())
+        assertEquals(null, h.client.getRemoteStaticKey())
+    }
+
+    /** No screen can show the code: refused like a no, and the desktop's waiting request gets no answer. */
+    @Test
+    fun aSasNoScreenCanShowAbortsAndAnswersNothing(): Unit = runBlocking {
+        val handler = RecordingHandler()
+        lateinit var h: BleClientHarness
+        val confirmation = RecordingConfirmation {
+            h.desktopSends(attestRequest(id = 8))
+            clientWork.awaitIdle("the request reaches its worker before the refusal")
+            throw PairingPromptUnavailableException()
+        }
+        h = harness(handler, confirmation)
+
+        try {
+            h.client.connect(h.address, randomKey())
+            fail("a SAS nobody could be shown must abort the connection")
+        } catch (e: BleClientException) {
+            assertEquals("Short authentication string not confirmed", e.message)
+        }
+
+        clientWork.awaitIdle("the refused session's work ends")
+        assertEquals(1, confirmation.asked.size)
+        assertTrue("nothing may be served on a refused session", handler.requests.isEmpty())
+        assertTrue("nothing may be answered on a refused session", h.receivedResponses.isEmpty())
+        assertEquals(ClientConnectionState.Disconnected, h.client.connectionState.value)
+        verify { h.gatt.disconnect() }
         assertFalse(h.client.isConnected())
         assertEquals(null, h.client.getRemoteStaticKey())
     }
