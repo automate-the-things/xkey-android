@@ -15,6 +15,8 @@
 package com.automatethethings.xkey.ca
 
 import android.content.Context
+import androidx.security.crypto.EncryptedSharedPreferences
+import androidx.security.crypto.MasterKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.After
@@ -27,6 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 
 /**
  * Instrumented tests for [EnrolledDeviceRepository].
@@ -40,14 +43,16 @@ import org.junit.runner.RunWith
  * replaces rather than duplicates, and that each `update*` call touches exactly
  * one device and one field.
  *
- * The preferences file is shared with the app, so every device written here
- * carries a per-run unique id and is removed again in teardown; anything else
- * in the store is left alone.
+ * The store is a preferences file with a name of the run, encrypted the way the
+ * app encrypts its own, and is deleted at the end. The app's list of enrolled
+ * devices is never opened.
  */
 @RunWith(AndroidJUnit4::class)
 class EnrolledDeviceRepositoryTest {
 
     private val suffix = System.nanoTime().toString()
+    private val prefsName = "enrolled_device_repository_test_${UUID.randomUUID()}"
+    private val context = ApplicationProvider.getApplicationContext<Context>()
     private val deviceA = "test-device-a-$suffix"
     private val deviceB = "test-device-b-$suffix"
     private val keyA = "aa$suffix"
@@ -57,17 +62,20 @@ class EnrolledDeviceRepositoryTest {
 
     @Before
     fun setUp() {
-        repository = EnrolledDeviceRepository(ApplicationProvider.getApplicationContext<Context>())
-        removeTestDevices()
+        repository = EnrolledDeviceRepository(
+            EncryptedSharedPreferences.create(
+                context,
+                prefsName,
+                MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
+            )
+        )
     }
 
     @After
     fun tearDown() {
-        removeTestDevices()
-    }
-
-    private fun removeTestDevices() {
-        listOf(deviceA, deviceB).forEach(repository::removeDevice)
+        context.deleteSharedPreferences(prefsName)
     }
 
     private fun device(
@@ -330,22 +338,13 @@ class EnrolledDeviceRepositoryTest {
 
     @Test
     fun clear_emptiesTheStore() {
-        // clear() wipes every enrolment, so anything already on the device is
-        // captured first and put back before this test returns.
-        val existing = repository.getAllDevices()
-        try {
-            repository.enroll(device())
+        repository.enroll(device())
 
-            repository.clear()
+        repository.clear()
 
-            assertEquals(0, repository.getDeviceCount())
-            assertTrue(repository.getAllDevices().isEmpty())
-            assertFalse(repository.isEnrolled(deviceA))
-        } finally {
-            existing.forEach(repository::enroll)
-        }
-
-        assertEquals(existing.size, repository.getDeviceCount())
+        assertEquals(0, repository.getDeviceCount())
+        assertTrue(repository.getAllDevices().isEmpty())
+        assertFalse(repository.isEnrolled(deviceA))
     }
 
     @Test
