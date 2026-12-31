@@ -983,9 +983,15 @@ class CoSignActivity : AppCompatActivity() {
      * opened for writing. A failed write never moves it to the other place.
      * The temp file is always deleted. A duplicate changes neither place, and
      * neither does media whose content hash is not [requestHash], the hash
-     * the answered request QR carried.
+     * the answered request QR carried. All of it runs under the lock of that
+     * content, so of two answers that arrive together the second reads what
+     * the first stored.
      */
-    private fun appendToMedia(uri: Uri, accepted: CoSignAcceptance.Accepted, requestHash: String): CoSignAppendResult {
+    private fun appendToMedia(
+        uri: Uri,
+        accepted: CoSignAcceptance.Accepted,
+        requestHash: String
+    ): CoSignAppendResult = XmpMetadataHelper.withContentLock(requestHash) {
         val entry = accepted.entry
         val temp = File.createTempFile("cosign-", ".jpg", cacheDir)
         try {
@@ -1014,7 +1020,7 @@ class CoSignActivity : AppCompatActivity() {
                     store.put(result.data)
                 }
             }
-            return result
+            result
         } finally {
             temp.delete()
         }

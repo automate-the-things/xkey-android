@@ -72,6 +72,8 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -271,13 +273,140 @@ class CoSignPrivateStoreTest {
         assertNoTempCopy()
     }
 
+    /** Two witnesses answer on two screens at the same time: the stored entry has both. */
+    @Test
+    fun overlappingAnswersOfTwoWitnessesAreBothKeptInThePrivateEntry() {
+        store.put(signed(hash))
+        val one = showingRequest()
+        val other = showingRequest()
+
+        overlap({ answer(one, hash) }, { answer(other, hash, SECOND_WITNESS, SECOND_NAME) })
+        awaitOutcomes(one.getString(R.string.cosign_appended, NAME), one.getString(R.string.cosign_appended, SECOND_NAME))
+
+        assertBothCoSigned(checkNotNull(store.get(hash)))
+        assertEquals("only the entry is stored", listOf(entryFile(hash).name), storeDir.list()!!.toList())
+        assertPhotoNotWritten(jpeg)
+        assertNoTempCopy()
+    }
+
+    /** Two witnesses answer on one screen at the same time: the photo's own signature data has both. */
+    @Test
+    fun overlappingAnswersOfTwoWitnessesAreBothKeptInThePhoto() {
+        XmpMetadataHelper.writeSignature(photo.path, signed(hash))
+        val activity = showingRequest()
+
+        overlap({ answer(activity, hash) }, { answer(activity, hash, SECOND_WITNESS, SECOND_NAME) })
+        awaitOutcomes(
+            activity.getString(R.string.cosign_appended, NAME),
+            activity.getString(R.string.cosign_appended, SECOND_NAME)
+        )
+
+        assertBothCoSigned(checkNotNull(XmpMetadataHelper.readSignature(photo.path)))
+        assertEquals("something was stored privately", emptyList<String>(), storeDir.list()!!.toList())
+        assertNoTempCopy()
+    }
+
+    /** One witness's answer is scanned on two screens at the same time: one is stored, the other is a duplicate. */
+    @Test
+    fun overlappingAnswersOfOneWitnessStoreOneInThePrivateEntry() {
+        store.put(signed(hash))
+        val one = showingRequest()
+        val other = showingRequest()
+
+        overlap({ answer(one, hash) }, { answer(other, hash) })
+        awaitTwoOutcomes(one)
+
+        assertCoSigned(checkNotNull(store.get(hash)))
+        assertOneAddedAndOneDuplicate(one)
+        assertPhotoNotWritten(jpeg)
+        assertNoTempCopy()
+    }
+
+    /** The same for a photo with its own signature data, on one screen. */
+    @Test
+    fun overlappingAnswersOfOneWitnessStoreOneInThePhoto() {
+        XmpMetadataHelper.writeSignature(photo.path, signed(hash))
+        val activity = showingRequest()
+
+        overlap({ answer(activity, hash) }, { answer(activity, hash) })
+        awaitTwoOutcomes(activity)
+
+        assertCoSigned(checkNotNull(XmpMetadataHelper.readSignature(photo.path)))
+        assertOneAddedAndOneDuplicate(activity)
+        assertEquals("the photo is opened for writing once", 1, writes.get())
+        assertNoTempCopy()
+    }
+
+    /**
+     * Runs [first] and holds its answer between the read of the stored data
+     * and the write, starts [second], and lets the first go on once the
+     * second has read the data too. With the lock the second cannot read
+     * before the first has written, so that wait has a bound.
+     */
+    private fun overlap(first: () -> Unit, second: () -> Unit) {
+        val firstHasRead = CountDownLatch(1)
+        val secondHasRead = CountDownLatch(1)
+        val firstMayWrite = CountDownLatch(1)
+        val reads = AtomicInteger()
+        mockkObject(CoSignPayload)
+        every { CoSignPayload.appendAttestor(any(), any()) } answers {
+            val result = callOriginal()
+            if (reads.incrementAndGet() == 1) {
+                firstHasRead.countDown()
+                check(firstMayWrite.await(MainLooperWait.DEADLINE_MS, TimeUnit.MILLISECONDS)) { "never let go" }
+            } else {
+                secondHasRead.countDown()
+            }
+            result
+        }
+        try {
+            first()
+            MainLooperWait.until("the first answer never read the stored data") { firstHasRead.count == 0L }
+            second()
+            secondHasRead.await(OVERLAP_MS, TimeUnit.MILLISECONDS)
+        } finally {
+            firstMayWrite.countDown()
+        }
+    }
+
+    private fun awaitOutcomes(vararg texts: String) = texts.forEach { awaitMessage(it) }
+
+    private fun duplicateText(activity: CoSignActivity) =
+        activity.getString(R.string.cosign_duplicate_signer, WITNESS_FINGERPRINT.take(16))
+
+    private fun outcomes(activity: CoSignActivity): List<String> {
+        val texts = setOf(activity.getString(R.string.cosign_appended, NAME), duplicateText(activity))
+        return shown().filter { it in texts }
+    }
+
+    private fun awaitTwoOutcomes(activity: CoSignActivity) =
+        MainLooperWait.until("the two answers never both ended") { outcomes(activity).size == 2 }
+
+    private fun assertOneAddedAndOneDuplicate(activity: CoSignActivity) = assertEquals(
+        "one answer is added and the other refused",
+        listOf(activity.getString(R.string.cosign_appended, NAME), duplicateText(activity)).sorted(),
+        outcomes(activity).sorted()
+    )
+
+    private fun assertBothCoSigned(data: ContentAuthenticityData) {
+        assertEquals(hash, data.contentHash)
+        assertEquals("the owner's entry changed", CREATOR, data.signatures.first())
+        val added = data.signatures.drop(1)
+        assertEquals(
+            "a co-signature is missing",
+            setOf(WITNESS_FINGERPRINT to NAME, SECOND_FINGERPRINT to SECOND_NAME),
+            added.map { it.keyFingerprint to it.signerName }.toSet()
+        )
+        assertEquals(listOf(SignerRole.ATTESTOR, SignerRole.ATTESTOR), added.map { it.role })
+    }
+
     private fun assertCoSigned(data: ContentAuthenticityData) {
         assertEquals(hash, data.contentHash)
         assertEquals("the owner's entry changed", CREATOR, data.signatures.first())
         val added = data.signatures.drop(1).single()
         assertEquals(SignerRole.ATTESTOR, added.role)
         assertEquals(WITNESS_FINGERPRINT, added.keyFingerprint)
-        assertEquals("witness", added.signerName)
+        assertEquals(NAME, added.signerName)
     }
 
     private fun assertPhotoNotWritten(content: ByteArray) {
@@ -330,8 +459,12 @@ class CoSignPrivateStoreTest {
         return activity
     }
 
-    private fun answer(activity: CoSignActivity, contentHash: String) =
-        invoke(activity, "onResponseScanned", responseTo(contentHash))
+    private fun answer(
+        activity: CoSignActivity,
+        contentHash: String,
+        witness: KeyPair = WITNESS,
+        name: String = NAME
+    ) = invoke(activity, "onResponseScanned", responseTo(contentHash, witness, name))
 
     private fun invoke(activity: CoSignActivity, name: String, vararg args: Any) {
         val method = CoSignActivity::class.java.declaredMethods.single { it.name == name && it.parameterCount == args.size }
@@ -393,25 +526,35 @@ class CoSignPrivateStoreTest {
             role = SignerRole.CREATOR
         )
 
-        val WITNESS: KeyPair =
-            KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
-        val WITNESS_FINGERPRINT = CoSignPayload.fingerprint(WITNESS.public.encoded)
+        /** How long the first of two overlapping answers is held for the second to read. */
+        const val OVERLAP_MS = 2_000L
 
-        /** A witness response genuinely signed over [hash] by [WITNESS]. */
-        fun responseTo(hash: String): String {
+        const val NAME = "witness"
+        const val SECOND_NAME = "second witness"
+
+        val WITNESS: KeyPair = newKey()
+        val WITNESS_FINGERPRINT = CoSignPayload.fingerprint(WITNESS.public.encoded)
+        val SECOND_WITNESS: KeyPair = newKey()
+        val SECOND_FINGERPRINT = CoSignPayload.fingerprint(SECOND_WITNESS.public.encoded)
+
+        fun newKey(): KeyPair =
+            KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+
+        /** A witness response genuinely signed over [hash] by [witness], who is called [name]. */
+        fun responseTo(hash: String, witness: KeyPair, name: String): String {
             val signature = Signature.getInstance("SHA256withECDSA").run {
-                initSign(WITNESS.private)
+                initSign(witness.private)
                 update(ByteArray(hash.length / 2) { hash.substring(it * 2, it * 2 + 2).toInt(16).toByte() })
                 sign()
             }
             val encoder = java.util.Base64.getEncoder()
             return CoSignResponse(
                 signature = encoder.encodeToString(signature),
-                fingerprint = WITNESS_FINGERPRINT,
-                signerName = "witness",
+                fingerprint = CoSignPayload.fingerprint(witness.public.encoded),
+                signerName = name,
                 algorithm = "ES256",
                 hash = hash,
-                publicKey = encoder.encodeToString(WITNESS.public.encoded)
+                publicKey = encoder.encodeToString(witness.public.encoded)
             ).toJsonString()
         }
     }
