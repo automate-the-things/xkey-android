@@ -367,7 +367,7 @@ class RobolectricOfflinePinTest {
     fun `every Robolectric test asks for the pinned SDK`() {
         val api = pinnedApi()
         val sdkList = Regex("""@Config\([^)]*\bsdk\s*=\s*\[([^\]]*)]""")
-        val offenders = moduleDir.resolve("src/test").walkTopDown()
+        val offenders = sequenceOf("src/test", "src/sharedTest").flatMap { moduleDir.resolve(it).walkTopDown() }
             .filter { it.isFile && it.extension == "kt" && it.readText().contains("RobolectricTestRunner") }
             .flatMap { file ->
                 sdkList.findAll(file.readText()).flatMap { match ->

@@ -29,7 +29,7 @@ models, so the two cannot drift apart, that the hash matches Java's on known
 values, and that the weighted assignment gives a known answer on a fixture.
 Weight file entries for classes the suite no longer has are a warning.
 
-Classes come from the sources under app/src/test (the `package` line and each
+Classes come from the unit test sources (TEST_SOURCE_SETS; the `package` line and each
 top-level `class` / `object` declared at column 0 whose body holds `@Test`),
 or with --classes-dir <dir>... from compiled .class files (cut at the first
 `$`, deduplicated). --list prints each shard's classes.
@@ -63,7 +63,7 @@ _spec = importlib.util.spec_from_file_location(
     "unit_shard_weights", os.path.join(os.path.dirname(HERE), "unit-shard-weights.py"))
 usw = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(usw)
-TEST_SOURCE_SETS = ("app/src/test", "app/src/testDebug")
+TEST_SOURCE_SETS = ("app/src/test", "app/src/testDebug", "app/src/sharedTest")
 failures = []
 warnings = []
 
