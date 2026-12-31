@@ -55,9 +55,13 @@ class SSHCertificateOpenSshTest {
     private val ca = ecKeys()
     private val aliases = mutableListOf<String>()
 
+    /** How often the CA key signed. */
+    private var signatures = 0
+
     private val authority = SSHCertificateAuthority { alias ->
         aliases += alias
         SSHCertificateSigner(ca.public) { data ->
+            signatures++
             Signature.getInstance("SHA256withECDSA").run {
                 initSign(ca.private)
                 update(data)
@@ -142,7 +146,7 @@ class SSHCertificateOpenSshTest {
                 ecKeys().public,
                 "alice@example.com",
                 listOf("alice"),
-                criticalOptions = mapOf("force-command" to "", "source-address" to "")
+                criticalOptions = mapOf("force-command" to "", "source-address" to "192.0.2.0/24,2001:db8::1")
             )
         }
         val (exit, output) = list(issued.certificate)
@@ -150,8 +154,27 @@ class SSHCertificateOpenSshTest {
         assertEquals(output, 0, exit)
         val lines = output.lines().map { it.trim() }
         val options = lines.subList(lines.indexOf("Critical Options:") + 1, lines.indexOf("Extensions:"))
-        assertEquals(output, listOf("force-command", "source-address"), options)
+        assertEquals(output, listOf("force-command", "source-address 192.0.2.0/24,2001:db8::1"), options)
         assertTrue(output, "permit-pty" in lines.drop(lines.indexOf("Extensions:")))
+    }
+
+    /** sshd rejects a certificate with such a list, so none is signed. */
+    @Test
+    fun `an address list with an empty entry is refused before anything is signed`() = runBlocking {
+        val refused = listOf("", " ", ",", "192.0.2.1,", ",192.0.2.1", "192.0.2.1,,192.0.2.2", "192.0.2.1, ,192.0.2.2")
+        for (addresses in refused) {
+            val failure = runCatching {
+                authority.issueUserCertificate(
+                    ecKeys().public,
+                    "alice@example.com",
+                    listOf("alice"),
+                    criticalOptions = mapOf("force-command" to "", "source-address" to addresses)
+                )
+            }.exceptionOrNull()
+
+            assertTrue("\"$addresses\": $failure", failure is IllegalArgumentException)
+            assertEquals("\"$addresses\" was signed", 0, signatures)
+        }
     }
 
     @Test

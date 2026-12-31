@@ -40,7 +40,10 @@ object SSHCertificateEncoder {
     const val SSH_CERT_TYPE_HOST = 2
 
     /** The options OpenSSH defines with a value; every other one it defines is a flag. */
-    private val VALUE_OPTIONS = setOf("force-command", "source-address")
+    private val VALUE_OPTIONS = setOf("force-command", SOURCE_ADDRESS)
+
+    /** The critical option that lists the addresses a certificate may be used from. */
+    private const val SOURCE_ADDRESS = "source-address"
 
     /**
      * Build the certificate body (everything before the signature).
@@ -56,6 +59,8 @@ object SSHCertificateEncoder {
      * @param extensions Map of extensions (sorted by key)
      * @param caPublicKey The CA's public key (for the signature key field)
      * @return The certificate body bytes
+     * @throws IllegalArgumentException if `source-address` is empty or has an empty entry:
+     *   sshd rejects a certificate with such a list
      */
     fun buildCertificateBody(
         subjectPublicKey: PublicKey,
@@ -69,6 +74,10 @@ object SSHCertificateEncoder {
         extensions: Map<String, String>,
         caPublicKey: PublicKey
     ): ByteArray {
+        require(criticalOptions[SOURCE_ADDRESS]?.split(',')?.none { it.isBlank() } ?: true) {
+            "The source-address list of an SSH certificate has an empty entry"
+        }
+
         val out = ByteArrayOutputStream()
 
         // Type string
