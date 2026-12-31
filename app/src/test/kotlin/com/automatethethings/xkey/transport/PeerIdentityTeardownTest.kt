@@ -141,7 +141,7 @@ class PeerIdentityTeardownTest {
         pairingCallback = null,
         pairedDeviceRepository = repo,
         transportLabel = "USB",
-    )
+    ).also { connections.track(it) }
 
     private class Served(val desktop: DesktopPeer, val served: CompletableDeferred<Unit>)
 

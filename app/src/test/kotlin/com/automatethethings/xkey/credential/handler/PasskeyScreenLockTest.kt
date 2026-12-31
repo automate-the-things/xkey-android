@@ -16,10 +16,10 @@ package com.automatethethings.xkey.credential.handler
 
 import android.app.Application
 import androidx.credentials.GetPublicKeyCredentialOption
-import androidx.credentials.provider.CallingAppInfo
 import androidx.credentials.provider.ProviderGetCredentialRequest
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.credential.CredentialAssertionException
+import com.automatethethings.xkey.credential.TestCallers
 import com.automatethethings.xkey.credential.UserVerificationRequiredException
 import com.automatethethings.xkey.crypto.BiometricHelper
 import com.automatethethings.xkey.crypto.KeystoreManager
@@ -120,6 +120,7 @@ class PasskeyScreenLockTest {
         every { XKeyDatabase.getInstance(any()) } returns database
         mockkObject(AuditLogger)
         every { AuditLogger.logFido2Authentication(any(), any(), any(), any(), any(), any()) } returns Unit
+        TestCallers.shipTestList()
     }
 
     @After
@@ -308,10 +309,7 @@ class PasskeyScreenLockTest {
             .put("userVerification", userVerification)
             .toString()
         val option = GetPublicKeyCredentialOption(json, clientDataHash = ByteArray(32) { 7 })
-        val browser = mockk<CallingAppInfo>(relaxed = true) {
-            every { isOriginPopulated() } returns true
-            every { getOrigin(any()) } returns "https://$RP_ID"
-        }
+        val browser = TestCallers.listedBrowser("https://$RP_ID")
         val request = mockk<ProviderGetCredentialRequest>(relaxed = true) {
             every { credentialOptions } returns listOf(option)
             every { callingAppInfo } returns browser

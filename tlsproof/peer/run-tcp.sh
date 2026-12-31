@@ -72,8 +72,25 @@ make_keys() {
     PEER_HASH=$(openssl x509 -in "${WORK:?}/cert.pem" -noout -pubkey |
         openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1)
     # Shared by the client and the servers of this script.
-    TLS=(-tls1_3 -cert "${WORK:?}/cert.pem" -key "${WORK:?}/key.pem" -groups "$HYBRID:X25519:P-256"
-        -keymatexportlen "$LENGTH")
+    TLS=(-tls1_3 -groups "$HYBRID:X25519:P-256" -keymatexportlen "$LENGTH")
+    OWN_CERT=(-cert "${WORK:?}/cert.pem" -key "${WORK:?}/key.pem")
+}
+
+# A client certificate with a chain as long as the one a phone sends for an attested
+# key: a root, three intermediates and the leaf, all five sent.
+make_chain() {
+    local i ca issuer
+    for i in 0 1 2 3 4; do
+        ca=TRUE
+        issuer=()
+        if ((i == 4)); then ca=FALSE; fi
+        if ((i > 0)); then issuer=(-CA "${WORK:?}/chain$((i - 1)).pem" -CAkey "${WORK:?}/chain$((i - 1)).key"); fi
+        openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=tlsproof chain $i" -days 2 \
+            -addext "basicConstraints=critical,CA:$ca" "${issuer[@]}" \
+            -keyout "${WORK:?}/chain$i.key" -out "${WORK:?}/chain$i.pem" 2>/dev/null </dev/null
+    done
+    cat "${WORK:?}"/chain{3,2,1,0}.pem >"${WORK:?}/issuers.pem"
+    CHAIN_CERT=(-cert "${WORK:?}/chain4.pem" -key "${WORK:?}/chain4.key" -cert_chain "${WORK:?}/issuers.pem")
 }
 
 # A group as openssl prints it, in one of several forms, by the name the app uses.
@@ -122,15 +139,17 @@ answer() {
     done
 }
 
-# One connection to port $1 with label number $2. $3 as in answer().
+# One connection to port $1 with label number $2. $3 as in answer(). The arguments
+# after it are the options for the client's certificate, by default this end's own.
 connect() {
-    local label=${LABELS[$2]} pid
+    local label=${LABELS[$2]} pid cert=("${@:4}")
+    if ((${#cert[@]} == 0)); then cert=("${OWN_CERT[@]}"); fi
     rm -f -- "${WORK:?}/client.in" "${WORK:?}/client.out"
     mkfifo "${WORK:?}/client.in" "${WORK:?}/client.out"
     # Open for reading and writing, so neither side waits for the other to open it.
     exec 7<>"${WORK:?}/client.in"
-    timeout "$RUN_SECONDS" stdbuf -oL openssl s_client -connect "127.0.0.1:$1" "${TLS[@]}" -nocommands \
-        -keymatexport "$label" <&7 >"${WORK:?}/client.out" 2>&1 7>&- &
+    timeout "$RUN_SECONDS" stdbuf -oL openssl s_client -connect "127.0.0.1:$1" "${TLS[@]}" "${cert[@]}" \
+        -nocommands -keymatexport "$label" <&7 >"${WORK:?}/client.out" 2>&1 7>&- &
     pid=$!
     answer "$label" "${WORK:?}/client.in" "${3:-}" <"${WORK:?}/client.out"
     kill "$pid" 2>/dev/null || true
@@ -145,8 +164,12 @@ start_servers() {
         input=${WORK:?}/server$i.in
         port=$((CLIENT_PORT + i))
         mkfifo "$input" "${WORK:?}/server$i.out"
-        stdbuf -oL openssl s_server -accept "127.0.0.1:$port" "${TLS[@]}" "${TRACE[@]}" -Verify 1 \
-            -keymatexport "${LABELS[$i]}" <>"$input" >"${WORK:?}/server$i.out" 2>"${WORK:?}/server$i.err" &
+        # -Verify, in capitals, refuses a client without a certificate. Its number is the
+        # greatest depth of the client's chain: a phone sends five certificates for an
+        # attested key, and openssl ends a deeper chain with an "unknown ca" alert.
+        stdbuf -oL openssl s_server -accept "127.0.0.1:$port" "${TLS[@]}" "${OWN_CERT[@]}" \
+            "${TRACE[@]}" -Verify 9 -keymatexport "${LABELS[$i]}" \
+            <>"$input" >"${WORK:?}/server$i.out" 2>"${WORK:?}/server$i.err" &
         CHILDREN+=("$!")
         answer "${LABELS[$i]}" "$input" <"${WORK:?}/server$i.out" &
         CHILDREN+=("$!")
@@ -163,19 +186,28 @@ start_servers() {
     done
 }
 
+# One connection to server number $1 that both ends must describe alike. $2 follows
+# the label in the result; the rest are the client's certificate options.
+compare() {
+    local i=$1 name=${LABELS[$1]}$2 mine theirs
+    : >"${WORK:?}/heard"
+    connect "$((CLIENT_PORT + i))" "$i" "${WORK:?}/heard" "${@:3}"
+    { IFS= read -r mine && IFS= read -r theirs; } <"${WORK:?}/heard" || { mine=none theirs=nothing; }
+    if [[ $mine == "$theirs" && $mine == *"$HYBRID"*"${LABELS[$i]}"* ]]; then
+        echo "ok: $name"
+    else
+        echo "FAILED: $name: client \"$mine\", server \"$theirs\"" >&2
+        return 1
+    fi
+}
+
 self_test() {
-    local i mine theirs bad=0
+    local i bad=0
+    make_chain
     start_servers
     for i in "${!LABELS[@]}"; do
-        : >"${WORK:?}/heard"
-        connect "$((CLIENT_PORT + i))" "$i" "${WORK:?}/heard"
-        { IFS= read -r mine && IFS= read -r theirs; } <"${WORK:?}/heard" || { mine=none theirs=nothing; }
-        if [[ $mine == "$theirs" && $mine == *"$HYBRID"*"${LABELS[$i]}"* ]]; then
-            echo "ok: ${LABELS[$i]}"
-        else
-            echo "FAILED: ${LABELS[$i]}: client \"$mine\", server \"$theirs\"" >&2
-            bad=1
-        fi
+        compare "$i" '' "${OWN_CERT[@]}" || bad=1
+        compare "$i" ', client with a chain of five' "${CHAIN_CERT[@]}" || bad=1
     done
     return "$bad"
 }

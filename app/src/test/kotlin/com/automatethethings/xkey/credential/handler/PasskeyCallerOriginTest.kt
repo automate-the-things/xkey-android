@@ -24,6 +24,7 @@ import androidx.credentials.provider.ProviderGetCredentialRequest
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.credential.CredentialAssertionException
 import com.automatethethings.xkey.credential.CredentialCreationException
+import com.automatethethings.xkey.credential.TestCallers
 import com.automatethethings.xkey.crypto.BiometricHelper
 import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
@@ -112,6 +113,7 @@ class PasskeyCallerOriginTest {
         mockkObject(AuditLogger)
         every { AuditLogger.logFido2Authentication(any(), any(), any(), any(), any(), any()) } returns Unit
         every { AuditLogger.logPolicyDenied(any(), any(), any(), any(), any(), any()) } returns Unit
+        TestCallers.shipTestList()
     }
 
     @After
@@ -269,25 +271,16 @@ class PasskeyCallerOriginTest {
     }
 
     /** An ordinary app: the framework populated no origin for it. */
-    private fun nonBrowserApp(): CallingAppInfo = mockk(relaxed = true) {
-        every { packageName } returns "com.example.app"
-        every { isOriginPopulated() } returns false
-        every { getOrigin(any()) } returns null
-    }
+    private fun nonBrowserApp(): CallingAppInfo = TestCallers.appWithoutOrigin()
 
-    /** An app that set an origin but is not on the privileged allowlist. */
-    private fun unlistedApp(): CallingAppInfo = mockk(relaxed = true) {
-        every { packageName } returns "com.example.fakebrowser"
-        every { isOriginPopulated() } returns true
-        every { getOrigin(any()) } throws IllegalStateException("not a privileged caller")
-    }
+    /**
+     * An app that set the relying party's own origin but is not on the
+     * privileged allowlist, so only the library's answer can refuse it.
+     */
+    private fun unlistedApp(): CallingAppInfo = TestCallers.unlistedApp("https://$RP_ID")
 
     /** A privileged browser whose framework-verified origin is [origin]. */
-    private fun browser(origin: String): CallingAppInfo = mockk(relaxed = true) {
-        every { packageName } returns "com.android.chrome"
-        every { isOriginPopulated() } returns true
-        every { getOrigin(any()) } returns origin
-    }
+    private fun browser(origin: String): CallingAppInfo = TestCallers.listedBrowser(origin)
 
     private companion object {
         const val CREDENTIAL_ID = "Y3JlZGVudGlhbA"

@@ -29,6 +29,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.spec.ECGenParameterSpec
+import java.security.spec.X509EncodedKeySpec
+import javax.crypto.AEADBadTagException
+import javax.crypto.KeyAgreement
 
 /**
  * File decryption runs a key agreement with the user's key. A key whose
@@ -42,8 +49,10 @@ class FileDecryptAuthBoundKeyTest {
 
 
     private val plaintext = "the file body".toByteArray()
-    private val sharedSecret = ByteArray(32) { 0x5A }
-    private val selectedDer = ByteArray(91) { 0x41 }
+    private val fileKey = newPair()
+    private val selectedDer = fileKey.public.encoded
+    /** The ephemeral key of each file made, by its Keystore alias. */
+    private val ephemeralKeys = mutableMapOf<String, KeyPair>()
     private var authenticated = false
     private var prompts = 0
 
@@ -53,11 +62,23 @@ class FileDecryptAuthBoundKeyTest {
         every { keystore.discardGeneratedKey(any()) } returns GeneratedKeyDiscard.DELETED
         every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias(KEY_ID), any()) } returns selectedDer
         // The recipient side of the agreement made for the file.
-        coEvery { keystore.performECDH(match { it.startsWith(FileEncryptor.EPHEMERAL_KEY_PREFIX) }, any()) } returns sharedSecret
+        coEvery { keystore.performECDH(match { it.startsWith(FileEncryptor.EPHEMERAL_KEY_PREFIX) }, any()) } answers {
+            agree(ephemeralKeys.getValue(KeystoreManager.generalKeyAlias(firstArg())), secondArg())
+        }
         coEvery { keystore.performECDH(KEY_ID, any()) } answers {
             if (!authenticated) throw BiometricRequiredException()
-            sharedSecret
+            agree(fileKey, secondArg())
         }
+    }
+
+    private fun newPair(): KeyPair =
+        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+
+    /** The key agreement of [own] with the public key [peerDer]. */
+    private fun agree(own: KeyPair, peerDer: ByteArray): ByteArray = KeyAgreement.getInstance("ECDH").run {
+        init(own.private)
+        doPhase(KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(peerDer)), true)
+        generateSecret()
     }
 
     private val authenticate: suspend () -> Unit = {
@@ -65,11 +86,25 @@ class FileDecryptAuthBoundKeyTest {
         authenticated = true
     }
 
-    private suspend fun encryptedFile(): ByteArray {
+    private suspend fun encryptedFile(recipientDer: ByteArray = selectedDer): ByteArray {
         val out = ByteArrayOutputStream()
-        FileEncryptor(keystore, store) { ByteArray(91) { 1 } }
-            .encryptForRecipient(selectedDer, ByteArrayInputStream(plaintext), out)
+        FileEncryptor(keystore, store) { alias -> newPair().also { ephemeralKeys[alias] = it }.public.encoded }
+            .encryptForRecipient(recipientDer, ByteArrayInputStream(plaintext), out)
         return out.toByteArray()
+    }
+
+    @Test
+    fun aFileMadeForAnotherKeyDoesNotDecrypt() = runTest {
+        tables.addKey(KEY_ID, SharingPolicyType.PRIVATE)
+        val file = encryptedFile(recipientDer = newPair().public.encoded)
+        val output = ByteArrayOutputStream()
+
+        val failure = runCatching {
+            FileEncryptor(keystore, store).decryptWithKey(KEY_ID, ByteArrayInputStream(file), output, authenticate)
+        }.exceptionOrNull()
+
+        assertTrue("the file's tag does not verify: $failure", failure?.cause is AEADBadTagException)
+        assertEquals("no plaintext written", 0, output.size())
     }
 
     @Test
@@ -106,10 +141,11 @@ class FileDecryptAuthBoundKeyTest {
         tables.addKey(KEY_ID, SharingPolicyType.PRIVATE)
         val file = encryptedFile()
         val output = ByteArrayOutputStream()
+        val replacementDer = newPair().public.encoded
         val replacing: suspend () -> Unit = {
             prompts++
             authenticated = true
-            every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias(KEY_ID), any()) } returns ByteArray(91) { 0x42 }
+            every { keystore.publicKeyDERAt(KeystoreManager.generalKeyAlias(KEY_ID), any()) } returns replacementDer
         }
 
         val failure = runCatching {
