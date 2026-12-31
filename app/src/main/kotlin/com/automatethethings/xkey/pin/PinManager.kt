@@ -98,6 +98,22 @@ class PinIncorrectException(message: String = "Incorrect PIN") : PinException(me
 class PinRequiredException(message: String) : PinException(message)
 
 /**
+ * The PIN's stored hash has no record of its derivation: a version of the app
+ * before there were records stored it. It is not decoded, compared or used,
+ * nothing is derived and no attempt is counted. It is no [PinException],
+ * because the caller's PIN is neither wrong nor missing.
+ *
+ * @property pinType The PIN that can no longer be used.
+ */
+class PinWithoutRecordException(val pinType: PinType) :
+    Exception(
+        when (pinType) {
+            PinType.SO_PIN -> "The SO PIN was stored by an earlier version of the app and can no longer be used"
+            PinType.USER_PIN -> "The User PIN was stored by an earlier version of the app and can no longer be used"
+        }
+    )
+
+/**
  * Exception thrown when a PIN verification is attempted while the PIN is locked.
  *
  * @property lockoutStatus The current lockout status at the time of the exception.
@@ -123,12 +139,12 @@ class PinLockedException(val lockoutStatus: LockoutStatus) :
  *
  * All PIN hashes and salts are persisted via [PinSettingsRepository]
  * using Base64 encoding (android.util.Base64, NO_WRAP flag), each hash with
- * the record of its derivation ([PasswordKeyParams]). A hash without a record
- * is version 1 with its stored salt, and gets its record at the next correct
- * entry. A PIN whose record this app does not know is refused with an
- * [UnknownDerivationException], and no attempt is counted. The same holds for
- * a version 2 PIN whose PBKDF2 the platform cannot compute
- * ([ApprovedDerivationException]): no PIN was compared, so none was wrong.
+ * the record of its derivation ([PasswordKeyParams]). A PIN whose hash has no
+ * record is refused with a [PinWithoutRecordException], and one whose record
+ * this app does not know with an [UnknownDerivationException]; no attempt is
+ * counted. The same holds for a version 2 PIN whose PBKDF2 the platform cannot
+ * compute ([ApprovedDerivationException]): no PIN was compared, so none was
+ * wrong.
  *
  * While the organization's policy asks for approved algorithms, every new PIN
  * gets a version 2 record, and the first correct entry of a version 1 PIN
@@ -205,6 +221,7 @@ class PinManager(
      * @throws PinRequiredException if the SO PIN is already set and [currentSOPIN] is null.
      * @throws PinIncorrectException if the current SO PIN verification fails.
      * @throws PinLockedException if the SO PIN is currently locked out.
+     * @throws PinWithoutRecordException if the SO PIN's hash has no derivation record.
      * @throws IllegalArgumentException if the new SO PIN length is invalid.
      */
     suspend fun setSOPIN(currentSOPIN: String?, newSOPIN: String) {
@@ -255,6 +272,7 @@ class PinManager(
      * @throws PinRequiredException if the SO PIN has not been set yet.
      * @throws PinIncorrectException if the current SO PIN verification fails.
      * @throws PinLockedException if the SO PIN is currently locked out.
+     * @throws PinWithoutRecordException if the SO PIN's hash has no derivation record.
      * @throws IllegalArgumentException if the new SO PIN length is invalid.
      */
     suspend fun changeSOPIN(currentSOPIN: String, newSOPIN: String) {
@@ -278,6 +296,7 @@ class PinManager(
      * @return `true` if the PIN is correct.
      * @throws PinRequiredException if the SO PIN has not been set.
      * @throws PinLockedException if the SO PIN is currently locked out.
+     * @throws PinWithoutRecordException if the SO PIN's hash has no derivation record.
      * @throws PinIncorrectException if the PIN verification fails (incorrect PIN).
      */
     suspend fun verifySOPIN(pin: String): Boolean = pinStateMutex.withLock {
@@ -300,6 +319,7 @@ class PinManager(
      * @throws PinRequiredException if the SO PIN has not been set.
      * @throws PinIncorrectException if the SO PIN verification fails.
      * @throws PinLockedException if the SO PIN is currently locked out.
+     * @throws PinWithoutRecordException if the SO PIN's hash has no derivation record.
      * @throws IllegalArgumentException if the new User PIN length is invalid.
      */
     suspend fun setUserPIN(soPIN: String, newUserPIN: String) = pinStateMutex.withLock {
@@ -338,6 +358,7 @@ class PinManager(
      * @throws PinRequiredException if the User PIN has not been set yet.
      * @throws PinIncorrectException if the current User PIN verification fails.
      * @throws PinLockedException if the User PIN is currently locked out.
+     * @throws PinWithoutRecordException if the User PIN's hash has no derivation record.
      * @throws IllegalArgumentException if the new User PIN length is invalid.
      */
     suspend fun changeUserPIN(currentUserPIN: String, newUserPIN: String) = pinStateMutex.withLock {
@@ -377,6 +398,7 @@ class PinManager(
      * @return `true` if the PIN is correct.
      * @throws PinRequiredException if the User PIN has not been set.
      * @throws PinLockedException if the User PIN is currently locked out.
+     * @throws PinWithoutRecordException if the User PIN's hash has no derivation record.
      * @throws PinIncorrectException if the PIN verification fails (incorrect PIN).
      */
     suspend fun verifyUserPIN(pin: String): Boolean = pinStateMutex.withLock {
@@ -419,6 +441,7 @@ class PinManager(
      * @throws PinRequiredException if the SO PIN has not been set.
      * @throws PinIncorrectException if the SO PIN verification fails.
      * @throws PinLockedException if the SO PIN is currently locked out.
+     * @throws PinWithoutRecordException if the SO PIN's hash has no derivation record.
      */
     suspend fun resetLockout(soPIN: String) = pinStateMutex.withLock {
         val settings = pinSettingsRepository.getSettings()
@@ -488,23 +511,22 @@ class PinManager(
             throw PinLockedException(lockoutStatus)
         }
 
-        // Step 2: Retrieve the stored hash and how it was derived. A record this
-        // app does not know ends the check here: nothing is derived, compared
-        // or counted, and the salt setting is not used in its place.
+        // Step 2: Retrieve the stored hash and how it was derived. A hash with
+        // no record, or with one this app does not know, ends the check here:
+        // nothing is decoded, derived, compared or counted, and the salt
+        // setting is not used in the record's place.
         val hashBase64: String
         val derivation: PasswordKeyParams
         when (pinType) {
             PinType.SO_PIN -> {
                 hashBase64 = settings.soPinHashBase64
                     ?: throw PinRequiredException("SO PIN hash is not stored")
-                derivation = storedDerivation(settings.soPinDerivation, settings.soPinSaltBase64)
-                    ?: throw PinRequiredException("SO PIN salt is not stored")
+                derivation = storedDerivation(pinType, settings.soPinDerivation)
             }
             PinType.USER_PIN -> {
                 hashBase64 = settings.userPinHashBase64
                     ?: throw PinRequiredException("User PIN hash is not stored")
-                derivation = storedDerivation(settings.userPinDerivation, settings.userPinSaltBase64)
-                    ?: throw PinRequiredException("User PIN salt is not stored")
+                derivation = storedDerivation(pinType, settings.userPinDerivation)
             }
         }
 
@@ -527,33 +549,13 @@ class PinManager(
     }
 
     /**
-     * How a stored PIN hash was derived: its [record], or for a hash stored
-     * without one version 1 with the salt setting.
+     * How the stored hash of [pinType] was derived: what its [record] says.
      *
-     * @return `null` when there is neither a record nor a salt.
+     * @throws PinWithoutRecordException if there is no record.
      * @throws UnknownDerivationException if the app does not know the record.
      */
-    private fun storedDerivation(record: String?, saltBase64: String?): PasswordKeyParams? = when {
-        record != null -> PasswordKeyParams.parse(record)
-        saltBase64 != null -> PasswordKeyParams.version1(Base64.decode(saltBase64, Base64.NO_WRAP))
-        else -> null
-    }
-
-    /**
-     * [settings] with [derivation] as [pinType]'s record, if it has none. A
-     * salt too short for a record leaves the hash without one.
-     */
-    private fun withDerivation(
-        pinType: PinType,
-        settings: com.automatethethings.xkey.settings.PinSettingsData,
-        derivation: PasswordKeyParams
-    ): com.automatethethings.xkey.settings.PinSettingsData {
-        if (derivation.salt.size < PasswordKeyParams.MIN_SALT_LENGTH) return settings
-        return when (pinType) {
-            PinType.SO_PIN -> settings.copy(soPinDerivation = settings.soPinDerivation ?: derivation.text())
-            PinType.USER_PIN -> settings.copy(userPinDerivation = settings.userPinDerivation ?: derivation.text())
-        }
-    }
+    private fun storedDerivation(pinType: PinType, record: String?): PasswordKeyParams =
+        PasswordKeyParams.parse(record ?: throw PinWithoutRecordException(pinType))
 
     /**
      * [settings] with [pin] hashed again under a new version 2 record: its
@@ -586,12 +588,11 @@ class PinManager(
 
     /**
      * Steps 3-5 of [verifyPinInternal]: derive and compare, then reset the
-     * count on a match or count the failure. A match also adds the derivation
-     * record of a hash that has none, or with [convert] replaces a version 1
-     * hash and record, in the write that resets the count. A conversion that
-     * fails leaves before that write, so nothing changes. Called under
-     * [pinStateMutex] in a [NonCancellable] context, so the outcome is always
-     * recorded.
+     * count on a match or count the failure. With [convert], a match also
+     * replaces a version 1 hash and record, in the write that resets the
+     * count. A conversion that fails leaves before that write, so nothing
+     * changes. Called under [pinStateMutex] in a [NonCancellable] context, so
+     * the outcome is always recorded.
      */
     private suspend fun checkAndRecord(
         pin: String,
@@ -614,7 +615,7 @@ class PinManager(
                 if (convert && derivation.version == PasswordKeyParams.ARGON2ID_VERSION) {
                     withConvertedPin(pin, pinType, cleared)
                 } else {
-                    withDerivation(pinType, cleared, derivation)
+                    cleared
                 }
             )
             AuditLogger.logPinVerificationSuccess(pinType.auditName)

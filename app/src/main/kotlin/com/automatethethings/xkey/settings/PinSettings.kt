@@ -66,7 +66,7 @@ import kotlinx.coroutines.flow.map
  * @property userPinLockoutBootId As [soPinLockoutBootId], for the User PIN.
  * @property soPinDerivation How [soPinHashBase64] was derived: the JSON text of
  *   a [com.automatethethings.xkey.pin.PasswordKeyParams], with the salt. `null`
- *   for a hash stored without a record, which is version 1 with [soPinSaltBase64].
+ *   for a hash an earlier version of the app stored, which is refused.
  * @property userPinDerivation As [soPinDerivation], for the User PIN.
  */
 public data class PinSettingsData(
@@ -91,7 +91,15 @@ public data class PinSettingsData(
     val userPinLockoutBootId: String? = null,
     val soPinDerivation: String? = null,
     val userPinDerivation: String? = null
-)
+) {
+    /** Whether an SO PIN hash is stored without a record, so the PIN can no longer be used. */
+    val soPinWithoutRecord: Boolean
+        get() = soPinSet && soPinHashBase64 != null && soPinDerivation == null
+
+    /** As [soPinWithoutRecord], for the User PIN. */
+    val userPinWithoutRecord: Boolean
+        get() = userPinSet && userPinHashBase64 != null && userPinDerivation == null
+}
 
 /**
  * Extension property to create a DataStore instance for PIN settings.
