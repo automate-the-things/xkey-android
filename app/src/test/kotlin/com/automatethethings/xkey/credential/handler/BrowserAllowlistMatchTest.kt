@@ -16,14 +16,12 @@
 package com.automatethethings.xkey.credential.handler
 
 import android.app.Application
-import android.content.pm.Signature
 import android.content.pm.SigningInfo
 import androidx.credentials.provider.CallingAppInfo
+import com.automatethethings.xkey.credential.TestCallers
 import com.automatethethings.xkey.testing.ReleaseMocks
-import io.mockk.every
-import io.mockk.mockk
-import io.mockk.mockkObject
-import java.security.MessageDigest
+import java.io.File
+import java.util.Base64
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -48,14 +46,14 @@ class BrowserAllowlistMatchTest {
 
     @Test
     fun `a listed browser with the listed certificate gets its origin`() {
-        val caller = caller(BROWSER, LISTED_CERTIFICATE)
+        val caller = TestCallers.listedBrowser(ORIGIN)
 
-        assertEquals(ORIGIN, caller.getOrigin(testList()))
+        assertEquals(ORIGIN, caller.getOrigin(TestCallers.testList()))
     }
 
     @Test
     fun `a listed browser signed by another certificate is refused by the shipped list`() {
-        val caller = caller(BROWSER, OTHER_CERTIFICATE)
+        val caller = TestCallers.browserWithAnotherCertificate(ORIGIN)
 
         assertThrows(IllegalStateException::class.java) {
             caller.getOrigin(BrowserAllowlist.PRIVILEGED_BROWSERS)
@@ -64,68 +62,100 @@ class BrowserAllowlistMatchTest {
 
     @Test
     fun `an unlisted package with a listed certificate is refused`() {
-        val caller = caller("com.example.fakebrowser", LISTED_CERTIFICATE)
+        val caller = TestCallers.unlistedApp(ORIGIN, listedCertificate = true)
 
-        assertThrows(IllegalStateException::class.java) { caller.getOrigin(testList()) }
+        assertThrows(IllegalStateException::class.java) { caller.getOrigin(TestCallers.testList()) }
     }
 
     @Test
     fun `a ceremony accepts a listed browser on the relying party's origin`() {
-        shipTestList()
+        TestCallers.shipTestList()
 
-        val origin = CallerOrigin.verify(caller(BROWSER, LISTED_CERTIFICATE), "example.com", ::Refused)
+        val origin = CallerOrigin.verify(TestCallers.listedBrowser(ORIGIN), "example.com", ::Refused)
 
         assertEquals(ORIGIN, origin)
     }
 
     @Test
     fun `a ceremony refuses a listed browser for a relying party its origin does not belong to`() {
-        shipTestList()
+        TestCallers.shipTestList()
 
         val refused = assertThrows(Refused::class.java) {
-            CallerOrigin.verify(caller(BROWSER, LISTED_CERTIFICATE), "other.test", ::Refused)
+            CallerOrigin.verify(TestCallers.listedBrowser(ORIGIN), "other.test", ::Refused)
         }
 
         assertTrue("got ${refused.message}", refused.message.orEmpty().contains("is not valid for the caller's origin"))
+    }
+
+    /** The shipped list itself, with the certificate the browser is really signed with. */
+    @Test
+    fun `Chrome with its own certificate gets its origin from the shipped list`() {
+        val certificate = Base64.getDecoder().decode(CHROME_CERTIFICATE)
+        val fingerprint = TestCallers.sha256Hex(certificate)
+        assertEquals("F0FD6C5B410F25CB25C3B53346C8972FAE30F8EE7411DF910480AD6B2D60DB83", fingerprint)
+
+        val caller = TestCallers.caller("com.android.chrome", certificate, ORIGIN)
+
+        assertEquals(ORIGIN, caller.getOrigin(BrowserAllowlist.PRIVILEGED_BROWSERS))
+    }
+
+    /**
+     * A test that answers for the library cannot notice that the library
+     * refuses the caller, so no test replaces the caller or its answer.
+     */
+    @Test
+    fun `no test replaces the caller or the library's answer about it`() {
+        val replacements = listOf(
+            Regex("""\b(mockk|spyk)\s*<\s*CallingAppInfo\s*>"""),
+            Regex(""":\s*CallingAppInfo\s*=\s*(mockk|spyk)\b"""),
+            Regex("""\bmockk(Constructor|Static|Object)\s*\(\s*CallingAppInfo\b"""),
+            Regex("""\bevery\s*\{[^}]*\b(getOrigin|isOriginPopulated)\s*\("""),
+        )
+        val sources = listOf("src/test/kotlin", "src/androidTest/kotlin").flatMap { root ->
+            File(root).walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
+        }
+        val replacing = sources
+            .filter { file -> file.readText().let { text -> replacements.any { it.containsMatchIn(text) } } }
+            .map { it.invariantSeparatorsPath }
+            .sorted()
+
+        assertTrue("found no test sources", sources.isNotEmpty())
+        assertTrue(
+            "these tests answer for the library's caller check; take a caller from TestCallers:\n" +
+                replacing.joinToString("\n"),
+            replacing.isEmpty()
+        )
     }
 
     // --- Helpers ---
 
     private class Refused(message: String, cause: Throwable?) : Exception(message, cause)
 
-    /** A list with a certificate of the test's own, made by the code that makes the shipped list. */
-    private fun testList(): String =
-        BrowserAllowlist.allowlistJson(listOf(BROWSER to sha256Hex(LISTED_CERTIFICATE)))
-
-    /** Puts [testList] where the ceremonies read the shipped list. */
-    private fun shipTestList() {
-        val list = testList()
-        mockkObject(BrowserAllowlist)
-        every { BrowserAllowlist.PRIVILEGED_BROWSERS } returns list
-    }
-
-    private fun caller(packageName: String, certificate: ByteArray): CallingAppInfo {
-        val signers = arrayOf(Signature(certificate))
-        val signingInfo = mockk<SigningInfo> {
-            every { apkContentsSigners } returns signers
-            every { signingCertificateHistory } returns signers
-            every { hasMultipleSigners() } returns false
-            every { hasPastSigningCertificates() } returns false
-            every { publicKeys } returns emptyList()
-            every { schemeVersion } returns 3
-        }
-        return CallingAppInfo(packageName, signingInfo, ORIGIN)
-    }
-
-    private fun sha256Hex(bytes: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02X".format(it) }
-
     private companion object {
-        const val BROWSER = "com.android.chrome"
         const val ORIGIN = "https://login.example.com"
 
-        /** The library hashes a certificate's bytes and parses nothing, so any bytes will do. */
-        val LISTED_CERTIFICATE = ByteArray(64) { it.toByte() }
-        val OTHER_CERTIFICATE = ByteArray(64) { (it + 1).toByte() }
+        /**
+         * The public certificate Google signs Chrome with (DER, Base64).
+         * Google publishes it in its own Maven repository, inside
+         * com.google.android.gms:play-services-basement:18.5.0 (class
+         * com.google.android.gms.common.zzh):
+         * https://dl.google.com/dl/android/maven2/com/google/android/gms/play-services-basement/18.5.0/play-services-basement-18.5.0.aar
+         */
+        const val CHROME_CERTIFICATE =
+            "MIIEQzCCAyugAwIBAgIJAMLgh0ZkSjCNMA0GCSqGSIb3DQEBBAUAMHQxCzAJBgNVBAYTAlVTMRMwEQYDVQQIEwpDYWxpZm9ybmlhMRYw" +
+                "FAYDVQQHEw1Nb3VudGFpbiBWaWV3MRQwEgYDVQQKEwtHb29nbGUgSW5jLjEQMA4GA1UECxMHQW5kcm9pZDEQMA4GA1UEAxMHQW5kcm9p" +
+                "ZDAeFw0wODA4MjEyMzEzMzRaFw0zNjAxMDcyMzEzMzRaMHQxCzAJBgNVBAYTAlVTMRMwEQYDVQQIEwpDYWxpZm9ybmlhMRYwFAYDVQQH" +
+                "Ew1Nb3VudGFpbiBWaWV3MRQwEgYDVQQKEwtHb29nbGUgSW5jLjEQMA4GA1UECxMHQW5kcm9pZDEQMA4GA1UEAxMHQW5kcm9pZDCCASAw" +
+                "DQYJKoZIhvcNAQEBBQADggENADCCAQgCggEBAKtWLgDYO6IIrgqWbxJOKdoR8qtW0I9Y4sypEwPpt1TTcvZApxsdyxMJZ2JORland2qS" +
+                "GT2y5b+3JKkedxiLDmpHpDsz2WCbdxgxRczfey5YZnTJ4VZbH0xqWVW/8lGmPav5xVwnIiJS6HXk+BVKZF+JcWjAsb/GEuq/eFdpuzSq" +
+                "eYTcfi6idkyugwfYwXFU1+5fZKUaRKYCwkkFQVfcAs1fXA5V+++FGfvjJ/CxURaSxaBvGdGDhfXE28LWuT9ozCl5xw4Yq5OGazvV24mZ" +
+                "VSoOO0yZ31j7kYvtwYK6NeADwbSxDdJEqO4k//0zOHKrUiGYXtqw/A0LFFtqoZKFjnkCAQOjgdkwgdYwHQYDVR0OBBYEFMd9jMIhF1Yl" +
+                "mn/Tgt9r45jk14alMIGmBgNVHSMEgZ4wgZuAFMd9jMIhF1Ylmn/Tgt9r45jk14aloXikdjB0MQswCQYDVQQGEwJVUzETMBEGA1UECBMK" +
+                "Q2FsaWZvcm5pYTEWMBQGA1UEBxMNTW91bnRhaW4gVmlldzEUMBIGA1UEChMLR29vZ2xlIEluYy4xEDAOBgNVBAsTB0FuZHJvaWQxEDAO" +
+                "BgNVBAMTB0FuZHJvaWSCCQDC4IdGZEowjTAMBgNVHRMEBTADAQH/MA0GCSqGSIb3DQEBBAUAA4IBAQBt0lLO74UwLDYKqs6Tm8/yzKkE" +
+                "u116FmH4rkaymUIE0P9KaMftGlMexFlaYjzmB2OxZyl6euNXEsQH8gjwyxCUKRJNexBiGcCEyj6z+a1fuHHvkiaai+KL8W1EyNmgjmyy" +
+                "8AW7P+LLlkR+ho5zEHatRbM/YAnqGcFh5iZBqpknHf1SKMXFh4dd239FJ1jWYfbMDMy3NS5CTMQ2XFI1MvcyUTdZPErjQfTbQe3aDQsQ" +
+                "cafEQPD+nqActifKZ0Np0IS9L9kR/wbNvyz6ENwPiTrjV2KRkEjH78ZMcUQXg0L3BYHJ3lc69Vs5Ddf9uUGGMYldX3WfMBEmh/9iFBDA" +
+                "aTCK"
     }
 }
