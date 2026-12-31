@@ -195,6 +195,7 @@ class DeviceTestStateGuardTest {
             "fun a() { aliases.filter { it.startsWith(\"xkey_attest_\") }.forEach { store.deleteEntry(it) } }",
             "fun a() { aliases.filter { it.startsWith(PIV_KEYSTORE_ALIAS_PREFIX) }.forEach(store::deleteEntry) }",
             "val PREFIX = \"xkey_key_\"\nfun a() { for (x in all) if (x.startsWith(PREFIX)) store.deleteEntry(x) }",
+            "fun a() { for (x in all) { if (!x.startsWith(\"xkey_key_\")) continue\n store.deleteEntry(x) } }",
             "fun mine() = aliases.filter { it.startsWith(\"xkey_key_ephemeral_\") }\n" +
                 "fun a() { (mine() - before).forEach { store.deleteEntry(it) } }",
         )
@@ -202,6 +203,8 @@ class DeviceTestStateGuardTest {
             "fun a() = aliases.count { it.startsWith(\"xkey_attest_\") }",
             "fun a() { aliases.filter { it.startsWith(\"xkey_attest_own_\") }.forEach { store.deleteEntry(it) } }",
             "fun a() { store.deleteEntry(own) }",
+            "fun a() { reader = { x -> if (x.startsWith(\"xkey_credential_\")) { throw Unreadable() } }\n" +
+                " store.deleteEntry(own) }",
         )
     }
 
@@ -356,7 +359,7 @@ class DeviceTestStateGuardTest {
         private fun prefixDeletions(): List<GateScopeScanner.Call> {
             val deletions = calls("""\bdelete(?:Entry|Key\w*)\b""")
             val prefixes = APP_PREFIXES.map { "\"$it\"" } + PREFIX_CONSTANTS + ownNamesOfAppPrefixes()
-            return calls("""\.\s*startsWith\s*\(""").filter { it.inBrackets() in prefixes }.flatMap { filter ->
+            return calls("""\.\s*startsWith\s*\(""").filter { it.inBrackets() in prefixes && !it.onlyThrows() }.flatMap { filter ->
                 val function = scanner.enclosingFunction(filter.offset) ?: return@flatMap emptyList()
                 if (deletions.any { it.offset in function.body }) return@flatMap listOf(filter)
                 calls("""\b${function.name}\s*\(""")
@@ -364,6 +367,9 @@ class DeviceTestStateGuardTest {
                     .filter { use -> deletions.any { it.line in use.line..use.line + 2 } }
             }
         }
+
+        /** Whether the call is the condition of an `if` that throws, which chooses no key to delete. */
+        private fun GateScopeScanner.Call.onlyThrows() = THROWS_NEXT.containsMatchIn(code.substring(offset))
 
         private fun ownNamesOfAppPrefixes(): List<String> =
             Regex("""\bval\s+(\w+)(?:\s*:\s*String)?\s*=\s*"([^"]*)"""").findAll(source)
@@ -439,6 +445,9 @@ class DeviceTestStateGuardTest {
             """DELETE\s+FROM\s+audit_logs\b.*\btimestamp\b""",
             setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
         )
+
+        /** A `startsWith` that ends the condition of an `if` with a `throw` as its first statement. */
+        val THROWS_NEXT = Regex("""^\.\s*startsWith\s*\([^()]*\)\s*\)\s*\{?\s*throw\b""")
 
         /** A name and the first two words of what is kept under it. */
         val KEPT_FROM = Regex("""(\w+)(?:\s*:\s*[\w<>?.]+)?\s*=\s*(\w+\.\w+)""")
