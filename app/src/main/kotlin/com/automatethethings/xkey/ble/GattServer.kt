@@ -1534,6 +1534,7 @@ class GattServer(
                 session.decrypt(encryptedMessage)
             }
         } catch (e: Exception) {
+            if (startAgainForIdentity(device, session, encryptedMessage)) return
             Log.e(TAG, "Decryption failed; tearing down the session", e)
             if (noiseSession === session) {
                 handleDeviceDisconnected(device)
@@ -1561,6 +1562,50 @@ class GattServer(
             return
         }
         answerMessage(device, session, plaintext)
+    }
+
+    /**
+     * Starts a new session on [device]'s link for [message], a frame
+     * [session] could not decrypt, if it has the form of an identity message.
+     *
+     * A desktop program that ends without disconnecting can leave the link
+     * up: its system keeps it, and no disconnect is seen. The next program
+     * then opens with its identity message on a link whose session is the old
+     * program's. The old session ends as at a disconnect, and the new one
+     * starts unconfirmed and answers. The link's MTU and notification state
+     * were reported once, for the link, and stay.
+     *
+     * @return false when [message] is no identity message, or the link or
+     *   [session] has ended: nothing was done
+     */
+    private suspend fun startAgainForIdentity(
+        device: BluetoothDevice,
+        session: NoiseSession,
+        message: ByteArray
+    ): Boolean {
+        if (message.size != IDENTITY_MSG_SIZE || message[0] != IDENTITY_MSG_VERSION) return false
+        val queue = currentCoroutineContext()[EventQueue] ?: return false
+        stateMutex.withLock {
+            val link = queue.link
+            if (link == null || queue.inputEnded || !isCurrent(session)) return false
+            Log.i(TAG, "Identity message on a link with an old session; starting a new session")
+            handleDeviceDisconnected(device)
+            synchronized(eventQueuesLock) {
+                // Ending the session cancelled a readiness nothing had
+                // completed yet; the link goes on, so it gets a new one.
+                if (link.ready.isCancelled && !queue.inputEnded) {
+                    link.ready = CompletableDeferred()
+                    if (link.notifications == true) link.ready.complete(Unit)
+                }
+            }
+            handleDeviceConnected(device, link)
+            link.mtu?.let { deviceMtu[device.address] = it }
+        }
+        // A frame of the old session that is being sent stops first, so none
+        // of its fragments falls between those of the answer.
+        sendMutex.withLock { }
+        if (!draining()) handleIdentityExchange(device, message)
+        return true
     }
 
     /**

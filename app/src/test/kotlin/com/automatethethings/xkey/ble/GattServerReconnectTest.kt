@@ -17,7 +17,10 @@ package com.automatethethings.xkey.ble
 
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothGattServer
+import android.bluetooth.BluetoothGattServerCallback
+import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
@@ -65,10 +68,13 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import org.junit.After
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -95,6 +101,7 @@ class GattServerReconnectTest {
     private companion object {
         const val ADDRESS = "AA:BB:CC:DD:EE:FF"
         const val TIMEOUT_MS = 5_000L
+        const val LINK_MTU = 247
         const val SHARE_TIMEOUT_MS = 1_000L
         const val PEM = "-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----\n"
         const val BACKUP_ID = 42L
@@ -528,6 +535,195 @@ class GattServerReconnectTest {
     }
 
     // ---------------------------------------------------------------------
+    // A new desktop program on a link whose session is old
+    // ---------------------------------------------------------------------
+
+    /**
+     * A desktop program ended and its system kept the link up, so no
+     * disconnect was seen. The next program's identity message, on the same
+     * link, is answered, and its whole handshake and pairing.confirm run on
+     * the MTU and the notifications the link already has.
+     */
+    @Test
+    fun aNewDesktopOnALinkWithAnOldSessionPairsWithoutADisconnect() = runBlocking<Unit> {
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns true
+        val fragments = captureFragments()
+        openLink()
+        val old = NoiseInitiatorSession(randomKey())
+        handshakeOnLink(old, fragments)
+        val oldSession = getField<NoiseSession>("noiseSession")
+
+        val desktop = NoiseInitiatorSession(randomKey())
+        val keyHex = desktop.getLocalStaticPublicKey().hex()
+        handshakeOnLink(desktop, fragments)
+
+        assertNotSame("a new session answers", oldSession, getField<NoiseSession>("noiseSession"))
+        val answer = requestOnLink(desktop, pairingConfirm(keyHex), fragments)
+        assertEquals(true, answer.getJSONObject("result").getBoolean("confirmed"))
+        assertTrue(repo.isDeviceKnown(keyHex))
+        assertFalse(repo.isDeviceKnown(old.getLocalStaticPublicKey().hex()))
+        assertEquals(LINK_MTU, getField<ConcurrentHashMap<String, Int>>("deviceMtu")[ADDRESS])
+        verify(exactly = 0) { gatt.cancelConnection(any()) }
+    }
+
+    /**
+     * The session that replaces a confirmed one starts unconfirmed: a request
+     * before its pairing.confirm is refused. The old session's sender, keys
+     * and pending requests have ended.
+     */
+    @Test
+    fun theSessionThatReplacesAConfirmedOneStartsUnconfirmed() = runBlocking<Unit> {
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } returns true
+        val fragments = captureFragments()
+        openLink()
+        val old = NoiseInitiatorSession(randomKey())
+        handshakeOnLink(old, fragments)
+        requestOnLink(old, pairingConfirm(old.getLocalStaticPublicKey().hex()), fragments)
+        assertEquals(true, getField<Boolean>("pairingConfirmed"))
+        val oldSession = getField<NoiseSession>("noiseSession")
+        val secrets = oldSession.secretArraysForTest().filterKeys { it == "sendKey" || it == "recvKey" }
+        val sender = server.boundSender()!!.second
+        val pending = CompletableDeferred<Response>()
+        router.registerPendingResponse(BACKUP_ID, pending)
+
+        val desktop = NoiseInitiatorSession(randomKey())
+        handshakeOnLink(desktop, fragments)
+
+        assertEquals(false, getField<Boolean>("pairingConfirmed"))
+        assertNull("the new session confirms no one", server.confirmedConnection())
+        val refusal = requestOnLink(desktop, GENERATE_KEY, fragments)
+        assertEquals(ErrorCodes.PAIRING_REQUIRED, refusal.getJSONObject("error").getInt("code"))
+        coVerify(exactly = 0) { requestHandler.handleRawRequest(any<ByteArray>()) }
+
+        assertTrue("the old session's pending request has ended", pending.isCompleted)
+        assertFalse("the old session's sender is dropped", server.holdsSenderForTest(oldSession))
+        val outcome = runCatching { sender.sendEncryptedMessage(BACKUP_REQUEST) }
+        assertTrue("got $outcome", outcome.exceptionOrNull() is IOException)
+        eventually("the old session's keys are zeroed") { secrets.values.all { k -> k.all { it == 0.toByte() } } }
+    }
+
+    /** A pairing question still open for the old session ends with it, and a late yes grants nothing. */
+    @Test
+    fun aQuestionOpenForTheOldSessionEndsWithIt() = runBlocking<Unit> {
+        val asked = CompletableDeferred<Unit>()
+        val decision = CompletableDeferred<Boolean>()
+        val closed = CompletableDeferred<Unit>()
+        coEvery { callback.onPairingConfirmationRequired(any(), any(), any()) } coAnswers {
+            asked.complete(Unit)
+            try {
+                decision.await()
+            } finally {
+                closed.complete(Unit)
+            }
+        }
+        val fragments = captureFragments()
+        openLink()
+        val old = NoiseInitiatorSession(randomKey())
+        val oldHex = old.getLocalStaticPublicKey().hex()
+        handshakeOnLink(old, fragments)
+        writeOnLink(old.encrypt(pairingConfirm(oldHex)))
+        withTimeout(TIMEOUT_MS) { asked.await() }
+
+        val desktop = NoiseInitiatorSession(randomKey())
+        handshakeOnLink(desktop, fragments)
+
+        withTimeout(TIMEOUT_MS) { closed.await() }
+        decision.complete(true)
+        val refusal = requestOnLink(desktop, GENERATE_KEY, fragments)
+        assertEquals(ErrorCodes.PAIRING_REQUIRED, refusal.getJSONObject("error").getInt("code"))
+        assertFalse(repo.isDeviceKnown(oldHex))
+        assertFalse(repo.isDeviceKnown(desktop.getLocalStaticPublicKey().hex()))
+    }
+
+    /**
+     * The old program turned notifications off as it ended. The new session
+     * answers once the new program has turned them on again.
+     */
+    @Test
+    fun theNewSessionAnswersOnceNotificationsAreOnAgain() = runBlocking<Unit> {
+        val fragments = captureFragments()
+        openLink()
+        handshakeOnLink(NoiseInitiatorSession(randomKey()), fragments)
+        val oldSession = getField<NoiseSession>("noiseSession")
+        val answered = reassemble(fragments).size
+        writeCccd(enable = false)
+
+        writeOnLink(identityOf(NoiseInitiatorSession(randomKey())))
+        eventually("a new session has started") {
+            getField<NoiseSession?>("noiseSession").let { it != null && it !== oldSession }
+        }
+        assertEquals("nothing is sent while notifications are off", answered, reassemble(fragments).size)
+        writeCccd(enable = true)
+
+        assertArrayEquals(byteArrayOf(0x00), frameAt(answered, fragments))
+        verify(exactly = 0) { gatt.cancelConnection(any()) }
+    }
+
+    /**
+     * Any other message that does not decrypt, of another size or with
+     * another first byte, ends the session and the connection.
+     */
+    @Test
+    fun anyOtherMessageThatDoesNotDecryptEndsTheConnection() = runBlocking<Unit> {
+        val identity = byteArrayOf(0x01) + randomKey()
+        val messages = listOf(
+            identity.copyOf(identity.size - 1),
+            identity + 0x00,
+            identity.copyOf().also { it[0] = 0x02 }
+        )
+        for (message in messages) {
+            val fragments = captureFragments()
+            openLink()
+            handshakeOnLink(NoiseInitiatorSession(randomKey()), fragments)
+            val answered = reassemble(fragments).size
+
+            writeOnLink(message)
+
+            verify(timeout = TIMEOUT_MS, exactly = 1) { gatt.cancelConnection(device) }
+            assertEquals(ConnectionState.Disconnected, server.connectionState.value)
+            assertNull("no session is started", getField<NoiseSession?>("noiseSession"))
+            assertEquals("nothing is answered", answered, reassemble(fragments).size)
+            clearMocks(gatt, answers = false)
+            linkCallback().onConnectionStateChange(device, 0, BluetoothProfile.STATE_DISCONNECTED)
+        }
+    }
+
+    /**
+     * A real application message can look like an identity message: 33 bytes
+     * and the version byte first. It decrypts, so it is answered as a request
+     * on the session it arrived on.
+     */
+    @Test
+    fun anApplicationMessageThatLooksLikeAnIdentityMessageIsAnsweredOnItsSession() = runBlocking<Unit> {
+        val request = """{"method":"abcd"}""".toByteArray()
+        val fragments = captureFragments()
+        openLink()
+        val desktop = NoiseInitiatorSession(randomKey())
+        handshakeOnLink(desktop, fragments)
+        val session = getField<NoiseSession>("noiseSession")
+        val answered = reassemble(fragments).size
+
+        // The first byte of the ciphertext changes with each nonce.
+        var sent = 0
+        var found = false
+        while (!found && sent < 10_000) {
+            val message = desktop.encrypt(request)
+            assertEquals(33, message.size)
+            writeOnLink(message)
+            sent++
+            found = message[0] == 0x01.toByte()
+            if (found || sent % 100 == 0) frameAt(answered + sent - 1, fragments)
+        }
+
+        assertTrue("no message looked like an identity message", found)
+        val replies = reassemble(fragments).drop(answered).map { JSONObject(String(desktop.decrypt(it))) }
+        assertEquals(sent, replies.size)
+        assertTrue(replies.all { it.getJSONObject("error").getInt("code") == ErrorCodes.PAIRING_REQUIRED })
+        assertSame("the session goes on", session, getField<NoiseSession>("noiseSession"))
+        verify(exactly = 0) { gatt.cancelConnection(any()) }
+    }
+
+    // ---------------------------------------------------------------------
     // Connection-scoped sends
     // ---------------------------------------------------------------------
 
@@ -813,6 +1009,60 @@ class GattServerReconnectTest {
         desktop.finalizeHandshake()
         assertTrue("the handshake completed", server.isSessionEstablished())
         return session
+    }
+
+    /** The callback the Bluetooth stack drives the server through. */
+    private fun linkCallback(): BluetoothGattServerCallback = getField("gattCallback")
+
+    /** Connects [device] as the stack reports it: the link, its MTU, and notifications on. */
+    private fun openLink() {
+        linkCallback().onConnectionStateChange(device, 0, BluetoothProfile.STATE_CONNECTED)
+        linkCallback().onMtuChanged(device, LINK_MTU)
+        writeCccd(enable = true)
+    }
+
+    private fun writeCccd(enable: Boolean) {
+        val cccd = mockk<BluetoothGattDescriptor>(relaxed = true)
+        every { cccd.uuid } returns GattServer.CCCD_UUID
+        val value = byteArrayOf(if (enable) 0x01 else 0x00, 0x00)
+        linkCallback().onDescriptorWriteRequest(device, 0, cccd, false, false, 0, value)
+    }
+
+    /** Writes [message] to the control point, in fragments, as the desktop does. */
+    private fun writeOnLink(message: ByteArray) {
+        val controlPoint = mockk<BluetoothGattCharacteristic>(relaxed = true)
+        every { controlPoint.uuid } returns GattServer.CONTROL_POINT_UUID
+        Fragmenter().fragment(message).forEach {
+            linkCallback().onCharacteristicWriteRequest(device, 0, controlPoint, false, false, 0, it)
+        }
+    }
+
+    private fun identityOf(desktop: NoiseInitiatorSession): ByteArray =
+        byteArrayOf(0x01) + desktop.getLocalStaticPublicKey()
+
+    /** The identity exchange and the whole handshake of an unknown [desktop], over the open link. */
+    private fun handshakeOnLink(desktop: NoiseInitiatorSession, fragments: List<ByteArray>) {
+        val answered = reassemble(fragments).size
+        writeOnLink(identityOf(desktop))
+        assertArrayEquals("the identity is answered", byteArrayOf(0x00), frameAt(answered, fragments))
+        writeOnLink(desktop.createHandshakeMessage1())
+        desktop.processHandshakeMessage2(frameAt(answered + 1, fragments))
+        writeOnLink(desktop.createHandshakeMessage3())
+        desktop.finalizeHandshake()
+        eventually("the handshake completed") { server.isSessionEstablished() }
+    }
+
+    /** Sends [request] from [desktop] over the open link and returns the decrypted answer. */
+    private fun requestOnLink(desktop: NoiseInitiatorSession, request: ByteArray, fragments: List<ByteArray>): JSONObject {
+        val answered = reassemble(fragments).size
+        writeOnLink(desktop.encrypt(request))
+        return JSONObject(String(desktop.decrypt(frameAt(answered, fragments))))
+    }
+
+    /** Waits for the frame with this [index] among [fragments]. */
+    private fun frameAt(index: Int, fragments: List<ByteArray>): ByteArray {
+        eventually("frame $index is sent") { reassemble(fragments).size > index }
+        return reassemble(fragments)[index]
     }
 
     /** Records every fragment written to the response characteristic, in order. */
