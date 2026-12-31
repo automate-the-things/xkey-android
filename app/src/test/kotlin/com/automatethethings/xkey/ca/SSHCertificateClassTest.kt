@@ -37,6 +37,7 @@ import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.Runs
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -50,6 +51,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -79,6 +83,8 @@ import java.security.PublicKey
 import java.security.Signature
 import java.security.UnrecoverableKeyException
 import java.security.cert.Certificate
+import java.security.cert.CertificateFactory
+import java.security.cert.X509CRL
 import java.security.spec.AlgorithmParameterSpec
 import java.security.spec.ECGenParameterSpec
 import java.security.spec.InvalidKeySpecException
@@ -102,7 +108,7 @@ class SSHCertificateClassTest {
     private val subject: PublicKey = ecKeys().public
 
     /** Made before the generator is mocked; each generation takes the next. */
-    private val spareKeys = ArrayDeque(List(3) { ecKeys() })
+    private val spareKeys = ArrayDeque(List(5) { ecKeys() })
 
     /** The entries of the Keystore, by alias. */
     private val entries = ConcurrentHashMap<String, KeyPair>()
@@ -770,4 +776,82 @@ class SSHCertificateClassTest {
         assertFalse(entries.containsKey("xkey_ssh_ca"))
         assertNull(markerState())
     }
+
+    // --- an authority with names of its own ---------------------------
+
+    /** What the app holds under its own names: the keys, the record and the certificates. */
+    private fun appState(): List<Any?> = listOf(
+        listOf(AndroidCA.ROOT_CA_ALIAS, AndroidCA.INTERMEDIATE_CA_ALIAS, "xkey_ssh_ca").map { entries[it] },
+        marker.all.toMap(),
+        preferences("xkey_ca").all.toMap()
+    )
+
+    private fun preferences(name: String): SharedPreferences =
+        RuntimeEnvironment.getApplication().getSharedPreferences(name, Context.MODE_PRIVATE)
+
+    @Test
+    fun `an authority with other names leaves what the app holds alone`() = runBlocking {
+        every { AuditLogger.logCertificateIssued(any(), any(), any()) } just Runs
+        every { AuditLogger.logCRLGenerated(any()) } just Runs
+        every { keyStore.getEntry(any(), any()) } answers {
+            val keys = entries.getValue(firstArg())
+            mockk<KeyStore.PrivateKeyEntry> {
+                every { certificate } returns mockk { every { publicKey } returns keys.public }
+                every { privateKey } returns keys.private
+            }
+        }
+        issueUser()
+        entries[AndroidCA.ROOT_CA_ALIAS] = ecKeysBeforeMock
+        preferences("xkey_ca").edit().putString("root_ca_cert_der", "the app's certificate").commit()
+        val held = appState()
+
+        val other = AndroidCA(
+            context,
+            rootAlias = "other_root",
+            intermediateAlias = "other_intermediate",
+            prefsName = "other_ca",
+            sshAlias = "other_ssh",
+            sshRecordName = "other_ssh_record"
+        ) { keyStore }
+        other.certificateDao = mockk(relaxed = true) { coEvery { getRevoked() } returns emptyList() }
+        val generated = other.initialize()
+        assertTrue("$generated", generated is CAInitResult.Success)
+
+        val intermediate = entries.getValue("other_intermediate").public
+        val requester = requesterKeys
+        val csr = JcaPKCS10CertificationRequestBuilder(X500Name("CN=requester"), requester.public)
+            .build(JcaContentSignerBuilder("SHA256withECDSA").build(requester.private)).encoded
+        val profile = CertificateProfile.IDevID()
+        val issued = listOf(
+            other.issueIDevIDCertificate(csr, "device"),
+            other.issueCertificate(csr, profile),
+            other.issueForPublicKey(requester.public, X500Name("CN=requester"), profile)
+        )
+        val x509 = CertificateFactory.getInstance("X.509")
+        for (certificate in issued) {
+            x509.generateCertificate(certificate.certificate.inputStream()).verify(intermediate)
+            assertEquals("the chain has the intermediate and the root", 3, certificate.chain.size)
+        }
+        (x509.generateCRL(other.generateCRL().inputStream()) as X509CRL).verify(intermediate)
+        val ssh = SSHCertificateAuthority(
+            context, EnterprisePolicyGate(flowOf(EffectivePolicy.None)), alias = "other_ssh", recordName = "other_ssh_record"
+        )
+        val sshCertificates = listOf(
+            ssh.issueUserCertificate(subject, "alice@example.com", listOf("alice")),
+            ssh.issueHostCertificate(subject, "server.example.com", listOf("server.example.com"))
+        )
+        sshCertificates.forEach { assertSignedBy(entries.getValue("other_ssh").public, it) }
+        assertEquals("the issuance changed what the app holds", held, appState())
+
+        other.reset()
+
+        assertEquals("the reset changed what the app holds", held, appState())
+        assertTrue("a key is left", entries.keys.none { it.startsWith("other_") })
+        assertTrue("a certificate is left", preferences("other_ca").all.isEmpty())
+        assertTrue("the record is left", preferences("other_ssh_record").all.isEmpty())
+        val names = listOf(AndroidCA.ROOT_CA_ALIAS, AndroidCA.INTERMEDIATE_CA_ALIAS, "xkey_ssh_ca")
+        verify(exactly = 0) { keyStore.deleteEntry(match { it in names }) }
+    }
+
+    private val requesterKeys: KeyPair = ecKeys()
 }

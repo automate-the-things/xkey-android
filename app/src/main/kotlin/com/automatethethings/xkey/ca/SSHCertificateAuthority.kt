@@ -95,8 +95,8 @@ private sealed interface OwnKeyState {
  * own. The Keystore can report an entry that is there as absent, so its answer alone
  * does not say whether the authority has a key. No backup holds the preferences.
  */
-private class OwnKeyMarker(context: Context) {
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+private class OwnKeyMarker(context: Context, name: String) {
+    private val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
 
     fun read(): OwnKeyState = when (val state = prefs.getString(STATE, null)) {
         null -> OwnKeyState.None
@@ -138,7 +138,6 @@ private class OwnKeyMarker(context: Context) {
     }
 
     private companion object {
-        const val PREFS_NAME = "xkey_ssh_ca"
         const val STATE = "state"
         const val STATE_MAKING = "making"
         const val STATE_READY = "ready"
@@ -153,18 +152,23 @@ private class OwnKeyMarker(context: Context) {
  */
 private val ownKeyLock = Mutex()
 
-/** Removes the authority's own key and then its marker. The caller holds [ownKeyLock]. */
-private fun removeOwnKey(keyStore: KeyStore, marker: OwnKeyMarker) {
+/** Removes the authority's own key [alias] and then its marker. The caller holds [ownKeyLock]. */
+private fun removeOwnKey(keyStore: KeyStore, alias: String, marker: OwnKeyMarker) {
     // Without a lookup first, which could report an entry that is there as absent. To
     // delete an entry that is not there is no error.
-    keyStore.deleteEntry(SSHCertificateAuthority.SSH_CA_ALIAS)
+    keyStore.deleteEntry(alias)
     marker.clear()
 }
 
-/** The CA keys in the Android Keystore. */
+/**
+ * The CA keys in the Android Keystore. The authority's own key is [ownAlias], and
+ * [recordName] names its marker.
+ */
 private class KeystoreSigners(
     private val context: Context,
-    private val policyGate: EnterprisePolicyGate
+    private val policyGate: EnterprisePolicyGate,
+    private val ownAlias: String,
+    private val recordName: String
 ) {
 
     /**
@@ -173,10 +177,10 @@ private class KeystoreSigners(
      */
     suspend fun signer(alias: String): SSHCertificateSigner {
         val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-        if (alias != SSHCertificateAuthority.SSH_CA_ALIAS) return existingSigner(keyStore, alias)
+        if (alias != ownAlias) return existingSigner(keyStore, alias)
         // The lookup is under the lock too: a StrongBox attempt that fails can leave an
         // entry for a moment, which must not be taken for the key.
-        return ownKeyLock.withLock { ownSigner(keyStore, alias, OwnKeyMarker(context)) }
+        return ownKeyLock.withLock { ownSigner(keyStore, alias, OwnKeyMarker(context, recordName)) }
     }
 
     private suspend fun ownSigner(keyStore: KeyStore, alias: String, marker: OwnKeyMarker): SSHCertificateSigner =
@@ -189,7 +193,7 @@ private class KeystoreSigners(
             }
 
             OwnKeyState.Making -> {
-                removeOwnKey(keyStore, marker)
+                removeOwnKey(keyStore, alias, marker)
                 makeOwnKey(keyStore, alias, marker)
             }
 
@@ -222,7 +226,7 @@ private class KeystoreSigners(
             marker.store(OwnKeyState.Ready(key.public.encoded))
             return signerOf(key)
         } catch (e: Throwable) {
-            runCatching { removeOwnKey(keyStore, marker) }.onFailure(e::addSuppressed)
+            runCatching { removeOwnKey(keyStore, alias, marker) }.onFailure(e::addSuppressed)
             throw e
         }
     }
@@ -334,19 +338,32 @@ private class KeystoreSigners(
  * Supports issuing both user and host certificates. All signing operations use
  * Android Keystore (StrongBox/TEE) — private keys never leave hardware.
  *
+ * @param ownAlias The alias of the authority's own key, which signs unless another alias
+ *   is asked for.
  * @param signerFor Supplies the signer of a CA key alias. Tests pass one in; the app
  *   takes the keys of the Android Keystore.
  */
-class SSHCertificateAuthority internal constructor(
+class SSHCertificateAuthority private constructor(
+    private val ownAlias: String,
     private val signerFor: suspend (String) -> SSHCertificateSigner
 ) {
+
+    /** An authority whose keys come from [signerFor]. */
+    internal constructor(signerFor: suspend (String) -> SSHCertificateSigner) : this(SSH_CA_ALIAS, signerFor)
 
     /**
      * An authority with the keys of the Android Keystore. [context] holds the marker of
      * the authority's own key, and [policyGate] is asked before that key is made.
+     *
+     * [alias] and [recordName] name that key and its marker. The app always uses the
+     * defaults; a test on a phone passes names of its own, so it does not touch the app's.
      */
-    internal constructor(context: Context, policyGate: EnterprisePolicyGate) :
-        this(KeystoreSigners(context, policyGate)::signer)
+    internal constructor(
+        context: Context,
+        policyGate: EnterprisePolicyGate,
+        alias: String = SSH_CA_ALIAS,
+        recordName: String = OWN_KEY_RECORD
+    ) : this(alias, KeystoreSigners(context, policyGate, alias, recordName)::signer)
 
     /** An authority with the keys of the Android Keystore, under the enterprise policy of the phone. */
     constructor(context: Context) : this(context, EnterprisePolicyGate(enterprisePolicyFlow(context)))
@@ -356,6 +373,9 @@ class SSHCertificateAuthority internal constructor(
 
         /** The authority's own signing key. */
         const val SSH_CA_ALIAS = "xkey_ssh_ca"
+
+        /** The name of the record of the authority's own key. */
+        internal const val OWN_KEY_RECORD = "xkey_ssh_ca"
 
         private const val DEFAULT_USER_VALIDITY_DAYS = 365
         private const val DEFAULT_HOST_VALIDITY_DAYS = 730
@@ -369,13 +389,17 @@ class SSHCertificateAuthority internal constructor(
         )
 
         /**
-         * Removes the authority's own key from [keyStore], and then its marker: the reset of
-         * the authority. It waits for a generation that runs. The next issuance makes a new
-         * key. When it fails the key may still be there, and an issuance goes on with what is
-         * left.
+         * Removes the authority's own key [alias] from [keyStore], and then its marker
+         * [recordName]: the reset of the authority. It waits for a generation that runs. The
+         * next issuance makes a new key. When it fails the key may still be there, and an
+         * issuance goes on with what is left.
          */
-        internal suspend fun removeSigningKey(context: Context, keyStore: KeyStore) =
-            ownKeyLock.withLock { removeOwnKey(keyStore, OwnKeyMarker(context)) }
+        internal suspend fun removeSigningKey(
+            context: Context,
+            keyStore: KeyStore,
+            alias: String = SSH_CA_ALIAS,
+            recordName: String = OWN_KEY_RECORD
+        ) = ownKeyLock.withLock { removeOwnKey(keyStore, alias, OwnKeyMarker(context, recordName)) }
     }
 
     /**
@@ -397,7 +421,7 @@ class SSHCertificateAuthority internal constructor(
         validityDays: Int = DEFAULT_USER_VALIDITY_DAYS,
         extensions: Map<String, String> = DEFAULT_USER_EXTENSIONS,
         criticalOptions: Map<String, String> = emptyMap(),
-        signingAlias: String = SSH_CA_ALIAS
+        signingAlias: String = ownAlias
     ): IssuedSSHCertificate = withContext(Dispatchers.Default) {
         Log.i(TAG, "Issuing SSH user certificate for: $keyId")
 
@@ -429,7 +453,7 @@ class SSHCertificateAuthority internal constructor(
         keyId: String,
         hostnames: List<String>,
         validityDays: Int = DEFAULT_HOST_VALIDITY_DAYS,
-        signingAlias: String = SSH_CA_ALIAS
+        signingAlias: String = ownAlias
     ): IssuedSSHCertificate = withContext(Dispatchers.Default) {
         Log.i(TAG, "Issuing SSH host certificate for: $keyId")
 
