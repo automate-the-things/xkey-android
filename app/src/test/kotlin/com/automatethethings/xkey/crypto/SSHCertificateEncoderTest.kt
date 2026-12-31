@@ -166,14 +166,16 @@ class SSHCertificateEncoderTest {
         )
     }
 
-    /** Options/extensions are name || string(string(value)) pairs. */
+    /** Options/extensions are name || string(string(value)) pairs; a flag is name || string(). */
     private fun parseOptions(blob: ByteArray): List<Pair<String, String>> {
         val r = SshReader(blob)
         val out = mutableListOf<Pair<String, String>>()
         while (r.remaining > 0) {
             val name = r.text()
             val wrapped = r.bytes()
-            out += name to SshReader(wrapped).text()
+            val value = if (wrapped.isEmpty()) "" else SshReader(wrapped).text()
+            assertEquals("$name: a flag has empty data", wrapped.isEmpty(), value.isEmpty())
+            out += name to value
         }
         return out
     }
@@ -431,7 +433,7 @@ class SSHCertificateEncoderTest {
     }
 
     @Test
-    fun `buildCertificateBody sorts extensions and wraps empty values as empty strings`() {
+    fun `buildCertificateBody sorts extensions and leaves the data of a flag empty`() {
         val parsed = parseBody(
             buildBody(
                 extensions = linkedMapOf(
@@ -471,6 +473,37 @@ class SSHCertificateEncoderTest {
         assertEquals("force-command", optionsReader.text())
         val wrapped = optionsReader.bytes()
         assertEquals("/bin/sh".length + 4, wrapped.size)
+    }
+
+    /** The name and the data, as they are in the bytes, of each option in [blob]. */
+    private fun rawOptions(blob: ByteArray): List<Pair<String, List<Byte>>> {
+        val reader = SshReader(blob)
+        return buildList {
+            while (reader.remaining > 0) add(reader.text() to reader.bytes().toList())
+        }
+    }
+
+    @Test
+    fun `an option that carries a value nests a string also when the value is empty`() {
+        val body = buildBody(
+            critical = mapOf("force-command" to "", "source-address" to ""),
+            extensions = mapOf("permit-pty" to "", "permit-user-rc" to "")
+        )
+        val reader = SshReader(body).apply {
+            text(); bytes(); text(); bytes()      // type, nonce, curve, point
+            uint64(); uint32(); text(); bytes()   // serial, type, keyId, principals
+            uint64(); uint64()                    // validity window
+        }
+
+        val emptyString = List<Byte>(4) { 0 } // the length of a string of no bytes
+        assertEquals(
+            listOf("force-command" to emptyString, "source-address" to emptyString),
+            rawOptions(reader.bytes())
+        )
+        assertEquals(
+            listOf("permit-pty" to emptyList<Byte>(), "permit-user-rc" to emptyList()),
+            rawOptions(reader.bytes())
+        )
     }
 
     @Test

@@ -39,6 +39,9 @@ object SSHCertificateEncoder {
     const val SSH_CERT_TYPE_USER = 1
     const val SSH_CERT_TYPE_HOST = 2
 
+    /** The options OpenSSH defines with a value; every other one it defines is a flag. */
+    private val VALUE_OPTIONS = setOf("force-command", "source-address")
+
     /**
      * Build the certificate body (everything before the signature).
      *
@@ -99,10 +102,10 @@ object SSHCertificateEncoder {
         writeUint64(out, validAfter)
         writeUint64(out, validBefore)
 
-        // Critical options (sorted map, each value wrapped as nested SSH string)
+        // Critical options (sorted map, a value wrapped as nested SSH string)
         writeSortedOptions(out, criticalOptions)
 
-        // Extensions (sorted map, each value wrapped as nested SSH string)
+        // Extensions (sorted map, a value wrapped as nested SSH string)
         writeSortedOptions(out, extensions)
 
         // Reserved (empty string)
@@ -222,7 +225,7 @@ object SSHCertificateEncoder {
         is ECPublicKey -> {
             val fieldSize = publicKey.params.curve.field.fieldSize
             when (fieldSize) {
-                256 -> "ecdsa-sha2-nistp256-cert-v01@openssh.com"
+                256 -> FormatAlgorithm.SSH_ECDSA_P256.contractName
                 384 -> "ecdsa-sha2-nistp384-cert-v01@openssh.com"
                 521 -> "ecdsa-sha2-nistp521-cert-v01@openssh.com"
                 else -> throw IllegalArgumentException("Unsupported EC field size: $fieldSize")
@@ -375,20 +378,21 @@ object SSHCertificateEncoder {
      * Write a sorted map of options/extensions in SSH certificate format.
      *
      * Each entry is: string(name) || string(data)
-     * Where data is itself an SSH string (even empty values are a 4-byte zero-length string).
+     * Where data is itself an SSH string for an entry with a value, and empty for a flag
+     * such as `permit-pty`. OpenSSH refuses a flag that carries data, and one of the
+     * [VALUE_OPTIONS] that carries none, also when its value is empty. Any other name
+     * without a value is written as a flag.
      */
     private fun writeSortedOptions(out: ByteArrayOutputStream, options: Map<String, String>) {
         val optionsBlob = ByteArrayOutputStream()
         for (key in options.keys.sorted()) {
             writeSSHString(optionsBlob, key.toByteArray(Charsets.UTF_8))
             val value = options[key]!!
-            if (value.isEmpty()) {
-                // Empty value: a string containing an empty string (4 zero bytes)
-                val emptyWrapped = ByteArrayOutputStream()
-                writeSSHString(emptyWrapped, ByteArray(0))
-                writeSSHString(optionsBlob, emptyWrapped.toByteArray())
+            if (value.isEmpty() && key !in VALUE_OPTIONS) {
+                // A flag: its data is empty, not a string containing an empty string
+                writeSSHString(optionsBlob, ByteArray(0))
             } else {
-                // Non-empty value: a string containing another string
+                // A value: a string containing another string
                 val wrappedValue = ByteArrayOutputStream()
                 writeSSHString(wrappedValue, value.toByteArray(Charsets.UTF_8))
                 writeSSHString(optionsBlob, wrappedValue.toByteArray())
