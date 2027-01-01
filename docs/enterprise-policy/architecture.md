@@ -131,7 +131,10 @@ wizard run per machine.
   checked when the policy was accepted and the seal protects the record since.
 - **Unreadable store.** A stored policy that cannot be read counts as in force
   with the strictest values, not as absent. New policies are refused
-  `STORE_UNREADABLE`.
+  `STORE_UNREADABLE`. The store is read again at each later use until a read
+  succeeds, so a Keystore that failed once does not lock a phone, with or
+  without a policy, until the app restarts. A damaged record fails every read
+  and stays refused.
 - **Removal.** Only by wiping the app (clear data or uninstall), which also
   destroys every Keystore key the app holds. A user cannot drop to personal
   mode and keep the keys, which is stronger than the desktop, where deleting
@@ -191,6 +194,7 @@ or operation throws `PolicyLockedException` and is audited; over the wire it is
 | Algorithms | `phone_allowed_key_algorithms`, `phone_require_strongbox` | Key creation refuses other algorithms; names are compared without case, `-` or `_`, and `EdDSA` and `Ed25519` are the same name. StrongBox required refuses every new key outside StrongBox, so also software and exportable keys |
 | Attestation | `attestation_mode`, `pairing_allow_unattestable_devices` | `attestation_mode` turns `requireFullAttestation` and `requireTrustedIDevID` on, unless it is `auto`, `software` or empty. `pairing_allow_unattestable_devices` `false` turns `trustNewDevices` off. All three settings are enforced only while the user's `enabled` (Trusted computing) is on; it is off by default and no policy field sets it. What each setting refuses is in [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
 | Certificates of a desktop's TPM keys | `phone_tpm_certificate_validity` (duration) | Replaces the user's `tpmCertificateDays`, longer or shorter: how long the two certificates this phone issues at an enrollment are valid. A whole number of days from 1 to 41666666 when written in hours (`999999984h`), since each part of a duration has at most nine digits; with minutes and seconds added, up to 42372685 days (`999999999h999999999m999987660s`). Any other value refuses the whole policy. A policy that cannot be read keeps the user's value up to 365 days. Certificates already issued are not changed. See [the issued certificates](../trusted-computing-enrollment/architecture.md#the-issued-certificates) |
+| PCR banks of a desktop's quote | `allowed_pcr_banks` (list of strings) | The PCR banks a desktop's quote may use, at the enrollment and at each later check. See [Allowed PCR banks](#allowed-pcr-banks) |
 | User verification | `fido2_always_uv`, `phone_attestation_biometric_policy`, `phone_auth_time_window_max` | `fido2_always_uv` `true` sets `UserVerificationPolicy.REQUIRED`; `phone_attestation_biometric_policy` sets `AttestationBiometricPolicy` (`paired_devices_skip`, `never`, any other value is `ALWAYS`); the time window and the length of a session are capped |
 | PIN | `min_pin_length`, `pin_max_attempts` | Read and type-checked only; the app does not apply them to its PINs yet |
 | PIN and passphrase derivation | `phone_require_approved_algorithms` (boolean) | `true` derives every new hash of a PIN and key of a vault passphrase with Android's own PBKDF2 in place of Argon2id, and replaces an Argon2id record at its next correct entry, before that entry is answered (`EnterprisePolicyGate.requiresApprovedAlgorithms`, asked at each derivation). A policy that cannot be read asks for it too. An absent field, `null`, `false` and no policy do not; records made with PBKDF2 then stay and still verify. See [derivation records](../pin/architecture.md#derivation-records) |
@@ -242,6 +246,35 @@ Two fields say which factors may open the vault of a paired desktop:
 The two fields are not in the golden policy file described below. They join it
 with the change that makes the phone enforce the rule.
 
+### Allowed PCR banks
+
+A desktop's TPM quotes its PCR values in the bank of the hash algorithm its
+attestation key names itself with. `allowed_pcr_banks` lists the banks the phone
+accepts: one or more of `sha256`, `sha384` and `sha512`, in exactly these
+characters. The field is shared with the desktop.
+
+- **The format.** An absent field and `null` are the same: not set. An empty
+  list, a value that is not a list of strings, and a list with any other name,
+  also beside allowed ones, refuse the whole policy as a format error
+  (`BAD_FORMAT`). `sha1` is such a name.
+- **The answer of the gate.** `EnterprisePolicyGate.allowedPcrBanks` returns the
+  listed banks. Without a policy, or with the field not set, it returns all
+  three. A policy that cannot be read allows none, because it may have allowed
+  fewer and which ones is not known.
+- **The one place it is enforced.** `DesktopQuoteCheck.run` asks for the allowed
+  banks at each check, so a changed policy counts from the next check on. A
+  desktop whose bank is not allowed is refused before it is asked for a quote.
+  The SHA-1 bank is refused there under every policy, and with no policy.
+- **What the user sees.** The reason names the desktop's bank and the allowed
+  ones. At an enrollment it is stored as a `QuoteInvalid` refusal; at a later
+  check the desktop is not verified, and its earlier check is removed. See
+  [the ceremony and the later check](../trusted-computing-enrollment/architecture.md#the-later-check).
+- **A recorded check is not looked at again.** One that is still within its
+  accepted age serves operations until it is too old, also when the policy has
+  changed since.
+
+The field is not in the golden policy file described below.
+
 ## One YAML block for both sides
 
 The SO writes one `policy:` block:
@@ -269,8 +302,8 @@ policy:
 
 The desktop is to ignore the `phone_*` fields. The phone ignores desktop-only
 fields (`allowed_backends`, `storage_type`, `extension_*`, `api_explorer_*`).
-Shared fields such as the PIN rules, `fido2_always_uv` and `attestation_mode`
-are meant for both. The phone refuses a policy with an unknown `phone_*` field, because a
+Shared fields such as the PIN rules, `fido2_always_uv`, `attestation_mode` and
+`allowed_pcr_banks` are meant for both. The phone refuses a policy with an unknown `phone_*` field, because a
 restriction it cannot enforce must not pass as applied; other unknown fields
 are ignored on both sides, so either side can add its own fields first.
 Durations are hours, minutes and seconds in that order, such as `5m`, `30s` or
@@ -283,7 +316,8 @@ each repository. The phone has the fixture and its test,
 
 The fixture is `app/src/test/resources/enterprise-policy/golden-policy.json`:
 the canonical JSON (RFC 8785) of a payload that sets every phone and shared
-field, plus desktop-only and unknown fields. Its SHA-256 is in
+field except `vault_factor_rule`, `phone_vault_factor_roots` and
+`allowed_pcr_banks`, plus desktop-only and unknown fields. Its SHA-256 is in
 `golden-policy.json.sha256` next to it. The desktop repository is to hold the
 same bytes and assert the same hash, so a fixture change lands in both
 repositories with the new hash.

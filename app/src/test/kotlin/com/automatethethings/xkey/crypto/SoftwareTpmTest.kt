@@ -151,6 +151,26 @@ class SoftwareTpmTest {
     }
 
     @Test
+    fun `a TPM whose IAK names itself with another hash quotes that hash's bank`() {
+        val digestSizes = mapOf(TpmAlg.SHA1 to 20, TpmAlg.SHA384 to 48, TpmAlg.SHA512 to 64)
+        digestSizes.forEach { (nameAlg, size) ->
+            val tpm = SoftwareTpm(iakNameAlg = nameAlg)
+            val bank = TpmAlg.bankName(nameAlg)!!
+            val nonce = ByteArray(32) { it.toByte() }
+            val quote = tpm.quote(nonce, bank, (0..7).toList())
+
+            val attest =
+                TpmQuoteVerifier.verify(tpm.iak, quote.quoted, quote.signature, nonce, bank, quote.pcrValues)
+            assertEquals(bank, listOf(nameAlg), attest.pcrSelections.map { it.hashAlg })
+            assertEquals(bank, setOf(size), quote.pcrValues.values.map { it.size }.toSet())
+            assertEquals("$bank: the IAK signs with SHA-256", 32, attest.pcrDigest.size)
+            assertThrows(bank, IllegalArgumentException::class.java) {
+                tpm.quote(nonce, "sha256", (0..7).toList())
+            }
+        }
+    }
+
+    @Test
     fun `the IDevID certification verifies against the IAK`() {
         val tpm = SoftwareTpm()
         val (info, signature) = tpm.certify()

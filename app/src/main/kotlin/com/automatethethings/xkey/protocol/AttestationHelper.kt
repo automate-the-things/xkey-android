@@ -26,6 +26,8 @@ import com.automatethethings.xkey.ca.EnrolledDevice
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.crypto.TpmPublicArea
 import com.automatethethings.xkey.crypto.TpmStructureException
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -53,16 +55,20 @@ import java.security.cert.CertificateFactory
  * @param serverConfigured whether a server is the certificate authority, also
  *   with trusted computing switched off; the phone then does not check a
  *   desktop itself
+ * @param allowedPcrBanks the PCR banks a desktop's quote may use, asked at
+ *   each check
  */
 class AttestationHelper internal constructor(
     private val pairedDevices: () -> PairedDeviceRepository,
     private val enrolledDevices: () -> EnrolledDeviceRepository,
-    private val serverConfigured: suspend () -> Boolean
+    private val serverConfigured: suspend () -> Boolean,
+    private val allowedPcrBanks: suspend () -> Set<String>
 ) {
     constructor(context: Context) : this(
         pairedDevices = { PairedDeviceRepository(context) },
         enrolledDevices = { EnrolledDeviceRepository(context) },
-        serverConfigured = { TrustedComputingSettingsRepository(context).getSettings().xkmsServerConfigured }
+        serverConfigured = { TrustedComputingSettingsRepository(context).getSettings().xkmsServerConfigured },
+        allowedPcrBanks = { EnterprisePolicyGate(enterprisePolicyFlow(context)).allowedPcrBanks() }
     )
 
     companion object {
@@ -102,9 +108,10 @@ class AttestationHelper internal constructor(
      * A desktop with no completed ceremony in its current pairing is asked
      * nothing; it is complete when both stores hold the certificate it issued.
      * A quote that verifies is recorded as the desktop's check; one that does
-     * not is recorded as a rejection, which replaces an earlier check. No
-     * answer, and an error answer, change nothing stored. Cancellation is
-     * passed on.
+     * not is recorded as a rejection, which replaces an earlier check. A
+     * desktop whose PCR bank is not allowed is asked nothing and recorded as a
+     * rejection too. No answer, and an error answer, change nothing stored.
+     * Cancellation is passed on.
      */
     suspend fun checkDesktop(publicKeyHex: String, requester: EnrollmentRequester): AttestationResult {
         val paired: PairedDeviceRepository
@@ -122,12 +129,22 @@ class AttestationHelper internal constructor(
         }
 
         val quote = try {
-            DesktopQuoteCheck(requester).run(known.iak)
+            DesktopQuoteCheck(requester, allowedPcrBanks).run(known.iak)
         } catch (e: Exception) {
             passCancellationOn(e)
             Log.e(TAG, "The desktop could not be asked for a quote", e)
             return AttestationResult.Failure(e.reason())
         }
+
+        suspend fun rejected(detail: String): AttestationResult {
+            Log.w(TAG, "The desktop's quote is rejected: $detail")
+            return record(AttestationResult.NotVerified(R.string.desktop_check_quote_rejected, detail)) {
+                enrolled.recordCheck(publicKeyHex, known.iak.raw, known.iakCertificate, known.pairing) {
+                    paired.clearDeviceAttestation(publicKeyHex, known.pairing, detail)
+                }
+            }
+        }
+
         return when (quote) {
             // The key itself has no PCR bank, so the desktop was asked nothing.
             is QuoteCheck.NoPcrBank ->
@@ -139,14 +156,11 @@ class AttestationHelper internal constructor(
                 AttestationResult.Failure(quote.detail)
             }
 
-            is QuoteCheck.Invalid -> {
-                Log.w(TAG, "The desktop's quote is rejected: ${quote.detail}")
-                record(AttestationResult.NotVerified(R.string.desktop_check_quote_rejected, quote.detail)) {
-                    enrolled.recordCheck(publicKeyHex, known.iak.raw, known.iakCertificate, known.pairing) {
-                        paired.clearDeviceAttestation(publicKeyHex, known.pairing, quote.detail)
-                    }
-                }
-            }
+            // The desktop was asked nothing, but what it can offer is refused,
+            // so its earlier check goes as with a quote that does not verify.
+            is QuoteCheck.BankNotAllowed -> rejected(quote.detail)
+
+            is QuoteCheck.Invalid -> rejected(quote.detail)
 
             is QuoteCheck.Verified -> record(AttestationResult.Verified(quote.verifiedAt)) {
                 enrolled.recordCheck(publicKeyHex, known.iak.raw, known.iakCertificate, known.pairing) {

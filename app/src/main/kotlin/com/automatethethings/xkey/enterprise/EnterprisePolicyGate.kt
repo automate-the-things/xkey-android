@@ -56,6 +56,10 @@ import kotlinx.coroutines.withContext
  * [vaultFactorRule] refuses nothing itself: it answers which factors may open
  * a desktop's vault. For an unreadable store that is the strict rule with no
  * roots.
+ *
+ * [allowedPcrBanks] refuses nothing itself: it answers which PCR banks a
+ * desktop's quote may use (`allowed_pcr_banks`). For an unreadable store that
+ * is none.
  */
 class EnterprisePolicyGate(
     private val policy: Flow<EffectivePolicy>,
@@ -121,6 +125,9 @@ class EnterprisePolicyGate(
 
     /** Whether the policy in force now asks for approved algorithms ([Companion.requiresApprovedAlgorithms]). */
     suspend fun requiresApprovedAlgorithms(): Boolean = requiresApprovedAlgorithms(current())
+
+    /** The PCR banks a desktop's quote may use under the policy in force now ([Companion.allowedPcrBanks]). */
+    suspend fun allowedPcrBanks(): Set<String> = allowedPcrBanks(current())
 
     private fun refuseIf(refusal: Refusal?) {
         if (refusal == null) return
@@ -221,6 +228,18 @@ class EnterprisePolicyGate(
                 keyWithPin = policy.policy.phone.vaultFactorRule == PhonePolicy.VAULT_FACTOR_KEY_WITH_PIN,
                 roots = policy.policy.phone.phoneVaultFactorRoots.orEmpty(),
             )
+        }
+
+        /**
+         * The PCR banks a desktop's quote may use under [policy]
+         * (`allowed_pcr_banks`). Without a policy, and in one that does not
+         * set the field, every bank the field can name. An unreadable policy
+         * may have allowed fewer, and which is not known, so it allows none.
+         */
+        fun allowedPcrBanks(policy: EffectivePolicy): Set<String> = when (policy) {
+            EffectivePolicy.None -> PhonePolicy.PCR_BANKS
+            EffectivePolicy.Unreadable -> emptySet()
+            is EffectivePolicy.Applied -> policy.policy.phone.allowedPcrBanks ?: PhonePolicy.PCR_BANKS
         }
 
         fun keyCreationRefusal(

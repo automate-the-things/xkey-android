@@ -146,6 +146,7 @@ class DeviceDetailRefusalAfterUnpairUiTest {
             isCurrent = { true },
             xkmsServerConfigured = { false },
             daysToIssueFor = { error("nothing is issued here") },
+            allowedPcrBanks = { error("no quote is asked for here") },
             onboardingRequired = true
         )
         try {

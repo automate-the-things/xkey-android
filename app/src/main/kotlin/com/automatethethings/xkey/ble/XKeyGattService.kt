@@ -226,7 +226,12 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
     private val desktopCheck = AttestationHelper(
         pairedDevices = { pairedDeviceRepository ?: PairedDeviceRepository(this) },
         enrolledDevices = { enrolledDeviceRepository ?: EnrolledDeviceRepository(this) },
-        serverConfigured = { trustedComputingSettingsRepository.getSettings().xkmsServerConfigured }
+        serverConfigured = { trustedComputingSettingsRepository.getSettings().xkmsServerConfigured },
+        allowedPcrBanks = {
+            com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
+                com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
+            ).allowedPcrBanks()
+        }
     )
 
     // WakeLock for keeping BLE radio active during background operation

@@ -17,6 +17,7 @@ package com.automatethethings.xkey.ble
 import android.app.Application
 import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.enterprise.noEnterprisePolicy
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.AttestationHelper.AttestationResult
 import com.automatethethings.xkey.protocol.ErrorCodes
@@ -117,7 +118,7 @@ class DesktopConnectionCheckTest {
     private val tracker = DesktopSessionTracker { sessions.client() }
 
     private var server = false
-    private val helper = AttestationHelper({ desktop.paired }, { desktop.enrolled }, { server })
+    private val helper = AttestationHelper({ desktop.paired }, { desktop.enrolled }, { server }, { PhonePolicy.PCR_BANKS })
     private var ask: suspend (DesktopPeerSession) -> AttestationResult = { session ->
         val requester = EnrollmentRequester { method, params -> session.client.requestResult(method, params) }
         helper.checkDesktop(session.peerPublicKeyHex, requester)

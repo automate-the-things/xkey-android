@@ -23,12 +23,23 @@ import com.automatethethings.xkey.ble.EnrolledDesktop
 import com.automatethethings.xkey.ble.EnrolledDesktop.Companion.EARLIER_CHECK
 import com.automatethethings.xkey.ble.EnrollmentRequester
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.enterprise.ApplyResult
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
+import com.automatethethings.xkey.enterprise.PolicySourceKind
+import com.automatethethings.xkey.enterprise.PolicyTestSigner
+import com.automatethethings.xkey.enterprise.appliedPolicy
 import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.enterprise.noEnterprisePolicy
+import com.automatethethings.xkey.enterprise.policyOf
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.protocol.AttestationHelper.AttestationResult
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
+import com.automatethethings.xkey.settings.PairedDeviceData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.testing.ReleaseMocks
@@ -41,6 +52,7 @@ import io.mockk.spyk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -55,6 +67,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
+import java.io.File
 import java.io.IOException
 import java.util.Base64
 
@@ -65,7 +78,9 @@ import java.util.Base64
  * Counterpart: the `remote.getAttestationQuote` responder in go-xkms
  * (`xkey/pkg/pairing`). A quote that verifies under the key the ceremony
  * proved is the only thing that records a check; a rejected quote removes an
- * earlier one; no answer, and nothing asked, change nothing.
+ * earlier one; no answer, and nothing asked, change nothing. The exception is
+ * a desktop whose PCR bank is not allowed: it is asked nothing, and its earlier
+ * check goes too.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -81,13 +96,17 @@ class AttestationHelperTest {
     private val desktop = EnrolledDesktop(PEER)
     private var useServer = false
 
+    /** The enterprise policy in force; each check reads it. */
+    private var policy: EffectivePolicy = EffectivePolicy.None
+
     /** The params of every request that reached the desktop. */
     private val asked = mutableListOf<JSONObject>()
 
     private fun helper(
         paired: PairedDeviceRepository = desktop.paired,
-        enrolled: EnrolledDeviceRepository = desktop.enrolled
-    ) = AttestationHelper({ paired }, { enrolled }, { useServer })
+        enrolled: EnrolledDeviceRepository = desktop.enrolled,
+        allowedPcrBanks: suspend () -> Set<String> = { EnterprisePolicyGate.allowedPcrBanks(policy) }
+    ) = AttestationHelper({ paired }, { enrolled }, { useServer }, allowedPcrBanks)
 
     /** A desktop that answers with what [answer] makes of the request's params. */
     private fun answering(answer: suspend (JSONObject) -> JSONObject) = EnrollmentRequester { method, params ->
@@ -194,6 +213,165 @@ class AttestationHelperTest {
             emptyList<String>(),
             lines.filter { Regex("(?<!not )verified|succe|complete", RegexOption.IGNORE_CASE).containsMatchIn(it) }
         )
+    }
+
+    // -------------------------------------------------------------------------
+    // The PCR bank of the quote
+    // -------------------------------------------------------------------------
+
+    private fun allowing(vararg banks: String) = appliedPolicy(PhonePolicy(allowedPcrBanks = setOf(*banks)))
+
+    /** An enrolled desktop that quotes [bank], with an earlier check. */
+    private fun checkedDesktop(bank: String) =
+        EnrolledDesktop(PEER, tpm = EnrolledDesktop.tpmQuoting(bank)).apply {
+            enroll()
+            recordCheck()
+        }
+
+    /**
+     * [helper]'s check of [desktop] is not verified for the reason [detail]
+     * and asks nothing. The earlier check is gone, and the reason is stored.
+     */
+    private fun assertBankRefused(
+        what: String,
+        desktop: EnrolledDesktop,
+        detail: String,
+        helper: AttestationHelper = helper(desktop.paired, desktop.enrolled)
+    ) {
+        asked.clear()
+        assertEquals("$what: an earlier check", EARLIER_CHECK, desktop.stored.lastAttestationTime)
+
+        val result = check(helper) { desktop.quoteFor(it) }
+
+        assertEquals(what, AttestationResult.NotVerified(R.string.desktop_check_quote_rejected, detail), result)
+        assertEquals("$what: nothing is asked", 0, asked.size)
+        assertNull("$what: the earlier check is gone", desktop.stored.lastAttestationTime)
+        assertTrue(what, desktop.stored.hasRejectedCheck)
+        assertEquals("$what: the whole reason is stored", detail, desktop.stored.lastRejectedCheckReason)
+    }
+
+    /** [helper]'s check of [desktop] asks for a quote over [bank] and records it. */
+    private fun assertBankAccepted(
+        what: String,
+        desktop: EnrolledDesktop,
+        bank: String,
+        helper: AttestationHelper = helper(desktop.paired, desktop.enrolled)
+    ) {
+        asked.clear()
+
+        val result = check(helper) { desktop.quoteFor(it) }
+
+        assertTrue("$what: $result", result is AttestationResult.Verified)
+        assertEquals(what, bank, asked.single().getString("pcrBank"))
+        assertEquals(what, (result as AttestationResult.Verified).verifiedAt, desktop.stored.lastAttestationTime)
+    }
+
+    @Test
+    fun `without a policy and without the field a quote over each SHA-2 bank is accepted`() {
+        listOf(EffectivePolicy.None, appliedPolicy(PhonePolicy())).forEach { inForce ->
+            policy = inForce
+            listOf("sha256", "sha384", "sha512").forEach { bank ->
+                assertBankAccepted("$bank under $inForce", checkedDesktop(bank), bank)
+            }
+        }
+    }
+
+    @Test
+    fun `a policy that allows SHA-384 alone refuses a SHA-256 quote and accepts a SHA-384 one`() {
+        policy = allowing("sha384")
+
+        assertBankRefused(
+            "sha256", checkedDesktop("sha256"), "quote bank sha256 is not allowed by the policy (allowed: sha384)"
+        )
+        assertBankAccepted("sha384", checkedDesktop("sha384"), "sha384")
+    }
+
+    @Test
+    fun `the longest reason of a refused bank is stored whole`() {
+        policy = allowing("sha256", "sha384")
+        val reason = "quote bank sha512 is not allowed by the policy (allowed: sha256, sha384)"
+
+        assertBankRefused("sha512", checkedDesktop("sha512"), reason)
+
+        assertTrue("${reason.length} characters", reason.length <= PairedDeviceData.REJECTED_REASON_LIMIT)
+    }
+
+    @Test
+    fun `a desktop that quotes the SHA-1 bank is refused under every policy`() {
+        listOf(
+            EffectivePolicy.None,
+            EffectivePolicy.Unreadable,
+            appliedPolicy(PhonePolicy()),
+            allowing("sha256"),
+            allowing("sha384"),
+            allowing("sha512"),
+            allowing("sha256", "sha384"),
+            allowing("sha256", "sha512"),
+            allowing("sha384", "sha512"),
+            allowing("sha256", "sha384", "sha512")
+        ).forEach {
+            policy = it
+            assertBankRefused("under $it", checkedDesktop("sha1"), "quote bank sha1 is never accepted")
+        }
+    }
+
+    /** The policy can never name SHA-1, and the check does not rely on that. */
+    @Test
+    fun `a desktop that quotes the SHA-1 bank is refused even when the allowed banks contain it`() {
+        val desktop = checkedDesktop("sha1")
+
+        assertBankRefused(
+            "sha1 allowed",
+            desktop,
+            "quote bank sha1 is never accepted",
+            helper(desktop.paired, desktop.enrolled, allowedPcrBanks = { setOf("sha1", "sha256") })
+        )
+    }
+
+    @Test
+    fun `a policy that cannot be read allows no bank`() {
+        policy = EffectivePolicy.Unreadable
+
+        listOf("sha256", "sha384", "sha512").forEach { bank ->
+            assertBankRefused(
+                bank,
+                checkedDesktop(bank),
+                "quote bank $bank is not allowed: the policy cannot be read, so no bank is"
+            )
+        }
+    }
+
+    @Test
+    fun `a policy changed between two checks counts for the second`() {
+        val desktop = checkedDesktop("sha256")
+        val helper = helper(desktop.paired, desktop.enrolled)
+        assertBankAccepted("before the policy", desktop, "sha256", helper)
+
+        policy = allowing("sha384", "sha512")
+        desktop.recordCheck()
+        assertBankRefused(
+            "under the policy",
+            desktop,
+            "quote bank sha256 is not allowed by the policy (allowed: sha384, sha512)",
+            helper
+        )
+
+        policy = allowing("sha256")
+        assertBankAccepted("under the next policy", desktop, "sha256", helper)
+        assertFalse("the rejection is over", desktop.stored.hasRejectedCheck)
+    }
+
+    @Test
+    fun `a policy read that throws is a failure, asks nothing and changes nothing`() {
+        desktop.enroll()
+        desktop.recordCheck()
+        val before = desktop.stored
+
+        val result = check(helper(allowedPcrBanks = { throw IOException("the policy read broke") }))
+
+        assertEquals(AttestationResult.Failure("the policy read broke"), result)
+        assertEquals(0, asked.size)
+        assertEquals(before, desktop.stored)
     }
 
     // -------------------------------------------------------------------------
@@ -365,7 +543,8 @@ class AttestationHelperTest {
     fun `a cancelled look before a session is passed on, not reported as a refusal`() {
         desktop.enroll()
         val cancelled = AttestationHelper(
-            { desktop.paired }, { desktop.enrolled }, { throw CancellationException("the screen was left") }
+            { desktop.paired }, { desktop.enrolled }, { throw CancellationException("the screen was left") },
+            { error("no quote is asked for here") }
         )
 
         val thrown = runCatching { refusal(cancelled) }.exceptionOrNull()
@@ -498,6 +677,104 @@ class AttestationHelperTest {
         }
     }
 
+    /** The stores and the policy are the ones the app opens. */
+    @Test
+    fun `the app's own check takes the allowed banks from the policy in force`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        FakeAndroidKeyStore.install()
+        mockkStatic("com.automatethethings.xkey.enterprise.EnterprisePolicyFlowKt")
+        every { enterprisePolicyFlow(any()) } answers { policyOf(policy) }
+        val desktop = EnrolledDesktop(
+            PEER,
+            paired = PairedDeviceRepository(context),
+            enrolled = EnrolledDeviceRepository(context)
+        )
+        try {
+            desktop.enroll()
+            desktop.recordCheck()
+            val helper = AttestationHelper(context)
+
+            policy = allowing("sha384")
+            assertBankRefused(
+                "SHA-384 alone", desktop, "quote bank sha256 is not allowed by the policy (allowed: sha384)", helper
+            )
+
+            policy = EffectivePolicy.None
+            assertBankAccepted("no policy", desktop, "sha256", helper)
+        } finally {
+            FakeAndroidKeyStore.clear()
+        }
+    }
+
+    /**
+     * Runs [test] with the check the app builds, over the policy store the app
+     * opens, for a desktop of each SHA-2 bank. Nothing is stubbed.
+     */
+    private fun withTheAppsOwnCheck(test: (context: Context, desktopOf: (String) -> EnrolledDesktop) -> Unit) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        FakeAndroidKeyStore.install()
+        FakeAndroidKeyStore.clear()
+        EnterprisePolicyStoreHolder.resetForTest()
+        try {
+            test(context) { bank ->
+                EnrolledDesktop(
+                    PEER,
+                    tpm = EnrolledDesktop.tpmQuoting(bank),
+                    paired = PairedDeviceRepository(context),
+                    enrolled = EnrolledDeviceRepository(context)
+                ).apply {
+                    enroll()
+                    recordCheck()
+                }
+            }
+        } finally {
+            EnterprisePolicyStoreHolder.resetForTest()
+            FakeAndroidKeyStore.clear()
+        }
+    }
+
+    @Test
+    fun `on a phone that never stored a policy the app's own check accepts each SHA-2 bank`() {
+        withTheAppsOwnCheck { context, desktopOf ->
+            assertEquals(EffectivePolicy.None, runBlocking { enterprisePolicyFlow(context).first() })
+
+            listOf("sha256", "sha384", "sha512").forEach { bank ->
+                assertBankAccepted(bank, desktopOf(bank), bank, AttestationHelper(context))
+            }
+        }
+    }
+
+    @Test
+    fun `with a stored policy that does not open the app's own check accepts no bank`() {
+        withTheAppsOwnCheck { context, desktopOf ->
+            val key = PolicyTestSigner.p256()
+            val payload = PolicyTestSigner.payload(serial = 1, expires = "2099-01-01T00:00:00Z")
+            val applied = runBlocking {
+                EnterprisePolicyStoreHolder.get(context).applyPolicy(
+                    PolicyTestSigner.sign(payload, key),
+                    PolicySourceKind.USER_IMPORT,
+                    managedPin = null,
+                    offeredKey = PolicyTestSigner.spki(key)
+                )
+            }
+            assertTrue("$applied", applied is ApplyResult.Applied)
+            assertBankAccepted("the policy opens", desktopOf("sha256"), "sha256", AttestationHelper(context))
+
+            val record = File(context.filesDir, EnterprisePolicyStore.FILE_NAME)
+            record.writeBytes(record.readBytes().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() })
+            EnterprisePolicyStoreHolder.resetForTest()
+
+            listOf("sha256", "sha384", "sha512").forEach { bank ->
+                assertBankRefused(
+                    bank,
+                    desktopOf(bank),
+                    "quote bank $bank is not allowed: the policy cannot be read, so no bank is",
+                    AttestationHelper(context)
+                )
+            }
+        }
+    }
+
     // -------------------------------------------------------------------------
     // The phone's own stores fail
     // -------------------------------------------------------------------------
@@ -513,7 +790,9 @@ class AttestationHelperTest {
             "enrolled" to helper(enrolled = spyk(desktop.enrolled) {
                 every { getDeviceByPublicKey(any()) } throws broken
             }),
-            "settings" to AttestationHelper({ desktop.paired }, { desktop.enrolled }, { throw broken })
+            "settings" to AttestationHelper(
+                { desktop.paired }, { desktop.enrolled }, { throw broken }, { error("no quote is asked for here") }
+            )
         )
 
         helpers.forEach { (what, helper) ->

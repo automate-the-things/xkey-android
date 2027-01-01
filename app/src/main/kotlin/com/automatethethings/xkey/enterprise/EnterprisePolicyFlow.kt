@@ -11,9 +11,9 @@ private const val TAG = "EnterprisePolicyFlow"
 
 /**
  * The process's enterprise policy, taken from [EnterprisePolicyStoreHolder]
- * when first collected. A store that cannot be built (no Keystore) reads as
- * [EffectivePolicy.Unreadable], so every setting the policy can lock fails
- * closed.
+ * when first collected. A store that cannot be built or read (no Keystore)
+ * reads as [EffectivePolicy.Unreadable], so every setting the policy can lock
+ * fails closed; the next collection reads it again.
  */
 internal fun enterprisePolicyFlow(context: Context): Flow<EffectivePolicy> = flow {
     val store = try {

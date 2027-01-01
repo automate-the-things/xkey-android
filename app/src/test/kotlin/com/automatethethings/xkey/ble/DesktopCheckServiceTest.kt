@@ -17,8 +17,11 @@ package com.automatethethings.xkey.ble
 import android.app.Application
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
+import com.automatethethings.xkey.enterprise.appliedPolicy
 import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.enterprise.noEnterprisePolicy
+import com.automatethethings.xkey.enterprise.policyOf
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.protocol.AttestationHelper.AttestationResult
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
@@ -149,6 +152,23 @@ class DesktopCheckServiceTest {
             assertTrue("$what: $result", (result as AttestationResult.NotVerified).detail!!.contains(case.first))
             assertNull(what, desktop.stored.lastAttestationTime)
         }
+    }
+
+    @Test
+    fun `a desktop whose PCR bank the policy does not allow is not verified and is asked nothing`() = runBlocking {
+        every { enterprisePolicyFlow(any()) } returns
+            policyOf(appliedPolicy(PhonePolicy(allowedPcrBanks = setOf("sha384"))))
+        desktop.enroll()
+        desktop.recordCheck()
+        answerWith { desktop.quoteFor(it) }
+
+        val result = check()
+
+        val detail = "quote bank sha256 is not allowed by the policy (allowed: sha384)"
+        assertEquals(AttestationResult.NotVerified(R.string.desktop_check_quote_rejected, detail), result)
+        assertTrue("nothing is asked", sender.sent.isEmpty())
+        assertNull("no check is left", desktop.stored.lastAttestationTime)
+        assertEquals(detail, desktop.stored.lastRejectedCheckReason)
     }
 
     @Test(timeout = 20_000)

@@ -200,6 +200,7 @@ class PolicyPayloadTest {
                 "min_pin_length" to "null",
                 "phone_allow_unprompted_read" to "null",
                 "vault_factor_rule" to "null",
+                "allowed_pcr_banks" to "null",
             ),
         )
         // An empty list is a value, not "not set": no extra boot key is trusted.
@@ -259,6 +260,38 @@ class PolicyPayloadTest {
             readWith("vault_factor_rule" to "\"key_with_pin\"")
         }
         assertEquals("vault_factor_rule key_with_pin is not enforced by this version of the app", refused.message)
+    }
+
+    @Test
+    fun `allowed_pcr_banks is the set of the banks it names`() {
+        val key = "allowed_pcr_banks"
+        assertNull(read(base).phone.allowedPcrBanks)
+        assertNull(readWith(key to "null").phone.allowedPcrBanks)
+        for (bank in listOf("sha256", "sha384", "sha512")) {
+            assertEquals(setOf(bank), readWith(key to "[\"$bank\"]").phone.allowedPcrBanks)
+        }
+        assertEquals(
+            setOf("sha256", "sha384", "sha512"),
+            readWith(key to "[\"sha512\",\"sha256\",\"sha384\"]").phone.allowedPcrBanks,
+        )
+        assertEquals(setOf("sha384"), readWith(key to "[\"sha384\",\"sha384\"]").phone.allowedPcrBanks)
+    }
+
+    @Test
+    fun `allowed_pcr_banks that is empty, names another bank or is no list of strings is refused`() {
+        val key = "allowed_pcr_banks"
+        fun assertRefusedFor(reason: String, bad: String) {
+            val refused = assertThrows(bad, PolicyFormatException::class.java) { readWith(key to bad) }
+            assertEquals(bad, "$key $reason", refused.message)
+        }
+        assertRefusedFor("is empty", "[]")
+        for (name in listOf("sha1", "sha224", "sha3-256", "SHA256", "SHA-256", "sha-256", " sha256", "sha256 ", "")) {
+            assertRefusedFor("entry is not sha256, sha384 or sha512", "[\"$name\"]")
+            assertRefusedFor("entry is not sha256, sha384 or sha512", "[\"sha256\",\"$name\"]")
+        }
+        for (bad in listOf("\"sha256\"", "true", "1", "{}", "[\"sha256\",1]", "[null]", "[[\"sha256\"]]")) {
+            assertRefusedFor("is not a list of strings", bad)
+        }
     }
 
     @Test

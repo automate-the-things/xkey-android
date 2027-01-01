@@ -24,6 +24,7 @@ import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.ca.InMemoryAuthority
 import com.automatethethings.xkey.ca.TcgIdentityPair
 import com.automatethethings.xkey.crypto.SoftwareTpm
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.AttestationHelper.AttestationResult
 import com.automatethethings.xkey.protocol.MethodNames
@@ -195,6 +196,7 @@ class TcgEnrollmentEarlierFormTest {
             isCurrent = { true },
             xkmsServerConfigured = { false },
             daysToIssueFor = { CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS },
+            allowedPcrBanks = { PhonePolicy.PCR_BANKS },
             onboardingRequired = false
         ).run(DEVICE_KEY, DEVICE_NAME)
     }
@@ -204,7 +206,8 @@ class TcgEnrollmentEarlierFormTest {
 
     /** The later check of the desktop, from the stored records. */
     private fun checkLater(): AttestationResult = runBlocking {
-        AttestationHelper({ paired }, { enrolled }, { false }).checkDesktop(DEVICE_KEY) { method, params ->
+        val helper = AttestationHelper({ paired }, { enrolled }, { false }, { PhonePolicy.PCR_BANKS })
+        helper.checkDesktop(DEVICE_KEY) { method, params ->
             assertEquals(MethodNames.REMOTE_GET_ATTESTATION_QUOTE, method)
             quote(RemoteGetAttestationQuoteParams.fromJson(params))
         }

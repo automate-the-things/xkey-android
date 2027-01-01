@@ -17,6 +17,7 @@ package com.automatethethings.xkey.ble
 import com.automatethethings.xkey.ca.EnrolledDevice
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.crypto.SoftwareTpm
+import com.automatethethings.xkey.crypto.TpmAlg
 import com.automatethethings.xkey.protocol.RemoteGetAttestationQuoteResult
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceData
@@ -111,6 +112,16 @@ class EnrolledDesktop(
         /** Generating a TPM's keys takes seconds, and a quote changes nothing in it. */
         val sharedTpm: SoftwareTpm by lazy { SoftwareTpm() }
         val otherTpm: SoftwareTpm by lazy { SoftwareTpm() }
+
+        private val tpmsByBank: Map<String, Lazy<SoftwareTpm>> = mapOf(
+            "sha1" to lazy { SoftwareTpm(iakNameAlg = TpmAlg.SHA1) },
+            "sha256" to lazy { sharedTpm },
+            "sha384" to lazy { SoftwareTpm(iakNameAlg = TpmAlg.SHA384) },
+            "sha512" to lazy { SoftwareTpm(iakNameAlg = TpmAlg.SHA512) }
+        )
+
+        /** The one TPM of the tests whose attestation key quotes the PCR bank [bank]. */
+        fun tpmQuoting(bank: String): SoftwareTpm = tpmsByBank.getValue(bank).value
 
         /** [bytes] with its last byte changed. */
         fun altered(bytes: ByteArray): ByteArray =

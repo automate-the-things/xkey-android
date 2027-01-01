@@ -193,7 +193,8 @@ class GattServerEndorsementVerifierTest {
         idevidVerifier = store?.let { IDevIDVerifier(it) },
         isCurrent = { true },
         xkmsServerConfigured = { false },
-        daysToIssueFor = { error("nothing is issued here") }
+        daysToIssueFor = { error("nothing is issued here") },
+        allowedPcrBanks = { error("no quote is asked for here") }
     )
 
     private fun enrollmentPackage(ekDer: ByteArray): Pair<TcgCsrIDevID, RemoteGetTCGCSRIDevIDResult> {
