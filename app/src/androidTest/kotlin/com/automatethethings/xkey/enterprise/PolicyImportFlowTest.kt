@@ -16,9 +16,6 @@ package com.automatethethings.xkey.enterprise
 
 import android.content.Context
 import android.content.Intent
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Log
 import androidx.appcompat.app.AlertDialog
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -36,8 +33,8 @@ import com.automatethethings.xkey.ui.SettingsFlowSupport.awaitInitialized
 import com.automatethethings.xkey.ui.awaitCondition
 import java.io.File
 import java.security.KeyStore
+import java.time.Clock
 import java.util.UUID
-import javax.crypto.KeyGenerator
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -48,7 +45,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * A user import end to end on a device, against the app's real policy store.
+ * A user import end to end on a device, through the app's own screens.
  *
  * A user import never offers a key: with no key pinned it is refused. So the
  * test first pins a throwaway security officer key by applying a serial-1
@@ -57,33 +54,33 @@ import org.junit.runner.RunWith
  * Settings shows the organization and serial 2. Sharing the serial-1
  * envelope again is refused as a lower serial, and serial 2 stays in force.
  *
- * The screens use the app's own policy record and Keystore keys, so the test
- * fails at its start in an app that holds any, and otherwise deletes them after
- * ([AppPolicyGuard]).
+ * The store the screens open is this test's own ([RunPolicyStore]), so a policy
+ * the app holds or receives meanwhile is neither read nor changed.
  */
 @RunWith(AndroidJUnit4::class)
 class PolicyImportFlowTest {
 
     private lateinit var context: Context
-    private val policyGuard = AppPolicyGuard(ApplicationProvider.getApplicationContext())
+    private lateinit var policy: RunPolicyStore
     private val soKey = p256()
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        policyGuard.requireTheAppHoldsNoPolicy()
+        policy = RunPolicyStore(context)
+        policy.install()
     }
 
     @After
     fun tearDown() {
-        policyGuard.deleteTheTestsPolicy()
+        if (::policy.isInitialized) policy.remove()
     }
 
     @Test
     fun userImport_afterPinnedKey_appliesHigherSerialAndRefusesLowerOne() {
         val serial1 = sign(payload(1), soKey)
         val serial2 = sign(payload(2), soKey)
-        val store = EnterprisePolicyStoreHolder.get(context)
+        val store = policy.store
         val pinned = runBlocking {
             store.applyPolicy(serial1, PolicySourceKind.MANAGED_CONFIGURATION, null, spki(soKey))
         }
@@ -138,81 +135,38 @@ class PolicyImportFlowTest {
 }
 
 /**
- * Keeps a test that goes through the app's own policy store away from a policy
- * the app holds.
- *
- * [requireTheAppHoldsNoPolicy] fails the test, before anything is changed,
- * unless the app is seen to hold no policy record, no temporary record and no
- * policy key. Only after that is a policy found there the test's own, and only
- * then does [deleteTheTestsPolicy] delete anything.
+ * A policy store that belongs to one test: its record is in a directory and its
+ * keys are under an alias prefix that both carry an id of the run. A run that is
+ * killed leaves files and keys the app never opens, so no policy stays in force.
  */
-internal class AppPolicyGuard(private val context: Context) {
+internal class RunPolicyStore(context: Context, audit: PolicyAuditSink = PolicyAuditSink.Default) {
 
-    private val recordName = EnterprisePolicyStore.FILE_NAME
-    private val temporaryName = "$recordName.tmp"
-    private val keyStore by lazy { KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) } }
+    private val id = UUID.randomUUID().toString()
 
-    /** True once this run has seen that the app holds no policy. */
-    var appHeldNoPolicy = false
-        private set
-
-    fun requireTheAppHoldsNoPolicy() {
-        assertTrue(
-            "This test replaces the app's enterprise policy. It stopped before it changed " +
-                "anything, because the app holds a policy or because it could not be checked " +
-                "that it holds none.",
-            holdsNoPolicy()
-        )
-        appHeldNoPolicy = true
-        EnterprisePolicyStoreHolder.resetForTest()
-    }
-
-    /** Deletes the policy record and keys the test stored, and the process's store. */
-    fun deleteTheTestsPolicy() {
-        if (!appHeldNoPolicy) return
-        File(context.filesDir, recordName).delete()
-        File(context.filesDir, temporaryName).delete()
-        keyStore.aliases().toList().filter(::isPolicyKey).forEach { keyStore.deleteEntry(it) }
-        EnterprisePolicyStoreHolder.resetForTest()
-    }
-
-    /** False also when it cannot be told: a directory or a Keystore that does not answer. */
-    private fun holdsNoPolicy(): Boolean = try {
-        val files = context.filesDir.list()
-        files != null && recordName !in files && temporaryName !in files && listsNoPolicyKey()
-    } catch (e: Exception) {
-        Log.w("AppPolicyGuard", "The app's policy store could not be checked", e)
-        false
-    }
+    private val directory = File(context.cacheDir, "policy-test-$id").apply { mkdirs() }
 
     /**
-     * The Keystore reports a failed listing as an empty or a short one. So a
-     * key of this check's own, which sorts after the policy keys, has to be in
-     * the listing before it counts as an answer.
+     * Key sync lists each Keystore entry it does not know as a key of the user.
+     * It leaves out what starts with the probe prefix, and nothing deletes by
+     * that prefix, so these keys are not listed while a test runs.
      */
-    private fun listsNoPolicyKey(): Boolean {
-        val probe = "zz_policy_check_${UUID.randomUUID()}"
-        try {
-            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE).run {
-                init(
-                    KeyGenParameterSpec.Builder(probe, KeyProperties.PURPOSE_ENCRYPT)
-                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                        .build()
-                )
-                generateKey()
-            }
-            val aliases = keyStore.aliases().toList()
-            return probe in aliases && aliases.none(::isPolicyKey)
-        } finally {
-            keyStore.deleteEntry(probe)
-        }
-    }
+    private val aliasPrefix = "${KeystoreAeadCipher.PQC_PROBE_ALIAS_PREFIX}policy_test_$id."
 
-    private fun isPolicyKey(alias: String): Boolean =
-        alias.startsWith(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX)
+    val store = EnterprisePolicyStore(
+        File(directory, EnterprisePolicyStore.FILE_NAME),
+        Clock.systemUTC(),
+        audit,
+        aliasPrefix
+    )
 
-    private companion object {
-        const val ANDROID_KEYSTORE = "AndroidKeyStore"
+    /** Makes the app's screens and settings that open the store from now on get this one. */
+    fun install() = EnterprisePolicyStoreHolder.installForTest(store)
+
+    /** Hands the app its own store back, and deletes this test's directory and keys. */
+    fun remove() {
+        EnterprisePolicyStoreHolder.resetForTest()
+        directory.deleteRecursively()
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        keyStore.aliases().toList().filter { it.startsWith(aliasPrefix) }.forEach(keyStore::deleteEntry)
     }
 }

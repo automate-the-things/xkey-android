@@ -46,11 +46,12 @@ import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
-import com.automatethethings.xkey.ca.AndroidCA
-import com.automatethethings.xkey.ca.CASubject
+import com.automatethethings.xkey.ca.AppAuthority
 import com.automatethethings.xkey.ca.CaTestSupport
 import com.automatethethings.xkey.ca.CertificateDao
 import com.automatethethings.xkey.ca.CertificateEntity
+import com.automatethethings.xkey.ca.RunAuthority
+import com.automatethethings.xkey.ca.RunKeys
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
 import kotlinx.coroutines.runBlocking
@@ -88,12 +89,12 @@ import java.security.cert.X509Certificate
  *
  * ## Shared state
  *
- * The CA is device-wide, and the app ships uninitialised, so @BeforeClass
- * resets it, generates a hierarchy of its own, and @AfterClass resets it again.
- * Issuance also writes to the shared `certificates` and `keys` tables and to
- * Android Keystore: every row and alias that did not exist before a test is
- * removed after it, and the audit rows issuance produces are deleted once the
- * class finishes.
+ * The authority is this class's own, under names that carry an id of the run:
+ * the screen gets it through [AppAuthority], so the app's authority is never
+ * read, reset or issued from. The `certificates` and `keys` tables, the Android
+ * Keystore and the audit log are the app's. What a test puts there is known by
+ * its own mark, the issuer for a certificate and the run's id in the label for a
+ * key, and only that is removed, with its audit rows.
  *
  * Tests cover:
  * - Issuing for the default TLS-server profile, with DNS and IP SANs
@@ -112,14 +113,16 @@ class CertificateIssuanceFlowTest {
     private lateinit var dao: CertificateDao
     private lateinit var keyDao: KeyDao
 
-    /** Rows that existed before the test, so only new ones are cleaned up. */
-    private var serialsBefore: Set<String> = emptySet()
-    private var keyIdsBefore: Set<String> = emptySet()
-
     /** Serials this test seeded directly. */
     private val seededSerials = mutableListOf<String>()
 
-    private val runId = System.nanoTime()
+    private val runId = System.nanoTime().toString()
+
+    /** How the app opens its authority, put back once the screen is closed. */
+    private val appAuthority = AppAuthority.open
+
+    /** The screen the test launched. */
+    private var launched: ActivityScenario<CertificateManagementActivity>? = null
 
     @Before
     fun setUp() {
@@ -132,36 +135,30 @@ class CertificateIssuanceFlowTest {
 
         context = ApplicationProvider.getApplicationContext()
 
-        // The CA lives in the Keystore and is shared across the whole
-        // instrumentation run; the AndroidCA suites reset it in @AfterClass.
-        // Without this every issuance here would hit the "CA not initialised"
-        // dialog, write nothing, and fail as a timeout rather than an error.
-        CaTestSupport.ensureInitialized(context)
-
         dao = XKeyDatabase.getInstance(context).certificateDao()
         keyDao = XKeyDatabase.getInstance(context).keyDao()
 
-        runBlocking {
-            serialsBefore = dao.getAll().map { it.serialNumber }.toSet()
-            keyIdsBefore = keyDao.getAll().map { it.keyId }.toSet()
-        }
+        // Without a hierarchy every issuance here would hit the "CA not
+        // initialised" dialog, write nothing, and fail as a timeout rather than
+        // an error.
+        CaTestSupport.ensureInitialized(AUTHORITY.open(context), AUTHORITY.subject)
+        AppAuthority.open = AUTHORITY::open
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            seededSerials.forEach { dao.deleteBySerial(it) }
-            dao.getAll()
-                .filter { it.serialNumber !in serialsBefore }
-                .forEach { dao.deleteBySerial(it.serialNumber) }
-            keyDao.getAll()
-                .filter { it.keyId !in keyIdsBefore }
-                .forEach {
-                    keyDao.deleteByKeyId(it.keyId)
-                    TestCertificates.deleteAlias("xkey_key_${it.keyId}")
-                }
+        try {
+            launched?.close()
+        } finally {
+            AppAuthority.open = appAuthority
+            Intents.release()
         }
-        Intents.release()
+        runBlocking {
+            // The serials and the ids below carry the id of this run.
+            seededSerials.forEach { dao.deleteBySerial(it) }
+            AUTHORITY.removeIssued(context)
+            RunKeys.remove(context, runId)
+        }
     }
 
     // -----------------------------------------------------------------
@@ -195,7 +192,7 @@ class CertificateIssuanceFlowTest {
         assertTrue("Subject $subject should carry the entered O", subject.contains("O=$ORGANISATION"))
         assertEquals(
             "The certificate must chain to the intermediate CA",
-            AndroidCA(context).getIntermediateCertificate().subjectX500Principal,
+            AUTHORITY.open(context).getIntermediateCertificate().subjectX500Principal,
             certificate.issuerX500Principal
         )
 
@@ -274,7 +271,7 @@ class CertificateIssuanceFlowTest {
         assertEquals(
             "Cancelling must not issue anything",
             0,
-            runBlocking { dao.getAll() }.count { it.serialNumber !in serialsBefore }
+            runBlocking { AUTHORITY.issued(context) }.size
         )
     }
 
@@ -326,9 +323,9 @@ class CertificateIssuanceFlowTest {
 
     @Test
     fun contextMenuExport_copiesTheCertificatePemToTheClipboard() {
-        val serial = seedCertificate(EXPORT_CN, "tls-server")
+        val serial = seedCertificate("$EXPORT_CN $runId", "tls-server")
         val scenario = launch()
-        val position = rowPositionOf(scenario, serial, EXPORT_CN)
+        val position = rowPositionOf(scenario, serial, "$EXPORT_CN $runId")
 
         longClickRecyclerItem(scenario, position)
         onView(withText(R.string.cert_export_action)).inRoot(isPlatformPopup()).perform(click())
@@ -343,9 +340,9 @@ class CertificateIssuanceFlowTest {
 
     @Test
     fun contextMenuDetails_opensTheDetailScreenForThatCertificate() {
-        val serial = seedCertificate(DETAIL_CN, "tls-server")
+        val serial = seedCertificate("$DETAIL_CN $runId", "tls-server")
         val scenario = launch()
-        val position = rowPositionOf(scenario, serial, DETAIL_CN)
+        val position = rowPositionOf(scenario, serial, "$DETAIL_CN $runId")
 
         longClickRecyclerItem(scenario, position)
         onView(withText(R.string.cert_detail_title)).inRoot(isPlatformPopup()).perform(click())
@@ -361,9 +358,9 @@ class CertificateIssuanceFlowTest {
     /** Revoking twice is meaningless, so the entry is not offered. */
     @Test
     fun contextMenuForARevokedCertificate_omitsRevoke() {
-        val serial = seedCertificate(REVOKED_CN, "email", revoked = true)
+        val serial = seedCertificate("$REVOKED_CN $runId", "email", revoked = true)
         val scenario = launch()
-        val position = rowPositionOf(scenario, serial, REVOKED_CN)
+        val position = rowPositionOf(scenario, serial, "$REVOKED_CN $runId")
 
         longClickRecyclerItem(scenario, position)
 
@@ -384,9 +381,9 @@ class CertificateIssuanceFlowTest {
     @Test
     fun summaryCard_showsTheExpiringBadge() {
         val now = System.currentTimeMillis()
-        seedCertificate(EXPIRING_CN, "tls-server", notAfter = now + 10L * ONE_DAY_MS)
+        seedCertificate("$EXPIRING_CN $runId", "tls-server", notAfter = now + 10L * ONE_DAY_MS)
         val scenario = launch()
-        assertShownTextInList(scenario, EXPIRING_CN)
+        assertShownTextInList(scenario, "$EXPIRING_CN $runId")
 
         val threshold = now + EXPIRING_WINDOW_DAYS * ONE_DAY_MS
         val expected = runBlocking { dao.getAll() }.count {
@@ -405,7 +402,7 @@ class CertificateIssuanceFlowTest {
     // -----------------------------------------------------------------
 
     private fun launch(): ActivityScenario<CertificateManagementActivity> =
-        ActivityScenario.launch(CertificateManagementActivity::class.java)
+        ActivityScenario.launch(CertificateManagementActivity::class.java).also { launched = it }
 
     private fun string(
         scenario: ActivityScenario<CertificateManagementActivity>,
@@ -481,8 +478,8 @@ class CertificateIssuanceFlowTest {
     }
 
     /**
-     * Waits for a certificate whose subject carries [commonName] and that did
-     * not exist before the test.
+     * Waits for a certificate of this class's authority whose subject carries
+     * [commonName].
      *
      * Issuance generates a Keystore key, builds a CSR and signs it, which is far
      * slower than the default polling budget on an emulator.
@@ -492,7 +489,7 @@ class CertificateIssuanceFlowTest {
             timeoutMs = ISSUE_TIMEOUT_MS,
             describe = {
                 "A certificate for CN=$commonName should have been issued. " +
-                    "Rows not present at setUp: ${describeNewRows()}"
+                    "Issued by the test's authority: ${describeIssued()}"
             }
         ) {
             issuedCertificates(commonName).isNotEmpty()
@@ -500,17 +497,14 @@ class CertificateIssuanceFlowTest {
         return issuedCertificates(commonName).first()
     }
 
-    /** Every row this test did not start with, for diagnosing a missed match. */
-    private fun describeNewRows(): String =
-        runBlocking { dao.getAll() }
-            .filter { it.serialNumber !in serialsBefore }
+    /** Every certificate of this class's authority, for diagnosing a missed match. */
+    private fun describeIssued(): String =
+        runBlocking { AUTHORITY.issued(context) }
             .joinToString("; ") { "[serial=${it.serialNumber} profile=${it.profile} subject=${it.subjectDN}]" }
             .ifEmpty { "(none)" }
 
     private fun issuedCertificates(commonName: String): List<CertificateEntity> =
-        runBlocking { dao.getAll() }.filter {
-            it.serialNumber !in serialsBefore && it.subjectDN.contains("CN=$commonName")
-        }
+        runBlocking { AUTHORITY.issued(context) }.filter { it.subjectDN.contains("CN=$commonName") }
 
     /**
      * Waits for the row carrying [commonName] and returns its adapter position.
@@ -607,14 +601,8 @@ class CertificateIssuanceFlowTest {
         /** Key generation plus CSR signing needs more than the default budget. */
         private const val ISSUE_TIMEOUT_MS = 30_000L
 
-        private val CA_SUBJECT = CASubject(
-            cn = "xKey UI Issuance CA",
-            org = "Automate The Things",
-            country = "US"
-        )
-
-        /** Start of the run, used to purge the audit rows issuance writes. */
-        private var startedAt = 0L
+        /** The authority of this run, which the screen issues from. */
+        private val AUTHORITY = RunAuthority("certificate_issuance_flow_test")
 
         /**
          * Builds the CA hierarchy the issue dialog needs.
@@ -626,39 +614,17 @@ class CertificateIssuanceFlowTest {
         @JvmStatic
         @BeforeClass
         fun generateCaHierarchy() {
-            runBlocking {
-                startedAt = System.currentTimeMillis()
-                val ca = AndroidCA(ApplicationProvider.getApplicationContext<Context>())
-                ca.reset()
-                CaTestSupport.assumeCaGenerated(ca.generateRootCA(CA_SUBJECT), "Root CA generation")
-                CaTestSupport.assumeCaGenerated(
-                    ca.generateIntermediateCA(CA_SUBJECT),
-                    "Intermediate CA generation"
-                )
-            }
+            CaTestSupport.ensureInitialized(
+                AUTHORITY.open(ApplicationProvider.getApplicationContext()),
+                AUTHORITY.subject
+            )
         }
 
-        /**
-         * Returns the device to the uninitialised state the app ships with, and
-         * removes the audit rows issuance wrote.
-         *
-         * Those rows carry no key id for certificate events, so they cannot be
-         * removed through the DAO; the exact operation types this class produces
-         * are deleted by timestamp instead.
-         */
+        /** Removes the class's own authority; the app's is not touched. */
         @JvmStatic
         @AfterClass
-        fun resetSharedCaState() {
-            runBlocking {
-                val context = ApplicationProvider.getApplicationContext<Context>()
-                AndroidCA(context).reset()
-                XKeyDatabase.getInstance(context).openHelper.writableDatabase.delete(
-                    "audit_logs",
-                    "timestamp >= ? AND operation_type IN " +
-                        "('CERTIFICATE_ISSUED', 'CSR_SIGNED', 'KEY_CREATED')",
-                    arrayOf(startedAt.toString())
-                )
-            }
+        fun removeCaHierarchy() {
+            runBlocking { AUTHORITY.remove(ApplicationProvider.getApplicationContext()) }
         }
     }
 }

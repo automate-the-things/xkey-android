@@ -23,7 +23,10 @@ import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.ca.EnrolledDevice
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.ca.EnrollmentRefusal
+import com.automatethethings.xkey.ca.InMemoryAuthority
 import com.automatethethings.xkey.ca.IssuedCertificate
+import com.automatethethings.xkey.ca.TcgDeviceIdentityName
+import com.automatethethings.xkey.ca.TcgIdentityPair
 import com.automatethethings.xkey.crypto.SoftwareTpm
 import com.automatethethings.xkey.crypto.TpmPublicArea
 import com.automatethethings.xkey.crypto.TpmTestStructures
@@ -58,8 +61,11 @@ import kotlinx.coroutines.runBlocking
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
 import org.bouncycastle.asn1.x509.KeyUsage
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
@@ -78,6 +84,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayInputStream
 import java.io.IOException
 import java.math.BigInteger
 import java.security.KeyPair
@@ -85,6 +92,7 @@ import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.Security
 import java.security.Signature
+import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Date
 
@@ -213,7 +221,8 @@ class TcgEnrollmentCeremonyTest {
         onboardingRequired: Boolean = false,
         paired: PairedDeviceRepository = pairedRepo,
         enrolled: EnrolledDeviceRepository = enrolledRepo,
-        trusted: X509Certificate = vendorCa(tpm)
+        trusted: X509Certificate = vendorCa(tpm),
+        issuer: AndroidCA = ca
     ) = TcgEnrollmentCeremony(
         requester = { method, params ->
             methods += method
@@ -237,7 +246,7 @@ class TcgEnrollmentCeremonyTest {
                 else -> error("unexpected request $method")
             }
         },
-        ca = ca,
+        ca = issuer,
         enrolledRepo = enrolled,
         pairedRepo = paired,
         idevidVerifier = IDevIDVerifier(trustStore(trusted)),
@@ -271,7 +280,9 @@ class TcgEnrollmentCeremonyTest {
         assertEquals(2, issued.size)
         assertArrayEquals(tpm.iakKeys.public.encoded, issued[0].first.encoded)
         assertArrayEquals(tpm.idevidKeys.public.encoded, issued[1].first.encoded)
-        issued.forEach { (_, profile) -> assertTrue(profile is CertificateProfile.IDevID) }
+        val tpmName = TcgDeviceIdentityName(tpm.ekCertificate)
+        assertEquals(CertificateProfile.TcgIAK(tpmName), issued[0].second)
+        assertEquals(CertificateProfile.TcgIDevID(tpmName), issued[1].second)
 
         val store = requireNotNull(storeParams)
         assertArrayEquals("cert-1".toByteArray(), store.iakCert)
@@ -870,6 +881,109 @@ class TcgEnrollmentCeremonyTest {
         verify(exactly = 1) { AuditLogger.logDeviceAttested(DEVICE_KEY, DEVICE_NAME, any(), any()) }
         verify(exactly = 0) { enrolledRepo.recordRefusal(any()) }
     }
+
+    // ---------------------------------------------------------------
+    // The device name in the certificates
+    // ---------------------------------------------------------------
+
+    /** The certificates one ceremony sent to the desktop. */
+    private class SentCertificates(val iak: X509Certificate, val idevid: X509Certificate)
+
+    private fun parse(der: ByteArray) = CertificateFactory.getInstance("X.509")
+        .generateCertificate(ByteArrayInputStream(der)) as X509Certificate
+
+    /** Runs the ceremony of [tpm] with [authority] signing, and returns what the desktop got. */
+    private fun certificatesFrom(
+        authority: InMemoryAuthority,
+        tpm: SoftwareTpm,
+        deviceName: String = DEVICE_NAME,
+        reply: Map<String, String> = emptyMap()
+    ): SentCertificates {
+        every { AuditLogger.logCertificateIssued(any(), any(), any()) } just Runs
+        runBlocking { ceremony(tpm, reply = reply, issuer = authority.ca).run(DEVICE_KEY, deviceName) }
+        val sent = requireNotNull(storeParams)
+        return SentCertificates(iak = parse(sent.iakCert), idevid = parse(sent.idevidCert))
+    }
+
+    private fun deviceNameIn(certificate: X509Certificate): List<GeneralName> =
+        GeneralNames.fromExtensions(
+            JcaX509CertificateHolder(certificate).extensions, Extension.subjectAlternativeName
+        ).names.toList()
+
+    @Test
+    fun `both certificates name the TPM of the verified endorsement certificate`() {
+        val tpm = SoftwareTpm()
+        val authority = InMemoryAuthority(mockk())
+
+        val sent = certificatesFrom(authority, tpm)
+
+        val expected = TcgDeviceIdentityName(tpm.ekCertificate).toGeneralNames()
+        assertEquals(expected, deviceNameIn(sent.iak))
+        assertEquals(expected, deviceNameIn(sent.idevid))
+        assertArrayEquals(tpm.iakKeys.public.encoded, sent.iak.publicKey.encoded)
+        assertArrayEquals(tpm.idevidKeys.public.encoded, sent.idevid.publicKey.encoded)
+        TcgIdentityPair.check(sent.idevid, sent.iak, authority.intermediate, authority.root)
+    }
+
+    @Test
+    fun `a name the desktop sends changes nothing in the certificates' device name`() {
+        val tpm = SoftwareTpm()
+        val authority = InMemoryAuthority(mockk())
+        val claim = "id:FFFFFFFF:00:01"
+        val (certifyInfo, certifySig) = tpm.certify()
+        val contents = TpmTestStructures.csrContents(
+            prodModel = claim.toByteArray(),
+            prodSerial = claim.toByteArray(),
+            ekCert = tpm.ekCertificate.encoded,
+            attestPub = tpm.iakPublicArea,
+            signingPub = tpm.idevidPublicArea,
+            sgnCertifyInfo = certifyInfo,
+            sgnCertifyInfoSig = certifySig
+        )
+        val selfSignature = Signature.getInstance("SHA256withRSA").apply {
+            initSign(tpm.idevidKeys.private)
+            update(contents)
+        }.sign()
+        val claiming = tpm.enrollmentPackage().copy(
+            csr = TpmTestStructures.packCsr(contents, selfSignature),
+            platformManufacturer = claim,
+            platformModel = claim,
+            platformSerial = claim
+        ).toJson()
+
+        val sent = certificatesFrom(
+            authority, tpm, deviceName = claim,
+            reply = mapOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID to claiming.toString())
+        )
+
+        val expected = TcgDeviceIdentityName(tpm.ekCertificate).toGeneralNames()
+        assertEquals(expected, deviceNameIn(sent.iak))
+        assertEquals(expected, deviceNameIn(sent.idevid))
+        TcgIdentityPair.check(sent.idevid, sent.iak, authority.intermediate, authority.root)
+    }
+
+    /** [tpm]'s EK certificate is trusted but cannot name it: refused with [reason], and no challenge sent. */
+    private fun assertRefusedWithoutAName(tpm: SoftwareTpm, reason: String) {
+        assertRefusedWith(
+            tpm,
+            EnrollmentRefusal.UntrustedEndorsement::class.java,
+            detail = "the EK certificate does not name its TPM: $reason"
+        )
+        assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
+        assertEquals(listOf("getTCGCSRIDevID"), tpm.calls)
+    }
+
+    @Test
+    fun `an endorsement certificate without a vendor is refused before a challenge`() =
+        assertRefusedWithoutAName(SoftwareTpm(ekVendor = null), "it names no TPM manufacturer")
+
+    @Test
+    fun `an endorsement certificate without a key identifier is refused before a challenge`() =
+        assertRefusedWithoutAName(SoftwareTpm(ekKeyIdentifier = false), "it has no authority key identifier")
+
+    @Test
+    fun `an endorsement certificate without a positive serial number is refused before a challenge`() =
+        assertRefusedWithoutAName(SoftwareTpm(ekSerial = BigInteger.ZERO), "it has no positive serial number")
 
     // ---------------------------------------------------------------
     // Refusals

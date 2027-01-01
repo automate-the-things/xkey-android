@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.ca
 
+import com.automatethethings.xkey.crypto.SoftwareTpm
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -90,9 +91,33 @@ class CertificateProfileValueSemanticsTest {
         }
     }
 
+    @Test
+    fun `no name resolves to a profile that names a TPM`() {
+        allProfiles.forEach {
+            val resolved = CertificateProfile.fromName(it.profileName)
+            assertNull(it.profileName, resolved.tcgDeviceIdentityName)
+            assertTrue(it.profileName, resolved.certificatePolicyOIDs.isEmpty())
+        }
+    }
+
     // -------------------------------------------------------------------------
     // Equality and copy
     // -------------------------------------------------------------------------
+
+    @Test
+    fun `the profiles of a TPM's keys are equal only for one TPM and one kind of key`() {
+        val tpm = SoftwareTpm()
+        val name = TcgDeviceIdentityName(tpm.ekCertificate)
+        val sameName = TcgDeviceIdentityName(tpm.ekCertificate)
+        val otherName = TcgDeviceIdentityName(SoftwareTpm().ekCertificate)
+
+        assertEquals(CertificateProfile.TcgIAK(name), CertificateProfile.TcgIAK(sameName))
+        assertEquals(CertificateProfile.TcgIDevID(name), CertificateProfile.TcgIDevID(sameName))
+        assertNotEquals(CertificateProfile.TcgIAK(name), CertificateProfile.TcgIAK(otherName))
+        assertNotEquals(CertificateProfile.TcgIDevID(name), CertificateProfile.TcgIDevID(otherName))
+        assertNotEquals(CertificateProfile.TcgIAK(name), CertificateProfile.TcgIDevID(name))
+        assertEquals(name, CertificateProfile.TcgIAK(name).copy(validityDays = 30).tcgDeviceIdentityName)
+    }
 
     @Test
     fun `a shortened validity makes a different profile`() {

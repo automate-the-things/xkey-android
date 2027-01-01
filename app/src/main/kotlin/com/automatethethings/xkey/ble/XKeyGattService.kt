@@ -67,7 +67,7 @@ import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.storage.XKeyDatabase
-import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.AppAuthority
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.truststore.IDevIDVerifier
@@ -489,7 +489,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         // The enrollment collaborators. Without them GattServer skips
         // post-pairing enrollment outright, so a phone configured as its own
         // Certificate Authority would never issue anything.
-        val enrollmentCA = AndroidCA(this).apply {
+        val enrollmentCA = AppAuthority.of(this).apply {
             certificateDao = XKeyDatabase.getInstance(this@XKeyGattService).certificateDao()
         }
         gattServer = GattServer(

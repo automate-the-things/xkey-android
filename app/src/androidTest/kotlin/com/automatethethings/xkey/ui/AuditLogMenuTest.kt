@@ -18,7 +18,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.Context
 import android.content.Intent
-import android.util.Log
+import android.net.Uri
 import android.view.Menu
 import android.view.View
 import android.widget.EditText
@@ -26,6 +26,8 @@ import android.widget.HorizontalScrollView
 import android.widget.ImageButton
 import android.widget.TextView
 import androidx.appcompat.widget.Toolbar
+import androidx.core.content.IntentCompat
+import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
@@ -79,11 +81,7 @@ import java.io.File
  *   authentication step refused (nothing deleted); and confirmed and
  *   authenticated (rows deleted, exactly one AUDIT_LOG_CLEARED/_PRUNED entry
  *   written). The authentication step is swapped through
- *   `AuditLogActivity.deleteConfirmation`. The approved clear-all empties the
- *   app's whole table by design, so its test fails before it opens the menu
- *   when the table holds any row but this run's; the approved prune deletes
- *   every row older than 30 days, so its test fails there when the table holds
- *   any such row but this run's
+ *   `AuditLogActivity.deleteConfirmation`
  * - the `android.R.id.home` branch of `onOptionsItemSelected`
  *
  * Menu items are invoked through [Menu.performIdentifierAction] on the toolbar's
@@ -92,12 +90,12 @@ import java.io.File
  * `onOptionsItemSelected`) but does not depend on a popup window's animation
  * settling, which is the flakiest thing on an emulator.
  *
- * Determinism: every seeded row carries a `nanoTime` token, teardown deletes
- * them by key id, and no assertion uses an absolute row count -- the counts that
- * matter are read live from [AuditLogDao]. The entry an approved deletion writes
- * is deleted by its id when it counts only rows this run seeded; one that counts
- * other rows stays, as the only trace of them. Export files this run creates are
- * deleted in teardown too.
+ * Determinism: the screen reads and deletes in a database of the test's own, in
+ * memory ([AuditLogActivity.auditLogSource]), which holds nothing but the rows
+ * the test seeds. So the app's audit log is neither read nor changed, and what
+ * an approved deletion leaves is asserted row by row. An export goes to the
+ * app's cache directory; the test takes its file from the intent that shares
+ * it, and deletes that file only.
  */
 @RunWith(AndroidJUnit4::class)
 class AuditLogMenuTest {
@@ -127,24 +125,16 @@ class AuditLogMenuTest {
     /** A row old enough for "Delete Older Than 30 Days". */
     private val oldKeyId = "$token-old"
 
-    /** Wall time before anything this run seeds or records. */
-    private val testStart = System.currentTimeMillis()
-
     /** The activity's authentication step as it was before this test swapped it. */
     private val originalConfirmation = AuditLogActivity.deleteConfirmation
 
+    /** Where the activity takes its log from, as it was before this test. */
+    private val originalSource = AuditLogActivity.auditLogSource
+
     private lateinit var context: Context
+    private lateinit var database: XKeyDatabase
     private lateinit var auditLogDao: AuditLogDao
     private lateinit var scenario: ActivityScenario<AuditLogActivity>
-
-    /** Key ids seeded by this suite, removed wholesale in teardown. */
-    private val seededKeyIds = mutableListOf<String>()
-
-    /** Row ids of the entries this run's own deletions wrote, removed in teardown. */
-    private val ownDeletionEntryIds = mutableListOf<Long>()
-
-    /** Export files that existed before the test, so new ones can be told apart. */
-    private lateinit var preExistingExports: Set<String>
 
     /** Whether setup came as far as [Intents.init], which teardown has to undo. */
     private var intentsInitialized = false
@@ -152,9 +142,10 @@ class AuditLogMenuTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        auditLogDao = XKeyDatabase.getInstance(context).auditLogDao()
+        database = Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).build()
+        auditLogDao = database.auditLogDao()
         seedFixture()
-        preExistingExports = exportFiles().map { it.name }.toSet()
+        AuditLogActivity.auditLogSource = { auditLogDao }
 
         // The activity is launched before Intents is initialised so the launch
         // itself is not recorded; only the intents the menu produces are.
@@ -167,23 +158,18 @@ class AuditLogMenuTest {
 
     @After
     fun tearDown() {
-        AuditLogActivity.deleteConfirmation = originalConfirmation
         // Teardown also runs after a setup that failed, so it undoes only what setup reached.
-        if (intentsInitialized) Intents.release()
-        if (::scenario.isInitialized) scenario.close()
-        if (::preExistingExports.isInitialized) {
-            exportFiles()
-                .filterNot { preExistingExports.contains(it.name) }
-                .forEach { it.delete() }
+        try {
+            if (intentsInitialized) {
+                sharedExports().forEach { it.delete() }
+                Intents.release()
+            }
+            if (::scenario.isInitialized) scenario.close()
+        } finally {
+            AuditLogActivity.deleteConfirmation = originalConfirmation
+            AuditLogActivity.auditLogSource = originalSource
+            if (::database.isInitialized) database.close()
         }
-        runBlocking {
-            seededKeyIds.forEach { auditLogDao.deleteByKeyId(it) }
-        }
-        ownDeletionEntryIds.forEach { id ->
-            XKeyDatabase.getInstance(context).openHelper.writableDatabase
-                .delete("audit_logs", "id = ?", arrayOf(id.toString()))
-        }
-        seededKeyIds.clear()
     }
 
     // ---------------------------------------------------------------
@@ -237,9 +223,8 @@ class AuditLogMenuTest {
      * "Export as JSON" writes a parseable array to the cache directory and hands
      * it to a share chooser.
      *
-     * The exported object is located by key id rather than by position: the
-     * export re-queries the whole table, so this run's rows sit among whatever
-     * history the device already carries.
+     * The exported object is located by key id rather than by position, among
+     * the three rows the test seeds.
      */
     @Test
     fun exportAsJson_writesEveryFieldOfTheEntryAndSharesTheFile() {
@@ -376,14 +361,11 @@ class AuditLogMenuTest {
     }
 
     // ---------------------------------------------------------------
-    // Destructive confirmations -- cancel branch only
+    // Destructive confirmations -- cancelled at the dialog
     // ---------------------------------------------------------------
 
     /**
      * "Clear All Logs" asks first, and cancelling leaves the table untouched.
-     *
-     * The positive branch is deliberately not driven: it would wipe rows owned
-     * by every other suite on the device.
      */
     @Test
     fun clearAllLogs_cancelling_leavesEveryEntryInPlace() {
@@ -443,20 +425,11 @@ class AuditLogMenuTest {
 
     /**
      * "Clear All Logs", confirmed and authenticated, empties the table and then
-     * records itself: exactly one AUDIT_LOG_CLEARED entry naming the count.
-     *
-     * This wipes every row of the app by design; the audit trail it leaves is
-     * the behaviour under test. In an app whose log holds any other row than the
-     * ones this run seeded, it fails before it opens the menu.
+     * records itself: one AUDIT_LOG_CLEARED entry naming the count is all that
+     * is left.
      */
     @Test
     fun clearAllLogs_approved_deletesEveryRowAndRecordsOneEntry() {
-        assertTrue(
-            "This test clears the app's whole audit log. It stopped before it cleared anything, " +
-                "because the log holds entries of the app or because it could not be checked " +
-                "that it holds none.",
-            logHoldsOnlySeededRows()
-        )
         val prompts = useConfirmation(approve = true)
 
         selectMenuItem(R.id.menu_clear_all_logs)
@@ -465,27 +438,19 @@ class AuditLogMenuTest {
         awaitCondition("The clear-all should record one AUDIT_LOG_CLEARED entry") {
             entriesOf(AuditOperationType.AUDIT_LOG_CLEARED).isNotEmpty()
         }
-        rememberOwnDeletions(entriesOf(AuditOperationType.AUDIT_LOG_CLEARED), ownRows = seededKeyIds.size)
         assertEquals("The authentication step should run once", 1, prompts.size)
-        assertTrue(
-            "The seeded rows should be gone",
-            runBlocking { auditLogDao.getByKeyId(quotedKeyId) }.isEmpty()
-        )
-        val cleared = entriesOf(AuditOperationType.AUDIT_LOG_CLEARED)
-        assertEquals("Exactly one clear-all entry should be written", 1, cleared.size)
-        assertTrue(
-            "The entry should count at least the three seeded rows",
-            JSONObject(cleared.single().details!!).getInt("deleted") >= 3
-        )
-        assertTrue(cleared.single().success)
+        val left = runBlocking { auditLogDao.getAll() }
         assertEquals(
-            "Nothing but the clear-all entry should be left from before",
-            emptyList<AuditLogEntity>(),
-            runBlocking { auditLogDao.getAll() }.filter {
-                it.operationType != AuditOperationType.AUDIT_LOG_CLEARED &&
-                    it.timestamp < testStart
-            }
+            "Nothing but the clear-all entry should be left",
+            listOf(AuditOperationType.AUDIT_LOG_CLEARED),
+            left.map { it.operationType }
         )
+        assertEquals(
+            "The entry should count the three seeded rows",
+            3,
+            JSONObject(left.single().details!!).getInt("deleted")
+        )
+        assertTrue(left.single().success)
     }
 
     /** A refused or cancelled authentication deletes nothing and records nothing. */
@@ -493,7 +458,6 @@ class AuditLogMenuTest {
     fun clearAllLogs_denied_deletesNothing() {
         val prompts = useConfirmation(approve = false)
         val before = runBlocking { auditLogDao.getCount() }
-        val clearedBefore = entriesOf(AuditOperationType.AUDIT_LOG_CLEARED).size
 
         selectMenuItem(R.id.menu_clear_all_logs)
         onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
@@ -502,25 +466,16 @@ class AuditLogMenuTest {
 
         assertEquals(before, runBlocking { auditLogDao.getCount() })
         assertTrue(runBlocking { auditLogDao.getByKeyId(quotedKeyId) }.isNotEmpty())
-        assertEquals(clearedBefore, entriesOf(AuditOperationType.AUDIT_LOG_CLEARED).size)
+        assertTrue(entriesOf(AuditOperationType.AUDIT_LOG_CLEARED).isEmpty())
         assertTextNotInTree(scenario, context.getString(R.string.audit_logs_cleared))
     }
 
     /**
      * "Delete Older Than 30 Days", confirmed and authenticated, removes the old
      * row only and records exactly one AUDIT_LOG_PRUNED entry with the count.
-     *
-     * In an app whose log holds any other row that old, it fails before it opens
-     * the menu.
      */
     @Test
     fun deleteOlderLogs_approved_prunesOldRowsAndRecordsOneEntry() {
-        assertTrue(
-            "This test deletes every entry older than 30 days. It stopped before it deleted " +
-                "anything, because the log holds such entries of the app or because it could not " +
-                "be checked that it holds none.",
-            logHoldsNoOldRowsButSeeded()
-        )
         seedOldRow()
         val prompts = useConfirmation(approve = true)
 
@@ -528,21 +483,19 @@ class AuditLogMenuTest {
         onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
 
         awaitCondition("The prune should record an AUDIT_LOG_PRUNED entry") {
-            prunedSinceStart().isNotEmpty()
+            entriesOf(AuditOperationType.AUDIT_LOG_PRUNED).isNotEmpty()
         }
-        rememberOwnDeletions(prunedSinceStart(), ownRows = 1)
         assertEquals(1, prompts.size)
-        assertTrue(
-            "The row older than 30 days should be gone",
-            runBlocking { auditLogDao.getByKeyId(oldKeyId) }.isEmpty()
+        val (records, rows) = runBlocking { auditLogDao.getAll() }
+            .partition { it.operationType == AuditOperationType.AUDIT_LOG_PRUNED }
+        assertEquals(
+            "The row older than 30 days should be gone, and the recent ones should stay",
+            setOf(quotedKeyId, createdLabel, deletedLabel),
+            rows.map { it.keyId }.toSet()
         )
-        assertTrue(
-            "Recent rows should stay",
-            runBlocking { auditLogDao.getByKeyId(quotedKeyId) }.isNotEmpty()
-        )
-        val pruned = prunedSinceStart()
-        assertEquals("Exactly one prune entry should be written", 1, pruned.size)
-        assertTrue(JSONObject(pruned.single().details!!).getInt("deleted") >= 1)
+        assertEquals("No recent row should be doubled or lost", 3, rows.size)
+        assertEquals("Exactly one prune entry should be written", 1, records.size)
+        assertEquals(1, JSONObject(records.single().details!!).getInt("deleted"))
     }
 
     /** A refused or cancelled authentication prunes nothing and records nothing. */
@@ -559,7 +512,7 @@ class AuditLogMenuTest {
 
         assertEquals(before, runBlocking { auditLogDao.getCount() })
         assertTrue(runBlocking { auditLogDao.getByKeyId(oldKeyId) }.isNotEmpty())
-        assertTrue(prunedSinceStart().isEmpty())
+        assertTrue(entriesOf(AuditOperationType.AUDIT_LOG_PRUNED).isEmpty())
     }
 
     // ---------------------------------------------------------------
@@ -622,31 +575,29 @@ class AuditLogMenuTest {
     // Helpers: export files
     // ---------------------------------------------------------------
 
-    /** Every audit-log export currently sitting in the app's cache directory. */
-    private fun exportFiles(): List<File> =
-        context.cacheDir.listFiles()
-            ?.filter { it.name.startsWith(EXPORT_FILE_PREFIX) }
-            ?: emptyList()
+    /** The files of the share intents this test's screen sent. */
+    private fun sharedExports(): List<File> =
+        Intents.getIntents()
+            .filter { it.action == Intent.ACTION_CHOOSER }
+            .mapNotNull { IntentCompat.getParcelableExtra(it, Intent.EXTRA_INTENT, Intent::class.java) }
+            .mapNotNull { IntentCompat.getParcelableExtra(it, Intent.EXTRA_STREAM, Uri::class.java) }
+            .mapNotNull { it.lastPathSegment }
+            .map { File(context.cacheDir, it) }
 
     /**
-     * Waits for an export with the given [extension] that this test created.
+     * Waits for the export this test's screen shares, and checks that its name
+     * ends in [extension].
      *
-     * The export runs in `lifecycleScope`, so the file appears some time after
-     * the menu action returns; and the file name carries a whole-second
-     * timestamp, so a name from an earlier test in the same second would be
-     * indistinguishable without the pre-existing snapshot taken in `@Before`.
+     * The export runs in `lifecycleScope`, so it is written and shared some
+     * time after the menu action returns.
      */
     private fun awaitNewExport(extension: String): File {
-        var found: File? = null
-        awaitCondition("An audit log export ending in '$extension' should be written") {
-            found = exportFiles().firstOrNull {
-                it.name.endsWith(extension) &&
-                    !preExistingExports.contains(it.name) &&
-                    it.length() > 0
-            }
-            found != null
+        awaitCondition("An audit log export should be written and shared") {
+            sharedExports().isNotEmpty()
         }
-        return found!!
+        val file = sharedExports().single()
+        assertTrue("The export should end in '$extension', was ${file.name}", file.name.endsWith(extension))
+        return file
     }
 
     // ---------------------------------------------------------------
@@ -736,7 +687,7 @@ class AuditLogMenuTest {
         )
     }
 
-    /** Inserts one audit row and records its key id for teardown. */
+    /** Inserts one audit row into the test's own database. */
     private fun seed(
         label: String,
         operationType: AuditOperationType,
@@ -749,7 +700,6 @@ class AuditLogMenuTest {
         details: String? = null,
         durationMs: Long? = null
     ) {
-        seededKeyIds.add(keyId)
         runBlocking {
             auditLogDao.insert(
                 AuditLogEntity(
@@ -769,9 +719,8 @@ class AuditLogMenuTest {
         }
     }
 
-    /** Inserts a row 31 days old, recorded for teardown. */
+    /** Inserts a row 31 days old. */
     private fun seedOldRow() {
-        seededKeyIds.add(oldKeyId)
         runBlocking {
             auditLogDao.insert(
                 AuditLogEntity(
@@ -806,38 +755,6 @@ class AuditLogMenuTest {
     private fun entriesOf(type: AuditOperationType): List<AuditLogEntity> =
         runBlocking { auditLogDao.getByOperationType(type) }
 
-    private fun prunedSinceStart(): List<AuditLogEntity> =
-        entriesOf(AuditOperationType.AUDIT_LOG_PRUNED).filter { it.timestamp >= testStart }
-
-    /** False also when the log cannot be read. */
-    private fun logHoldsOnlySeededRows(): Boolean = try {
-        runBlocking { auditLogDao.getAll() }.all { it.keyId in seededKeyIds }
-    } catch (e: Exception) {
-        Log.w("AuditLogMenuTest", "The audit log could not be checked", e)
-        false
-    }
-
-    /**
-     * Whether every row older than 30 days is one this run seeded. A row that
-     * reaches that age within [PRUNE_MARGIN_MS] counts as old, because the app
-     * takes its cutoff later than this check. False also when the log cannot be
-     * read.
-     */
-    private fun logHoldsNoOldRowsButSeeded(): Boolean = try {
-        val cutoff = System.currentTimeMillis() - PRUNE_AGE_MS + PRUNE_MARGIN_MS
-        runBlocking { auditLogDao.getAll() }.all { it.timestamp >= cutoff || it.keyId in seededKeyIds }
-    } catch (e: Exception) {
-        Log.w("AuditLogMenuTest", "The audit log could not be checked", e)
-        false
-    }
-
-    /** Has teardown delete those of [entries] that count exactly the [ownRows] this run seeded. */
-    private fun rememberOwnDeletions(entries: List<AuditLogEntity>, ownRows: Int) {
-        ownDeletionEntryIds += entries
-            .filter { JSONObject(it.details!!).getInt("deleted") == ownRows }
-            .map { it.id }
-    }
-
     private companion object {
 
         /** Depth-first index of the operation-type chip row among the scrollers. */
@@ -846,19 +763,10 @@ class AuditLogMenuTest {
         /** Depth-first index of the key-type chip row among the scrollers. */
         const val KEY_TYPE_CHIP_ROW = 1
 
-        /** Prefix the activity gives every export it writes to `cacheDir`. */
-        const val EXPORT_FILE_PREFIX = "xkey_audit_log_"
-
         /** A single double quote, spelled out so the labels stay readable. */
         const val QUOTE = "\""
 
         const val DETAIL_VALUE = "menu-export-detail"
         const val DURATION_MS = 4243L
-
-        /** The age from which "Delete Older Than 30 Days" deletes a row. */
-        const val PRUNE_AGE_MS = 30L * 24 * 60 * 60 * 1000
-
-        /** Longer than the prune test takes from its check to the deletion. */
-        const val PRUNE_MARGIN_MS = 10L * 60 * 1000
     }
 }

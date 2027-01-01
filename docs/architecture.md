@@ -192,7 +192,7 @@ com.automatethethings.xkey
 
 | Property | Value |
 |----------|-------|
-| `minSdk` | 28 (Android 9) |
+| `minSdk` | 31 (Android 12) |
 | `targetSdk` | 36 (Android 16) |
 | `compileSdk` | 37 |
 | Required hardware | Bluetooth LE; fingerprint, USB accessory and camera are optional |

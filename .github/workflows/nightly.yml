@@ -1,4 +1,6 @@
-# nightly-template: v1.14 — the known-red and long-horizon jobs, off the push path.
+# nightly-template: v1.15 — the known-red and long-horizon jobs, off the push path.
+# v1.15 (2026-12-31): the `scans` job grants `packages: read`, which scans.yml
+# v1.1.2 requests to pull the published toolchain image.
 # v1.14 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81): a
 # failed job is never silent. The new `failure-issue` job needs every other
 # job and, on every schedule or dispatch run on main on github.com, calls
@@ -120,6 +122,7 @@ jobs:
     permissions:
       contents: read
       issues: write         # the `security` issue
+      packages: read        # v1.15: scans.yml pulls the toolchain image
     uses: ./.github/workflows/scans.yml
 
   # The repository's lint sweeps (whole-tree, slow lint passes beside
