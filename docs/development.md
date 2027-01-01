@@ -142,7 +142,9 @@ and enrollment tests need a dedicated device of their own. On a phone the only
 device changes are the runner's temporary settings changes, restored after the
 run (below), and, when the WebAuthn backend is running, xKey's registration as a
 credential provider, which stays. On an emulator with no screen lock, the app
-seal tests set a PIN and remove it afterwards.
+seal tests set a PIN and remove it afterwards. They also make the keyring of the app
+and delete it again. When the app already has a keyring or a record sealed by one,
+they fail and change nothing.
 
 The instrumented suite runs under `XKeyTestRunner`
 (`app/src/androidTest/kotlin/com/automatethethings/xkey/XKeyTestRunner.kt`),
@@ -178,9 +180,15 @@ the app starts, the runner gives the run settings of its own (`RunSettings` in
   `RunSettingsStoresTest`; a store that was used before the run could bind it
   stops the run with a message that names it.
 - The copy of the seal settings that the app reads at start-up
-  (`app_seal_startup`) is replaced by one of the run, which starts with the app's
-  values.
+  (`app_seal_startup`) is replaced by one of the run. While the app starts it
+  still reads its own copy, so a keyring that starts sealed stays sealed in a
+  run; only what it writes goes to the copy of the run.
 - Both are deleted after the last test, or by the next run if a run is killed.
+
+`scripts/settings-isolation-test.sh <emulator serial>` shows this on an emulator that
+has the debug app and its test APK. It gives the app some settings, lets one run
+that writes others finish and kills a second one, and checks after each that the app
+still has its own. At the end it puts the defaults back.
 
 Nothing else is kept apart. Keystore entries, the database, the app's other files
 and its other preferences, such as the paired devices, are the app's own, so a test
