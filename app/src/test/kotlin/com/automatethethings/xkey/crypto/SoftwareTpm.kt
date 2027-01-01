@@ -78,6 +78,10 @@ import javax.crypto.spec.SecretKeySpec
  * With [ekVendor] null or [ekKeyIdentifier] false it lacks the one or the
  * other, and [ekSerial] gives it a serial number of the test's choice.
  *
+ * The IAK names itself with the hash [iakNameAlg], and the quotes cover that
+ * hash's PCR bank. The IAK signs with SHA-256 whatever that hash is, so the
+ * digest over the PCR values inside a quote is always SHA-256.
+ *
  * Each other knob makes the device misbehave in one way the ceremony must refuse:
  * - [wrongActivationSecret]: activation answers with a secret it never recovered.
  * - [quoteNonceOverride]: the quote echoes this nonce instead of the one it was sent.
@@ -102,7 +106,8 @@ class SoftwareTpm(
     val pssMaxSalt: Boolean = false,
     val ekVendor: String? = "id:49465800",
     val ekKeyIdentifier: Boolean = true,
-    val ekSerial: BigInteger? = null
+    val ekSerial: BigInteger? = null,
+    val iakNameAlg: Int = TpmAlg.SHA256
 ) {
     /** An RSA-PSS signature by [signer] over [data], with the salt [pssMaxSalt] picks. */
     private fun pss(signer: PrivateKey, data: ByteArray): ByteArray =
@@ -151,7 +156,7 @@ class SoftwareTpm(
 
     val iakKeys: KeyPair = TpmTestStructures.generateRsaKeyPair()
     val iakPublicArea: ByteArray = TpmTestStructures.rsaPublicArea(
-        iakKeys.public as RSAPublicKey, TpmTestStructures.IAK_ATTRIBUTES, scheme = TpmAlg.RSAPSS
+        iakKeys.public as RSAPublicKey, TpmTestStructures.IAK_ATTRIBUTES, nameAlg = iakNameAlg, scheme = TpmAlg.RSAPSS
     )
     val iak: TpmPublicArea = TpmPublicArea.parse(iakPublicArea)
 
@@ -176,9 +181,9 @@ class SoftwareTpm(
         certificate("CN=Software Phone CA", "CN=Software TPM IDevID", idevidKeys.public, rootKeys.private)
     }
 
-    /** PCRs 0 to 23 of the SHA-256 bank. */
+    /** PCRs 0 to 23 of the bank of [iakNameAlg], the only bank this TPM has. */
     val pcrs: Map<Int, ByteArray> = (0..23).associateWith {
-        MessageDigest.getInstance("SHA-256").digest("pcr-$it".toByteArray())
+        MessageDigest.getInstance(TpmAlg.digestName(iakNameAlg)!!).digest("pcr-$it".toByteArray())
     }
 
     /** The methods asked of this TPM, in order. */
@@ -240,12 +245,13 @@ class SoftwareTpm(
     /** TPM2_Quote over [indices] of [bank], signed by the IAK. */
     fun quote(nonce: ByteArray, bank: String, indices: List<Int>): RemoteGetAttestationQuoteResult {
         calls += "getAttestationQuote"
-        require(bank == "sha256") { "the software TPM has only the sha256 bank, not $bank" }
+        val ownBank = TpmAlg.bankName(iakNameAlg)
+        require(bank == ownBank) { "this software TPM has only the $ownBank bank, not $bank" }
         val quoted = indices.associateWith { pcrs.getValue(it) }
         val attest = TpmTestStructures.quoteAttest(
             qualifiedSigner = TpmTestStructures.qualifiedName(iak),
             extraData = nonce,
-            bank = TpmAlg.SHA256,
+            bank = iakNameAlg,
             pcrIndices = indices.toSet(),
             pcrDigest = TpmTestStructures.pcrDigest(TpmAlg.SHA256, quoted)
         )
