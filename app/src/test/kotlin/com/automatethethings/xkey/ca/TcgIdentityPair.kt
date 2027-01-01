@@ -27,6 +27,7 @@ import java.security.cert.CertificateFactory
 import java.security.cert.PKIXParameters
 import java.security.cert.TrustAnchor
 import java.security.cert.X509Certificate
+import java.util.Date
 
 /** Two certificates are not the IDevID and the IAK of one TPM; the message says why. */
 internal class NotOneTpmException(message: String) : Exception(message)
@@ -54,15 +55,18 @@ internal object TcgIdentityPair {
 
     /**
      * Returns when [idevid] and [iak] are one TPM's pair, both issued under
-     * [intermediate] and [root].
+     * [intermediate] and [root] and valid at [at], or now without it.
      *
      * @throws NotOneTpmException when they are not
      */
-    fun check(idevid: X509Certificate, iak: X509Certificate, intermediate: X509Certificate, root: X509Certificate) {
+    fun check(
+        idevid: X509Certificate, iak: X509Certificate, intermediate: X509Certificate, root: X509Certificate,
+        at: Date? = null
+    ) {
         listOf("IDevID" to idevid, "IAK" to iak).forEach { (role, certificate) ->
             demand(certificate.basicConstraints == -1) { "the $role certificate is a CA's" }
             demand(certificate.keyUsage?.get(0) == true) { "the $role certificate is not for signatures" }
-            checkChain(role, certificate, intermediate, root)
+            checkChain(role, certificate, intermediate, root, at)
         }
         checkPolicies("IDevID", idevid, own = IDEVID, other = IAK)
         checkPolicies("IAK", iak, own = IAK, other = IDEVID)
@@ -70,10 +74,13 @@ internal object TcgIdentityPair {
     }
 
     private fun checkChain(
-        role: String, certificate: X509Certificate, intermediate: X509Certificate, root: X509Certificate
+        role: String, certificate: X509Certificate, intermediate: X509Certificate, root: X509Certificate, at: Date?
     ) {
         val path = CertificateFactory.getInstance("X.509").generateCertPath(listOf(certificate, intermediate))
-        val parameters = PKIXParameters(setOf(TrustAnchor(root, null))).apply { isRevocationEnabled = false }
+        val parameters = PKIXParameters(setOf(TrustAnchor(root, null))).apply {
+            isRevocationEnabled = false
+            date = at
+        }
         try {
             CertPathValidator.getInstance("PKIX").validate(path, parameters)
         } catch (e: CertPathValidatorException) {
