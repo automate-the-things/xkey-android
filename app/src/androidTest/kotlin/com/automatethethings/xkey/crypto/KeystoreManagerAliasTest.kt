@@ -466,7 +466,7 @@ class KeystoreManagerAliasTest {
         assertEquals(level == KeySecurityLevel.STRONGBOX, keystoreManager.isKeyStrongBoxBacked(credentialId, UserKeyKind.CREDENTIAL))
         if (!keystoreManager.isStrongBoxAvailable()) {
             assertFalse(keystoreManager.isKeyStrongBoxBacked(credentialId, UserKeyKind.CREDENTIAL))
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        } else {
             val inStrongBox = keyInfoOf("xkey_credential_$credentialId").securityLevel ==
                 KeyProperties.SECURITY_LEVEL_STRONGBOX
             assertEquals(inStrongBox, keystoreManager.isKeyStrongBoxBacked(credentialId, UserKeyKind.CREDENTIAL))
@@ -498,9 +498,7 @@ class KeystoreManagerAliasTest {
         assertNotNull(level)
         assertFalse(level == KeySecurityLevel.STRONGBOX)
         assertFalse(keystoreManager.isKeyStrongBoxBacked(credentialId, UserKeyKind.CREDENTIAL))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            keyInfoOf(alias).securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
-        ) {
+        if (keyInfoOf(alias).securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT) {
             assertEquals(KeySecurityLevel.TEE, level)
         }
     }

@@ -317,7 +317,7 @@ private fun generatorAlgorithms(set: MlDsaParameterSet): List<String> = when (se
         listOf(KeyProperties.KEY_ALGORITHM_ML_DSA, KeyProperties.KEY_ALGORITHM_ML_DSA_87)
 }
 
-/** The EC keys' user-authentication rule (`KeystoreManager.applyAuthDuration`), API 30+ form. */
+/** The EC keys' user-authentication rule (`KeystoreManager.applyAuthDuration`). */
 @RequiresApi(KeystorePqcBackend.MIN_SDK)
 private fun applyAuthDuration(builder: KeyGenParameterSpec.Builder, authDurationSeconds: Int) {
     if (authDurationSeconds < 0) {

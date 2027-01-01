@@ -14,12 +14,10 @@
  */
 package com.automatethethings.xkey.crypto
 
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.security.keystore.UserNotAuthenticatedException
-import androidx.annotation.RequiresApi
 import androidx.annotation.VisibleForTesting
 import com.automatethethings.xkey.lock.AppSeal
 import java.io.File
@@ -50,9 +48,8 @@ import javax.crypto.spec.PSource
  * - the credential copy, under the public half of the Keystore RSA key
  *   [KeystoreAeadCipher.APP_SEAL_CREDENTIAL_ALIAS]. Writing it needs no user;
  *   opening it needs the private half, which the Keystore releases only after
- *   the device credential (API 30+: for each use, credential only; API 28-29:
- *   within [LEGACY_UNLOCK_WINDOW_SECONDS] of a credential confirmation). It is
- *   what [unsealWith] opens.
+ *   the device credential (for each use, credential only). It is what
+ *   [unsealWith] opens.
  * - the resume copy, under the Keystore AES key
  *   [KeystoreAeadCipher.APP_SEAL_RESUME_ALIAS], which needs no user, bound to
  *   the boot count it was written at. It keeps the app unsealed across a
@@ -68,14 +65,12 @@ import javax.crypto.spec.PSource
  *
  * @param dir where the wrapped copies live; outside backups.
  * @param bootCount the device's boot count, recorded with the resume copy.
- * @param sdkInt the device's API level, which picks the credential binding.
  * @param sealOnReboot whether the app seals on every process restart; read
  *   each time a resume copy would be written.
  */
 class AppSealKeyring(
     private val dir: File,
     private val bootCount: () -> Int,
-    private val sdkInt: Int = Build.VERSION.SDK_INT,
     private val random: SecureRandom = SecureRandom(),
     private val screenLockSet: () -> Boolean = { true },
     private val sealOnReboot: () -> Boolean = { AppSeal.sealOnReboot },
@@ -93,9 +88,6 @@ class AppSealKeyring(
 
         /** Present while a new credential copy is being written. */
         const val REWRAP_MARKER_FILE = "credential.rewrap"
-
-        /** API 28-29: how long after a credential confirmation the credential key opens. */
-        const val LEGACY_UNLOCK_WINDOW_SECONDS = 5
 
         private const val FORMAT_VERSION: Byte = 1
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
@@ -215,7 +207,7 @@ class AppSealKeyring(
     /**
      * Whether the credential copy can still be opened: it exists, no rewrap
      * was cut short, and its Keystore key is there and not invalidated. A
-     * key that only waits for a fresh unlock (API 28-29) counts as usable.
+     * key that only waits for a fresh unlock counts as usable.
      * Any other failure counts as unusable, which keeps the resume copy.
      */
     fun credentialUsable(): Boolean {
@@ -453,11 +445,7 @@ class AppSealKeyring(
             .setDigests(KeyProperties.DIGEST_SHA256)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_RSA_OAEP)
             .setUserAuthenticationRequired(true)
-        if (sdkInt >= Build.VERSION_CODES.R && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            requireCredentialEachUse(builder)
-        } else {
-            requireRecentUnlock(builder)
-        }
+        requireCredentialEachUse(builder)
         val pair = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_RSA, KEYSTORE_PROVIDER)
             .apply { initialize(builder.build()) }
             .generateKeyPair()
@@ -467,14 +455,8 @@ class AppSealKeyring(
             .generatePublic(X509EncodedKeySpec(pair.public.encoded))
     }
 
-    @RequiresApi(Build.VERSION_CODES.R)
     private fun requireCredentialEachUse(builder: KeyGenParameterSpec.Builder) {
         builder.setUserAuthenticationParameters(0, KeyProperties.AUTH_DEVICE_CREDENTIAL)
-    }
-
-    @Suppress("DEPRECATION")
-    private fun requireRecentUnlock(builder: KeyGenParameterSpec.Builder) {
-        builder.setUserAuthenticationValidityDurationSeconds(LEGACY_UNLOCK_WINDOW_SECONDS)
     }
 
     private fun writeAtomically(target: File, bytes: ByteArray) {

@@ -64,9 +64,8 @@ import javax.crypto.SecretKeyFactory
  * this device cannot make.
  *
  * The app asks StrongBox only for P-256 and RSA 2048 general keys, and never
- * for symmetric keys: every other key is a TEE key. Where the platform reads
- * a key's level (API 31+), each key generated here with StrongBox preferred
- * is checked to be outside StrongBox.
+ * for symmetric keys: every other key is a TEE key. Each such key generated
+ * here with StrongBox preferred is checked to be outside StrongBox.
  *
  * Every alias this test uses is checked to be empty before the test, so it
  * never touches a key it did not create; it deletes each one afterwards.
@@ -275,10 +274,8 @@ class KeyAlgorithmParityDeviceTest {
     /**
      * The app's StrongBox rule: only a P-256 or RSA 2048 general key is asked
      * of StrongBox, so a key of any other algorithm or size is not in it.
-     * The level is readable from API 31.
      */
     private fun assertOutsideStrongBox(keyId: String, algorithm: String) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val strongBoxAllowed = algorithm == "ES256" || (algorithm.startsWith("RS") && (RSA_SIZES[algorithm] ?: 2048) == 2048)
         if (strongBoxAllowed) return
         val alias = KeystoreManager.generalKeyAlias(keyId)

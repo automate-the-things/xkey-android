@@ -176,7 +176,7 @@ code off the clipboard 45 seconds later (counted on `MonotonicClock.SYSTEM`,
 so time the device spends asleep counts; a focus return before the deadline
 re-arms the timer for the time left on that clock), but only once it can read the
 clipboard and finds the token it tagged the clip with: a clip set by anyone
-else stays. Android 10 and later hide the clipboard from an app without window
+else stays. Android hides the clipboard from an app without window
 focus, and an unreadable clipboard is never cleared; the clear waits until any
 window of the app, on any screen, gains focus again (`ClipboardFocusRetry`,
 registered in `XKeyApplication`, calls `retryPendingClears`) and the token is

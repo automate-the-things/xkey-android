@@ -26,7 +26,6 @@ import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.crypto.DecryptResult
 import com.automatethethings.xkey.crypto.HmacResult
 import com.automatethethings.xkey.crypto.KeyNotFoundException
-import com.automatethethings.xkey.crypto.KeystoreCapabilities
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKey
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
@@ -196,10 +195,6 @@ class KeyUseHandlerTest {
         }
         mockkObject(XKeyDatabase.Companion)
         every { XKeyDatabase.getInstance(any()) } returns database
-
-        // local.ecdh runs only from API 31; SDK_INT reads 0 on the JVM.
-        mockkObject(KeystoreCapabilities)
-        every { KeystoreCapabilities.supportsEcdh(any()) } returns true
 
         Dispatchers.setMain(UnconfinedTestDispatcher())
 

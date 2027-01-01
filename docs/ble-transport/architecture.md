@@ -13,9 +13,8 @@ characteristics. Paths below are relative to
 
 The manifest declares `android.hardware.bluetooth_le` as required, so the app
 installs only on phones with BLE. It asks for `BLUETOOTH_CONNECT`,
-`BLUETOOTH_ADVERTISE` and `BLUETOOTH_SCAN` (flagged `neverForLocation`), plus
-the legacy `BLUETOOTH` and `BLUETOOTH_ADMIN`, which only Android 11 and older
-use. The app needs Android 12 (API 31) or later.
+`BLUETOOTH_ADVERTISE` and `BLUETOOTH_SCAN` (flagged `neverForLocation`). The
+app needs Android 12 (API 31) or later.
 
 ## Transport stack
 

@@ -24,7 +24,7 @@ import java.util.WeakHashMap
 
 /**
  * The one place a pending clipboard clear is retried: whenever any window of
- * the app gains focus, on every screen. From Android 10 on that is when the
+ * the app gains focus, on every screen. That is when the
  * app can read the clipboard again, so [SensitiveClipboard.retryPendingClears]
  * can finish a clear an unreadable clipboard held back.
  *

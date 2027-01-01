@@ -43,7 +43,6 @@
     <string name="device_info_ble_address">BLE Address</string>
     <string name="device_info_biometrics">Biometrics</string>
     <string name="device_info_available">Available</string>
-    <string name="device_info_not_available">Not Available</string>
     <string name="connected_device_title">Connected Device</string>
     <string name="recent_activity_title">Recent Activity</string>
     <string name="recent_activity_empty">No recent activity</string>

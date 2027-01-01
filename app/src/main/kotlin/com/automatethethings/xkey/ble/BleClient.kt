@@ -733,12 +733,7 @@ class BleClient(
 
         // The stack can report the dial's state before connectGatt returns,
         // while gattConnection is still null: see ownsGatt.
-        val dialled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-        } else {
-            @Suppress("DEPRECATION")
-            device.connectGatt(context, false, gattCallback)
-        }
+        val dialled = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         synchronized(connectionLock) { gattConnection = dialled }
 
         if (dialled == null) {

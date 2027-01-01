@@ -23,7 +23,6 @@ import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.crypto.FakeSharedPreferences
-import com.automatethethings.xkey.crypto.KeystoreCapabilities
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.MlDsaParameterSet
 import com.automatethethings.xkey.crypto.PqcBacking
@@ -128,10 +127,6 @@ class KeyUseSnapshotGateTest {
 
         mockkObject(AuditLogger)
         every { AuditLogger.logKeyCreated(any(), any(), any(), any(), any()) } returns Unit
-
-        // local.ecdh runs only from API 31; the JVM reads SDK_INT as 0.
-        mockkObject(KeystoreCapabilities)
-        every { KeystoreCapabilities.supportsEcdh(any()) } returns true
 
         // The delete's tombstone stays: the key's material is still owed.
         val policies = mockk<KeyPolicyDao>(relaxed = true)
