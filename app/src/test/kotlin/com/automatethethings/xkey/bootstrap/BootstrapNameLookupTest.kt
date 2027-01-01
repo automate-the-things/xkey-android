@@ -1,0 +1,498 @@
+/*
+ * Copyright (c) 2026 Jeremy Hahn
+ * Copyright (c) 2026 Automate The Things, LLC
+ *
+ * This file is part of xKey.
+ *
+ * xKey is dual-licensed:
+ *
+ * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+ *
+ * 2. Commercial License
+ *    Contact licensing@automatethethings.com for commercial licensing options.
+ */
+package com.automatethethings.xkey.bootstrap
+
+import android.util.Log
+import com.automatethethings.xkey.settings.BootstrapMethod
+import com.automatethethings.xkey.settings.BootstrapSettingsData
+import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.mockkStatic
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ServerSocket
+import java.net.UnknownHostException
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLParameters
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
+import kotlinx.coroutines.runBlocking
+import okhttp3.Dns
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.Timeout
+
+/**
+ * [BootstrapClient] with an [EncryptedDns]: every name of every method is asked
+ * of the DNS-over-TLS server. The names end in `.test`, which no other resolver
+ * knows, and the HTTP client that is passed in has a `Dns` that fails the test.
+ */
+class BootstrapNameLookupTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
+    @get:Rule
+    val timeout: Timeout = Timeout(120, TimeUnit.SECONDS)
+
+    private val closeables = mutableListOf<AutoCloseable>()
+    private val dnsIdentity = TestPki.selfSigned(DNS_NAME, dnsNames = listOf(DNS_NAME))
+    private val leaf = TestPki.selfSigned("Name Lookup Leaf", dnsNames = listOf(HOST, SECOND_HOST))
+
+    @Before
+    fun setUp() {
+        mockkStatic(Log::class)
+        every { Log.i(any(), any()) } returns 0
+        every { Log.w(any(), any<String>()) } returns 0
+    }
+
+    @After
+    fun tearDown() {
+        closeables.forEach { runCatching { it.close() } }
+    }
+
+    // ---------------------------------------------------------- every method
+
+    @Test
+    fun everyMethodLooksUpThroughTheEncryptedServer() {
+        val ca = caServer()
+        val noise = noiseServer()
+        val expected = mapOf(
+            BootstrapMethod.DANE to listOf("_${ca.port}._tcp.$HOST.", "$HOST.", "$HOST."),
+            BootstrapMethod.NOISE to listOf("$NOISE_HOST.", "$NOISE_HOST."),
+            BootstrapMethod.SPKI to listOf("$HOST.", "$HOST."),
+            BootstrapMethod.DIRECT to listOf("$HOST.", "$HOST.")
+        )
+        assertEquals(BootstrapMethod.entries.toSet(), expected.keys)
+        expected.forEach { (method, names) ->
+            val dns = dnsServer()
+            val result = fetch(method, settings("https://$HOST:${ca.port}", noise), lookup(dns))
+            assertEquals("$method", 2, result.certificates.size)
+            assertEquals("$method", names, dns.queriedNames)
+        }
+        assertEquals("one request for each HTTPS method", 3, ca.requests.size)
+    }
+
+    @Test
+    fun redirectHostIsLookedUpThroughTheEncryptedServer() {
+        val ca = caServer()
+        val first = PlainServer("302 Found", "Location: https://$SECOND_HOST:${ca.port}/v1/ca/bootstrap\r\n")
+        HTTPS_METHODS.forEach { method ->
+            val dns = dnsServer()
+            val result = fetch(method, settings("http://$HOST:${first.port}"), lookup(dns))
+            assertEquals("$method", 2, result.certificates.size)
+            val addressQueries = dns.queriedNames.filterNot { it.startsWith("_") }
+            assertEquals("$method", listOf("$HOST.", "$HOST.", "$SECOND_HOST.", "$SECOND_HOST."), addressQueries)
+        }
+    }
+
+    @Test
+    fun anUnknownRedirectHostIsTheMethodsFailure() {
+        val first = PlainServer("302 Found", "Location: https://absent.example.test/v1/ca/bootstrap\r\n")
+        HTTPS_METHODS.forEach { method ->
+            val dns = dnsServer()
+            assertSays("knows no address", failure(method, settings("http://$HOST:${first.port}"), lookup(dns)))
+            assertEquals("absent.example.test.", dns.queriedNames.last())
+        }
+    }
+
+    /** With a proxy, OkHttp looks up the proxy and leaves the server's name to it. */
+    @Test
+    fun theNameOfAProxyIsLookedUpThroughTheEncryptedServer() {
+        val proxy = PlainServer("200 OK", body = TestPki.bundle(2))
+        val dns = dnsServer()
+        val address = InetSocketAddress.createUnresolved(PROXY_HOST, proxy.port)
+        val client = BootstrapClient(
+            settings("http://$HOST"),
+            http().newBuilder().proxy(Proxy(Proxy.Type.HTTP, address)).build(),
+            lookup(dns)
+        )
+        val result = runBlocking { client.fetchWithMethod(BootstrapMethod.DIRECT) }
+        assertEquals(2, result.certificates.size)
+        assertEquals(listOf("$PROXY_HOST.", "$PROXY_HOST."), dns.queriedNames)
+    }
+
+    @Test
+    fun anAddressInTheSettingsNeedsNoLookup() {
+        val ca = PlainServer("200 OK", body = TestPki.bundle(2))
+        val noise = noiseServer()
+        val dns = dnsServer()
+        val settings = settings("http://127.0.0.1:${ca.port}", noise, noiseHost = "127.0.0.1")
+        listOf(BootstrapMethod.DIRECT, BootstrapMethod.SPKI, BootstrapMethod.NOISE).forEach { method ->
+            assertEquals("$method", 2, fetch(method, settings, lookup(dns)).certificates.size)
+        }
+        assertEquals(0, dns.connections)
+    }
+
+    @Test
+    fun theTlsaQueryHidesTheSubnetAndAsksForDnssec() {
+        val ca = caServer()
+        val dns = dnsServer()
+        // The DNS server of the DANE settings is a closed port: it is not used.
+        fetch(BootstrapMethod.DANE, settings("https://$HOST:${ca.port}"), lookup(dns))
+        // Root name, type 41, payload size 4096, the DO flag; then the empty client subnet option.
+        val expected = byteArrayOf(0, 0, 41, 0x10, 0, 0, 0, 0x80.toByte(), 0, 0, 8, 0, 8, 0, 4, 0, 1, 0, 0)
+        assertEquals(DnsWire.TYPE_TLSA, DnsWire.queriedType(dns.queries.first()))
+        assertArrayEquals(expected, DnsWire.additionalOf(dns.queries.first()))
+    }
+
+    @Test
+    fun tlsaRecordsStillNeedTheAuthenticatedDataFlag() {
+        val ca = caServer()
+        val dns = dnsServer(tlsaFlags = DnsWire.FLAGS_OK and DnsWire.FLAG_AD.inv())
+        val settings = settings("https://$HOST:${ca.port}")
+        assertSays("TLSA lookup failed", failure(BootstrapMethod.DANE, settings, lookup(dns)))
+        assertEquals(1, dns.queries.size)
+        assertEquals(0, ca.connections)
+
+        val withoutDnssec = settings.copy(daneRequireDnssec = false)
+        assertEquals(2, fetch(BootstrapMethod.DANE, withoutDnssec, lookup(dns)).certificates.size)
+    }
+
+    // --------------------------------------------------- failures of the lookup
+
+    /** Each way the lookup can fail, with the words that tell it. */
+    private fun failingLookups(): Map<String, Pair<EncryptedDns, DnsTlsStubServer>> {
+        val other = TestPki.selfSigned("other.example.test", dnsNames = listOf("other.example.test"))
+        val wrongName = stub(other)
+        val old = stub(version = "TLSv1.2")
+        val unused = stub()
+        val ignorant = stub(respond = DnsTlsStubServer.answering(emptyMap()))
+        return mapOf(
+            "its certificate is not trusted or is not for this server" to (lookup(wrongName, other) to wrongName),
+            "does not offer TLS 1.3" to (lookup(old) to old),
+            "this needs TLS 1.3, which this Android version does not support" to
+                (lookup(unused, factory = withoutTls13()) to unused),
+            "knows no address for this name" to (lookup(ignorant) to ignorant)
+        )
+    }
+
+    @Test
+    fun aFailedLookupIsToldAndNothingIsSentToTheServer() {
+        val ca = caServer()
+        val noise = noiseServer()
+        val settings = settings("https://$HOST:${ca.port}", noise)
+        BootstrapMethod.entries.forEach { method ->
+            failingLookups().forEach { (words, lookup) ->
+                val (encryptedDns, server) = lookup
+                val message = failure(method, settings, encryptedDns)
+                assertSays(nameOf(server), message)
+                // The name DANE asks for first is that of the TLSA records.
+                val isTlsaAnswer = method == BootstrapMethod.DANE && words.startsWith("knows")
+                assertSays(if (isTlsaAnswer) "gave no usable TLSA record" else words, message)
+                assertFalse("$method: $message", message.contains("the server does not offer"))
+            }
+        }
+        assertEquals(0, ca.connections)
+        assertEquals(null, noise.receivedRequest)
+    }
+
+    @Test
+    fun aTlsaAnswerThatCannotBeUsedNamesTheDnsServer() {
+        val ca = caServer()
+        val settings = settings("https://$HOST:${ca.port}")
+        fun tlsa(query: ByteArray, size: Int = 35, owner: String = DnsWire.queriedName(query)) =
+            listOf(DnsAnswer(owner, DnsWire.TYPE_TLSA, ByteArray(size) { 1 }))
+
+        val cases = mapOf<String, (ByteArray) -> ByteArray>(
+            "rcode 2" to { q ->
+                DnsWire.replyTo(q, emptyList(), flags = DnsWire.FLAGS_OK or DnsWire.RCODE_SERVER_FAILURE)
+            },
+            "rcode 16" to { q -> DnsWire.replyTo(q, tlsa(q), additional = listOf(DnsWire.opt(extendedRcode = 1))) },
+            "rcode 3" to { q ->
+                DnsWire.replyTo(q, emptyList(), flags = DnsWire.FLAGS_OK or DnsWire.RCODE_NAME_ERROR)
+            },
+            "AD flag not set" to { q ->
+                DnsWire.replyTo(q, tlsa(q), flags = DnsWire.FLAGS_OK and DnsWire.FLAG_AD.inv())
+            },
+            "no TLSA records" to { q -> DnsWire.replyTo(q, emptyList()) },
+            "malformed TLSA record" to { q -> DnsWire.replyTo(q, tlsa(q, size = 2)) },
+            "cannot be used" to { q -> DnsWire.replyTo(q, tlsa(q, owner = "other.example.test.")) }
+        )
+        cases.forEach { (words, respond) ->
+            val dns = stub(respond = respond)
+            val failure = assertThrows(DANEException::class.java) {
+                fetch(BootstrapMethod.DANE, settings, lookup(dns))
+            }
+            assertSays(nameOf(dns), failure.message!!)
+            assertSays(words, failure.message!!)
+            assertTrue("$words: a failed lookup", causesOf(failure).any { it is EncryptedDnsException })
+            assertEquals(words, 1, dns.queries.size)
+        }
+        assertEquals(0, ca.connections)
+    }
+
+    @Test
+    fun aWrongDnsCertificateIsMetOnceAndNoQueryIsSent() {
+        val ca = caServer()
+        val settings = settings("https://$HOST:${ca.port}", noiseServer())
+        val other = TestPki.selfSigned("other.example.test", dnsNames = listOf("other.example.test"))
+        BootstrapMethod.entries.forEach { method ->
+            val server = stub(other)
+            failure(method, settings, lookup(server, other))
+            assertEquals("$method", 1, server.connections)
+            assertEquals("$method", emptyList<String>(), server.queriedNames)
+        }
+        assertEquals(0, ca.connections)
+    }
+
+    /**
+     * The second method would succeed: by address it needs no lookup, and by name
+     * it would ask once more.
+     */
+    @Test
+    fun aFailedLookupEndsTheWholeDownload() {
+        val ca = caServer()
+        val noise = noiseServer()
+        listOf(HOST, "127.0.0.1").forEach { secondHost ->
+            val settings = settings("https://$HOST:${ca.port}", noise)
+                .copy(directServerUrl = "https://$secondHost:${ca.port}")
+            (BootstrapMethod.entries - BootstrapMethod.DIRECT).forEach { first ->
+                val silent = stub()
+                val lookups = failingLookups() + ("did not answer in time" to (lookup(silent) to silent))
+                lookups.forEach { (words, lookup) ->
+                    val (encryptedDns, server) = lookup
+                    val limited = settings.only(first, BootstrapMethod.DIRECT)
+                        .copy(perMethodTimeoutSeconds = if (server === silent) 1 else 20)
+                    val failure = downloadFailure(limited, encryptedDns)
+                    val case = "$first, then $secondHost: $words"
+                    assertEquals(case, listOf(first), failure.attempts.map { it.method })
+                    assertSays(nameOf(server), failure.message!!)
+                    assertEquals(case, if (words.startsWith("this needs")) 0 else 1, server.connections)
+                }
+            }
+        }
+        assertEquals("no request of another method", 0, ca.connections)
+        assertEquals(null, noise.receivedRequest)
+    }
+
+    @Test
+    fun aFailureThatIsNoLookupLeadsToTheNextMethod() {
+        val ca = caServer()
+        val dns = dnsServer()
+        val settings = settings("https://$HOST:${ca.port}").copy(spkiPinSha256 = "0".repeat(64))
+            .only(BootstrapMethod.SPKI, BootstrapMethod.DIRECT)
+        val result = runBlocking { BootstrapClient(settings, http(), lookup(dns)).fetchCABundle() }
+        assertEquals(BootstrapMethod.DIRECT, result.method)
+        assertEquals(List(4) { "$HOST." }, dns.queriedNames)
+    }
+
+    @Test
+    fun withoutAnEncryptedLookupAnUnknownNameLeadsToTheNextMethod() {
+        val ca = PlainServer("200 OK", body = TestPki.bundle(2))
+        val settings = settings("https://$HOST").copy(directServerUrl = "http://127.0.0.1:${ca.port}")
+            .only(BootstrapMethod.SPKI, BootstrapMethod.DIRECT)
+        val asked = mutableListOf<String>()
+        val client = http().newBuilder().dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                asked.add(hostname)
+                throw UnknownHostException(hostname)
+            }
+        }).build()
+        assertEquals(BootstrapMethod.DIRECT, runBlocking { BootstrapClient(settings, client).fetchCABundle() }.method)
+        assertEquals(listOf(HOST), asked)
+    }
+
+    @Test
+    fun theLookupsOfOneMethodShareItsTimeLimit() {
+        val ca = caServer()
+        // Each answer alone is in time, the second one of the run is not.
+        val dns = dnsServer(delayMs = 1_300)
+        val settings = settings("https://$HOST:${ca.port}").copy(perMethodTimeoutSeconds = 2)
+        assertSays("did not answer in time", failure(BootstrapMethod.DANE, settings, lookup(dns)))
+        assertEquals(2, dns.queries.size)
+        assertEquals(0, ca.connections)
+    }
+
+    // --------------------------------------------------------------- helpers
+
+    private fun stub(
+        identity: TestCertificate = dnsIdentity,
+        version: String = "TLSv1.3",
+        respond: (ByteArray) -> ByteArray? = { null }
+    ) = DnsTlsStubServer(identity, version, 0, respond).also { closeables.add(it) }
+
+    /** Knows the hosts of this test, and a DANE-EE record of [leaf] for each TLSA query. */
+    private fun dnsServer(tlsaFlags: Int = DnsWire.FLAGS_OK, delayMs: Long = 0): DnsTlsStubServer {
+        val addresses = DnsTlsStubServer.answering(
+            mapOf(
+                HOST to listOf("127.0.0.1"),
+                SECOND_HOST to listOf("127.0.0.1"),
+                PROXY_HOST to listOf("127.0.0.1"),
+                // Nothing listens on the first address, so the second has to be tried.
+                NOISE_HOST to listOf("127.0.0.2", "127.0.0.1")
+            )
+        )
+        return stub { query ->
+            Thread.sleep(delayMs)
+            if (DnsWire.queriedType(query) != DnsWire.TYPE_TLSA) return@stub addresses(query)
+            val rdata = DnsWire.tlsaRdata(
+                TlsaRecord.USAGE_DANE_EE, TlsaRecord.SELECTOR_SPKI, TlsaRecord.MATCHING_SHA256,
+                sha256(leaf.certificate.publicKey.encoded)
+            )
+            val answer = DnsAnswer(DnsWire.queriedName(query), DnsWire.TYPE_TLSA, rdata)
+            DnsWire.replyTo(query, listOf(answer), flags = tlsaFlags)
+        }
+    }
+
+    private fun lookup(
+        server: DnsTlsStubServer,
+        trusted: TestCertificate = dnsIdentity,
+        factory: SSLSocketFactory = DnsTlsStubServer.trusting(trusted.certificate)
+    ) = EncryptedDns(
+        listOf(DnsTlsServer.parse("127.0.0.1:${server.port}#$DNS_NAME")), { null }, 20_000, factory
+    )
+
+    private fun caServer() = TlsBootstrapServer(
+        listOf(leaf.certificate), leaf.keyPair.private, 200, TestPki.bundle(2).toByteArray()
+    ).also { closeables.add(it) }
+
+    private fun noiseServer() = NoiseBootstrapResponder(
+        reply = { """{"bundle_pem":"","certificates":["AQ==","Ag=="]}""" }
+    ).also { closeables.add(it) }
+
+    private fun settings(
+        url: String,
+        noise: NoiseBootstrapResponder? = null,
+        noiseHost: String = NOISE_HOST
+    ) = BootstrapSettingsData(
+        perMethodTimeoutSeconds = 20,
+        daneEnabled = true,
+        daneServerUrl = url,
+        daneDnsServer = DnsStubServer.unusedAddress(),
+        daneRequireDnssec = true,
+        noiseEnabled = noise != null,
+        noiseServerAddr = noise?.let { noiseHost + ":" + it.address.substringAfter(':') }.orEmpty(),
+        noiseServerStaticKey = noise?.staticPublicKeyHex.orEmpty(),
+        spkiEnabled = true,
+        spkiServerUrl = url,
+        spkiPinSha256 = sha256(leaf.certificate.publicKey.encoded).joinToString("") { "%02x".format(it) },
+        directEnabled = true,
+        directServerUrl = url
+    )
+
+    /** These settings with no other method than [methods] enabled. */
+    private fun BootstrapSettingsData.only(vararg methods: BootstrapMethod) = copy(
+        daneEnabled = BootstrapMethod.DANE in methods,
+        noiseEnabled = BootstrapMethod.NOISE in methods,
+        spkiEnabled = BootstrapMethod.SPKI in methods,
+        directEnabled = BootstrapMethod.DIRECT in methods
+    )
+
+    /** A client that trusts [leaf] and whose own lookup must not be used. */
+    private fun http(): OkHttpClient {
+        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null, null)
+            setCertificateEntry("anchor", leaf.certificate)
+        }
+        val trustManagers = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            .apply { init(store) }.trustManagers
+        val context = SSLContext.getInstance("TLS").apply { init(null, trustManagers, SecureRandom()) }
+        return BootstrapClient.defaultHttpClient(20).newBuilder()
+            .sslSocketFactory(context.socketFactory, trustManagers.single() as X509TrustManager)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> =
+                    throw AssertionError("the client's own lookup was asked for $hostname")
+            })
+            .build()
+    }
+
+    private fun fetch(method: BootstrapMethod, settings: BootstrapSettingsData, dns: EncryptedDns) =
+        runBlocking { BootstrapClient(settings, http(), dns).fetchWithMethod(method) }
+
+    private fun failure(method: BootstrapMethod, settings: BootstrapSettingsData, dns: EncryptedDns): String =
+        assertThrows(BootstrapException::class.java) { fetch(method, settings, dns) }.message!!
+
+    private fun downloadFailure(settings: BootstrapSettingsData, dns: EncryptedDns): BootstrapFailedException =
+        assertThrows(BootstrapFailedException::class.java) {
+            runBlocking { BootstrapClient(settings, http(), dns).fetchCABundle() }
+        }
+
+    /** How a message names [server]. */
+    private fun nameOf(server: DnsTlsStubServer): String = "DNS server 127.0.0.1:${server.port}#$DNS_NAME"
+
+    private fun causesOf(failure: Throwable): List<Throwable> =
+        generateSequence(failure) { it.cause }.take(16).toList()
+
+    private fun assertSays(text: String, message: String) =
+        assertTrue("'$message' says '$text'", message.contains(text))
+
+    private fun sha256(data: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(data)
+
+    /** Sockets that, like those of some platform providers, have no TLS 1.3. */
+    private fun withoutTls13(): SSLSocketFactory {
+        val socket = mockk<SSLSocket>()
+        every { socket.sslParameters } returns SSLParameters()
+        every { socket.sslParameters = any() } returns Unit
+        every { socket.supportedProtocols } returns arrayOf("TLSv1.2")
+        every { socket.close() } returns Unit
+        return mockk { every { createSocket() } returns socket }
+    }
+
+    /** An HTTP server without TLS that gives every request the same answer. */
+    private inner class PlainServer(status: String, headers: String = "", body: String = "") {
+        private val response =
+            "HTTP/1.1 $status\r\n${headers}Content-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
+        private val server = ServerSocket(0, 16, InetAddress.getLoopbackAddress()).also { closeables.add(it) }
+        val port: Int = server.localPort
+
+        init {
+            Thread { serve() }.apply { isDaemon = true }.start()
+        }
+
+        private fun serve() {
+            while (true) {
+                val socket = try {
+                    server.accept()
+                } catch (_: IOException) {
+                    return
+                }
+                runCatching {
+                    socket.use {
+                        val lines = it.getInputStream().bufferedReader()
+                        while (!lines.readLine().isNullOrEmpty()) Unit
+                        it.getOutputStream().write(response.toByteArray())
+                    }
+                }
+            }
+        }
+    }
+
+    private companion object {
+        const val DNS_NAME = "dns.example.test"
+        const val HOST = "kms.example.test"
+        const val SECOND_HOST = "second.example.test"
+        const val NOISE_HOST = "noise.example.test"
+        const val PROXY_HOST = "proxy.example.test"
+        val HTTPS_METHODS = BootstrapMethod.entries - BootstrapMethod.NOISE
+    }
+}
