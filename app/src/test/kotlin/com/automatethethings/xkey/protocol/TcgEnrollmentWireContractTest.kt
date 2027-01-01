@@ -17,12 +17,19 @@ package com.automatethethings.xkey.protocol
 
 import android.app.Application
 import com.automatethethings.xkey.ble.TcgEnrollmentCeremony
+import com.automatethethings.xkey.crypto.TcgCsrException
+import com.automatethethings.xkey.crypto.TcgCsrIDevID
 import com.automatethethings.xkey.crypto.TpmAlg
+import java.security.cert.CertificateExpiredException
+import java.security.cert.CertificateNotYetValidException
+import java.time.Instant
+import java.util.Date
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -39,7 +46,9 @@ import org.robolectric.annotation.Config
  * pinned to, and [DESKTOP_RELEASE] must name the same one. This test
  * holds the phone to the files. The desktop's own tests at that release drive
  * its enrollment handlers with a copy of them against a software TPM; that copy
- * does not have the `attestation-unsupported` error file yet.
+ * does not have the `attestation-unsupported` error file yet, and still has
+ * placeholder bytes in `remote.getTCGCSRIDevID.result.json`, which here is a
+ * message the desktop's code made with a software TPM.
  *
  * Go's encoding/json writes every `[]byte` as standard base64 with padding,
  * a `map[int][]byte` as an object with decimal string keys, and leaves an
@@ -60,10 +69,15 @@ class TcgEnrollmentWireContractTest {
         // Bytes whose standard base64 needs both '+' and '/' and padding, so a
         // URL-safe or unpadded encoder would not produce the same text.
         val PLUS_SLASH = byteArrayOf(0xfb.toByte(), 0xff.toByte())
-        const val PLUS_SLASH_B64 = "+/8="
         val FOUR = byteArrayOf(1, 2, 3, 4)
         val FIVE_SIX = byteArrayOf(5, 6)
         val SEVEN_EIGHT = byteArrayOf(7, 8)
+
+        /**
+         * Where the first field of a packed TCG-CSR-IDEVID starts: after the
+         * three uint32 headers and the sixteen uint32 of the contents block.
+         */
+        const val CSR_FIRST_FIELD = (3 + 16) * 4
 
         /** What Go's base64.StdEncoding writes for [bytes]. */
         fun goBase64(bytes: ByteArray): String = java.util.Base64.getEncoder().encodeToString(bytes)
@@ -102,6 +116,21 @@ class TcgEnrollmentWireContractTest {
         assertArrayEquals(field, expected, java.util.Base64.getDecoder().decode(actual as String))
     }
 
+    /**
+     * [actual] is what the standard padded base64 text of [field] in [json]
+     * decodes to, and encodes to that same text again.
+     */
+    private fun assertGoText(field: String, json: JSONObject, actual: ByteArray?) {
+        val text = json.getString(field)
+        assertTrue("$field is not empty", text.isNotEmpty())
+        assertArrayEquals(field, java.util.Base64.getDecoder().decode(text), actual)
+        assertEquals(field, text, goBase64(requireNotNull(actual)))
+    }
+
+    /** The enrollment package the desktop's code made with a software TPM, as the phone reads it. */
+    private fun realPackage(): RemoteGetTCGCSRIDevIDResult =
+        RemoteGetTCGCSRIDevIDResult.fromJson(fixture("remote.getTCGCSRIDevID.result.json"))
+
     // ---------------------------------------------------------------
     // The pinned desktop release
     // ---------------------------------------------------------------
@@ -121,15 +150,81 @@ class TcgEnrollmentWireContractTest {
     @Test
     fun `the desktop's enrollment package parses`() {
         val json = fixture("remote.getTCGCSRIDevID.result.json")
-        assertEquals(PLUS_SLASH_B64, json.getString("ekCert"))
+        assertEquals(
+            setOf(
+                "csr", "ekCert", "iakPublicKey", "idevidPublicKey",
+                "platformManufacturer", "platformModel", "platformSerial"
+            ),
+            json.keySet()
+        )
+        // The request's text needs '+', '/' and padding, so a URL-safe or
+        // unpadded decoder would not read it.
+        val csrText = json.getString("csr")
+        assertTrue("csr holds '+', '/' and padding", '+' in csrText && '/' in csrText && csrText.endsWith("="))
+
         val result = RemoteGetTCGCSRIDevIDResult.fromJson(json)
-        assertArrayEquals(FOUR, result.csr)
-        assertArrayEquals(PLUS_SLASH, result.ekCert)
-        assertArrayEquals(FIVE_SIX, result.iakPublicKey)
-        assertArrayEquals(SEVEN_EIGHT, result.idevidPublicKey)
-        assertEquals("Example TPM", result.platformManufacturer)
-        assertEquals("Model 1", result.platformModel)
-        assertEquals("", result.platformSerial)
+        assertGoText("csr", json, result.csr)
+        assertGoText("ekCert", json, result.ekCert)
+        assertGoText("iakPublicKey", json, result.iakPublicKey)
+        assertGoText("idevidPublicKey", json, result.idevidPublicKey)
+        assertEquals("Microsoft", result.platformManufacturer)
+        assertEquals("xkey-test-laptop", result.platformModel)
+        assertEquals("SN-ENROLL-0001", result.platformSerial)
+    }
+
+    @Test
+    fun `the real request is read and its self-signature holds`() {
+        val result = realPackage()
+        val csr = TcgCsrIDevID.parse(result.csr)
+        assertEquals(0x01000100, csr.structVer)
+        assertEquals(0x00000100, csr.contentsVersion)
+        assertArrayEquals("attestPub", result.iakPublicKey, csr.attestPub)
+        assertArrayEquals("signingPub", result.idevidPublicKey, csr.signingPub)
+        assertArrayEquals("ekCert", result.ekCert, csr.ekCert)
+        csr.verifySelfSignature()
+    }
+
+    @Test
+    fun `the real request is refused when one byte of its contents is changed`() {
+        val packed = realPackage().csr
+        val original = TcgCsrIDevID.parse(packed)
+        // The last byte of the serial number: a value the parser does not
+        // interpret, so only the signature can tell that it changed.
+        assertTrue("the request names a serial number", original.prodSerial.isNotEmpty())
+        val offset = CSR_FIRST_FIELD + original.prodModel.size + original.prodSerial.size - 1
+        packed[offset] = (packed[offset].toInt() xor 1).toByte()
+
+        val changed = TcgCsrIDevID.parse(packed)
+        assertEquals(
+            "one byte of the contents differs",
+            1,
+            original.contents.indices.count { original.contents[it] != changed.contents[it] }
+        )
+        assertArrayEquals("signature", original.signature, changed.signature)
+        val refusal = assertThrows(TcgCsrException::class.java) { changed.verifySelfSignature() }
+        assertEquals("CSR signature does not verify under the IDevID public key", refusal.message)
+    }
+
+    @Test
+    fun `the real request of another version is refused and the version is named`() {
+        val packed = realPackage().csr
+        packed[0] = 0x02
+        val refusal = assertThrows(TcgCsrException::class.java) { TcgCsrIDevID.parse(packed) }
+        assertEquals("CSR structure version is 0x02000100, expected 0x01000100", refusal.message)
+    }
+
+    @Test
+    fun `the real endorsement certificate is valid at the time it was made`() {
+        // Fixed instants, never the machine's clock: the certificate is valid
+        // for two hours only.
+        val certificate = TcgCsrIDevID.parse(realPackage().csr).ekCertificate()
+        certificate.checkValidity(Date.from(Instant.parse("2027-01-01T03:46:40Z")))
+        assertThrows(CertificateNotYetValidException::class.java) {
+            certificate.checkValidity(Date.from(Instant.parse("2027-01-01T02:46:39Z")))
+        }
+        assertThrows(CertificateExpiredException::class.java) {
+            certificate.checkValidity(Date.from(Instant.parse("2027-01-01T04:46:41Z")))
+        }
     }
 
     @Test
