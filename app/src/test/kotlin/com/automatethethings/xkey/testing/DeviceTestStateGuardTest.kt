@@ -46,12 +46,7 @@ class DeviceTestStateGuardTest {
      * can only get shorter.
      */
     private val known = mapOf(
-        ("credential/CredentialProviderSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
         ("protocol/RequestHandlerPinAndDataFamilyTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
-        ("settings/BiometricSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
-        ("settings/BootstrapSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
-        ("settings/PinSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
-        ("settings/TrustedComputingSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 2,
         ("ui/CertificateActionLabelsTest.kt" to Rule.AUDIT_ROWS_BY_TIME) to 1,
         ("ui/FileOperationFlowTest.kt" to Rule.APP_KEYS_BY_PREFIX) to 1,
         ("ui/FileOperationFlowTest.kt" to Rule.AUDIT_ROWS_BY_TIME) to 1,

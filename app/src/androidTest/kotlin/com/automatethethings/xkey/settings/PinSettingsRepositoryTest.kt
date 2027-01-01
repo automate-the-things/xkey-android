@@ -36,32 +36,25 @@ import org.junit.runner.RunWith
  * the per-field setters, and the empty-string-means-null convention the
  * repository uses because DataStore has no null string.
  *
- * The store belongs to the app, so the suite snapshots the device's real PIN
- * settings and puts them back in teardown -- clearing it outright would unset a
- * PIN the user or another suite configured.
+ * Each test has a settings file of its own ([RunPreferences]), so it starts
+ * without a PIN and the PINs of the app stay as they are.
  */
 @RunWith(AndroidJUnit4::class)
 class PinSettingsRepositoryTest {
 
     private lateinit var repository: PinSettingsRepository
-    private lateinit var snapshot: PinSettingsData
+    private lateinit var preferences: RunPreferences
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = PinSettingsRepository(context)
-        runBlocking {
-            snapshot = repository.getSettings()
-            repository.clearSettings()
-        }
+        preferences = RunPreferences(context.cacheDir, "PinSettingsRepositoryTest")
+        repository = PinSettingsRepository(preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            repository.clearSettings()
-            repository.updateSettings(snapshot)
-        }
+        preferences.close()
     }
 
     @Test
