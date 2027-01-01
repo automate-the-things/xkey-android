@@ -14,8 +14,6 @@
  */
 package com.automatethethings.xkey.bootstrap
 
-import java.io.DataInputStream
-import java.io.DataOutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -27,9 +25,6 @@ import java.security.cert.CertificateFactory
 import java.security.cert.PKIXParameters
 import java.security.cert.TrustAnchor
 import java.security.cert.X509Certificate
-import javax.net.ssl.SNIHostName
-import javax.net.ssl.SNIServerName
-import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
 import javax.net.ssl.X509TrustManager
 
@@ -197,58 +192,33 @@ class DnsTlsaResolver internal constructor(
         Socket().use { socket ->
             socket.soTimeout = timeoutMs
             socket.connect(InetSocketAddress(serverHost, serverPort), timeoutMs)
-            return exchangeStream(socket, query)
+            return DnsTlsConnection.exchangeStream(socket, query)
         }
     }
 
     /**
-     * Performs the exchange over DNS-over-TLS. The socket enables endpoint
-     * identification so the DNS server's certificate is checked against
-     * [serverHost] — without it an SSLSocket validates the chain but not the
-     * name, which leaves DoT open to any host holding a valid certificate
-     * (RFC 8310 Section 8.1) — and restricts the connection to TLS 1.3 only
-     * ([TlsPolicy]). A socket that cannot speak TLS 1.3 (Android 9 has none in
-     * its platform provider) fails closed with a [DaneTlsaException] before any
+     * Performs the exchange over DNS-over-TLS ([DnsTlsConnection]): the DNS
+     * server's certificate is checked against [serverHost], and the connection
+     * uses TLS 1.3 only. A platform that cannot speak TLS 1.3 (Android 9 has none
+     * in its platform provider) fails closed with a [DaneTlsaException] before any
      * connection is made; there is no fallback to TLS 1.2.
      */
     private fun exchangeTls(query: ByteArray): ByteArray {
-        val socket = tlsSocketFactory.createSocket() as SSLSocket
-        socket.use { tls ->
-            tls.soTimeout = timeoutMs
-            tls.sslParameters = tls.sslParameters.apply {
-                endpointIdentificationAlgorithm = "HTTPS"
-                // RFC 6066 Section 3: literal addresses must not be sent as SNI.
-                if (!isIpLiteral(serverHost)) {
-                    serverNames = listOf<SNIServerName>(SNIHostName(serverHost))
-                }
+        val serverName = serverHost.takeUnless(::isIpLiteral)
+        val deadline = Deadline.after(timeoutMs.toLong())
+        try {
+            DnsTlsConnection(tlsSocketFactory, serverName, deadline).use { connection ->
+                connection.connect(InetSocketAddress(serverHost, serverPort))
+                connection.handshake()
+                return connection.exchange(query)
             }
-            if (TlsPolicy.TLS_1_3 !in tls.supportedProtocols) {
-                throw DaneTlsaException(
-                    "DNS-over-TLS needs TLS 1.3, which this device does not support"
-                )
-            }
-            tls.enabledProtocols = arrayOf(TlsPolicy.TLS_1_3)
-            tls.connect(InetSocketAddress(serverHost, serverPort), timeoutMs)
-            tls.startHandshake()
-            return exchangeStream(tls, query)
+        } catch (e: NoTls13Exception) {
+            throw DaneTlsaException(e.message.orEmpty(), e)
         }
     }
 
     private fun isIpLiteral(host: String): Boolean =
         host.contains(':') || (host.isNotEmpty() && host.all { it.isDigit() || it == '.' })
-
-    /** TCP/TLS DNS framing: 2-byte big-endian length prefix (RFC 1035 4.2.2). */
-    private fun exchangeStream(socket: Socket, query: ByteArray): ByteArray {
-        val output = DataOutputStream(socket.getOutputStream())
-        output.writeShort(query.size)
-        output.write(query)
-        output.flush()
-        val input = DataInputStream(socket.getInputStream())
-        val length = input.readUnsignedShort()
-        val response = ByteArray(length)
-        input.readFully(response)
-        return response
-    }
 
     /**
      * Parses the TLSA RRset out of [response], which must be an answer to

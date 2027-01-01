@@ -22,6 +22,19 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketException
+import java.security.KeyStore
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.ExtendedSSLSession
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLServerSocket
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.TrustManagerFactory
 
 /**
  * A loopback DNS server that answers TLSA queries with canned bytes.
@@ -125,6 +138,136 @@ internal class DnsStubServer(
     }
 }
 
+/**
+ * A loopback DNS-over-TLS server that completes a real handshake with [identity]
+ * and offers only the TLS [version]. It answers each query with [respond], or not
+ * at all where that returns null, and waits [bytePauseMs] before each byte it sends.
+ */
+internal class DnsTlsStubServer(
+    private val identity: TestCertificate,
+    private val version: String = "TLSv1.3",
+    private val bytePauseMs: Long = 0,
+    private val respond: (query: ByteArray) -> ByteArray?
+) : AutoCloseable {
+
+    private val server = serverContext().serverSocketFactory
+        .createServerSocket(0, BACKLOG, InetAddress.getLoopbackAddress()) as SSLServerSocket
+
+    /** The port on 127.0.0.1; nothing listens on it at any other loopback address. */
+    val port: Int = server.localPort
+
+    private val accepted = AtomicInteger()
+    private val received = CopyOnWriteArrayList<ByteArray>()
+    private val indicated = CopyOnWriteArrayList<String>()
+
+    /** TCP connections accepted, whether or not the handshake completed. */
+    val connections: Int get() = accepted.get()
+
+    /** Every query that arrived, in order. */
+    val queries: List<ByteArray> get() = received.toList()
+
+    /** The name each query asks about, lowercased and with a dot at the end. */
+    val queriedNames: List<String> get() = queries.map(DnsWire::queriedName)
+
+    /** The server names (SNI) of the completed handshakes; a handshake without one adds none. */
+    val serverNames: List<String> get() = indicated.toList()
+
+    init {
+        server.enabledProtocols = arrayOf(version)
+        Thread({ serve() }, "dns-tls-stub").apply { isDaemon = true }.start()
+    }
+
+    private fun serve() {
+        while (true) {
+            val socket = try {
+                server.accept() as SSLSocket
+            } catch (_: java.io.IOException) {
+                return
+            }
+            accepted.incrementAndGet()
+            // A thread for each, so that one the client gave up on delays no other.
+            Thread({ runCatching { socket.use(::handle) } }, "dns-tls-stub-connection")
+                .apply { isDaemon = true }.start()
+        }
+    }
+
+    private fun handle(socket: SSLSocket) {
+        socket.soTimeout = SOCKET_TIMEOUT_MS
+        socket.startHandshake()
+        (socket.session as ExtendedSSLSession).requestedServerNames
+            .filterIsInstance<SNIHostName>().forEach { indicated.add(it.asciiName) }
+        val input = DataInputStream(socket.getInputStream())
+        val query = ByteArray(input.readUnsignedShort()).also(input::readFully)
+        received.add(query)
+        val response = respond(query)
+        if (response == null) {
+            input.read() // Until the client closes the connection.
+            return
+        }
+        val framed = ByteArrayOutputStream().apply { writeU16(response.size); write(response) }.toByteArray()
+        val output = socket.getOutputStream()
+        if (bytePauseMs == 0L) {
+            output.write(framed)
+        } else {
+            framed.forEach { byte ->
+                Thread.sleep(bytePauseMs)
+                output.write(byte.toInt())
+                output.flush()
+            }
+        }
+        output.flush()
+    }
+
+    private fun serverContext(): SSLContext {
+        val password = "stub".toCharArray()
+        val store = emptyStore()
+        store.setKeyEntry("dns", identity.keyPair.private, password, arrayOf(identity.certificate))
+        val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        keys.init(store, password)
+        return SSLContext.getInstance("TLS").apply { init(keys.keyManagers, null, SecureRandom()) }
+    }
+
+    override fun close() = server.close()
+
+    companion object {
+        private const val BACKLOG = 16
+        private const val SOCKET_TIMEOUT_MS = 30_000
+
+        private fun emptyStore() = KeyStore.getInstance(KeyStore.getDefaultType()).apply { load(null, null) }
+
+        /**
+         * Answers A and AAAA queries from [zone], which maps a host name to address
+         * literals. A name that is not in it does not exist (NXDOMAIN).
+         */
+        fun answering(zone: Map<String, List<String>>): (ByteArray) -> ByteArray? = { query ->
+            val name = DnsWire.queriedName(query)
+            val type = DnsWire.queriedType(query)
+            val addresses = zone[name.removeSuffix(".")]
+            if (addresses == null) {
+                DnsWire.replyTo(query, emptyList(), flags = DnsWire.FLAGS_OK or DnsWire.RCODE_NAME_ERROR)
+            } else {
+                val size = if (type == DnsWire.TYPE_A) 4 else 16
+                val answers = addresses.map { InetAddress.getByName(it).address }
+                    .filter { it.size == size }
+                    .map { DnsAnswer(name, type, it) }
+                DnsWire.replyTo(query, answers)
+            }
+        }
+
+        /** A client socket factory that trusts [certificates] and nothing else. */
+        fun trusting(vararg certificates: X509Certificate): SSLSocketFactory {
+            val store = emptyStore()
+            certificates.forEachIndexed { index, certificate ->
+                store.setCertificateEntry("anchor-$index", certificate)
+            }
+            val trust = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            trust.init(store)
+            return SSLContext.getInstance("TLS")
+                .apply { init(null, trust.trustManagers, SecureRandom()) }.socketFactory
+        }
+    }
+}
+
 /** A resource record to serialize into a synthetic DNS answer section. */
 internal class DnsAnswer(
     val owner: String,
@@ -140,6 +283,8 @@ internal class DnsAnswer(
  */
 internal object DnsWire {
 
+    const val TYPE_A = 1
+    const val TYPE_AAAA = 28
     const val TYPE_TLSA = 52
     const val TYPE_CNAME = 5
     const val CLASS_IN = 1
@@ -153,6 +298,9 @@ internal object DnsWire {
 
     /** QR + RD + RA + AD, rcode NOERROR: what a validating resolver returns. */
     const val FLAGS_OK = FLAG_QR or FLAG_RD or FLAG_RA or FLAG_AD
+
+    const val RCODE_SERVER_FAILURE = 2
+    const val RCODE_NAME_ERROR = 3
 
     fun encodeName(name: String): ByteArray {
         val out = ByteArrayOutputStream()
@@ -180,6 +328,17 @@ internal object DnsWire {
         }
         return name.toString()
     }
+
+    /** The record type [query] asks for. */
+    fun queriedType(query: ByteArray): Int {
+        val question = questionOf(query)
+        val high = question[question.size - 4].toInt() and 0xFF
+        return (high shl 8) or (question[question.size - 3].toInt() and 0xFF)
+    }
+
+    /** What follows the question section of [query]: its additional records. */
+    fun additionalOf(query: ByteArray): ByteArray =
+        query.copyOfRange(HEADER_SIZE + questionOf(query).size, query.size)
 
     /** The question section of [query], copied verbatim. */
     fun questionOf(query: ByteArray): ByteArray {
