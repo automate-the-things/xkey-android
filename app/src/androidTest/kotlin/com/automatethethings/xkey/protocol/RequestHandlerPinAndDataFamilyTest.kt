@@ -22,6 +22,8 @@ import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.SyncCodec
+import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.lock.LockReason
 import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.pin.SystemLockoutClock
 import com.automatethethings.xkey.piv.PivKeyManager
@@ -36,6 +38,7 @@ import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
+import org.junit.After
 import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -166,9 +169,18 @@ class RequestHandlerPinAndDataFamilyTest {
         }
     }
 
-    /** Every test starts from a cleared PIN store and a confirmed peer. */
+    /** What locked the app before the test, or null when it was unlocked. */
+    private var lockedBefore: LockReason? = null
+
+    /**
+     * Every test starts from an unlocked app, a cleared PIN store and a
+     * confirmed peer. The app starts locked and only a screen of it unlocks it,
+     * which this suite never opens; a locked app refuses stored-secret reads.
+     */
     @Before
     fun resetHandlerState() {
+        lockedBefore = AppLock.machine.lockReason
+        AppLock.machine.unlocked()
         runBlocking { pinSettings.clearSettings() }
         handler.setConnectedDevicePublicKeyHex(peerKeyHex)
         handler.updateSettings(
@@ -177,6 +189,12 @@ class RequestHandlerPinAndDataFamilyTest {
                 attestationBiometricPolicy = AttestationBiometricPolicy.NEVER
             )
         )
+    }
+
+    /** Leaves the app locked when the test found it locked. */
+    @After
+    fun restoreLock() {
+        lockedBefore?.let { AppLock.machine.lock(it) }
     }
 
     // ------------------------------------------------------------------
