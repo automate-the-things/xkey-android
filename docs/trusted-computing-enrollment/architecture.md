@@ -411,18 +411,25 @@ reply for a TPM with no EK certificate
 `error-codes.json`. The `README.md` beside them names the desktop release they
 are pinned to.
 
+`remote.getTCGCSRIDevID.result.json` is a real message, which the desktop's code
+at that release made with a software TPM; the `README.md` says how. It holds
+public material only, and its EK certificate chains to no root.
+
 Two suites use the files, one on each side:
 
 - this repository's `protocol.TcgEnrollmentWireContractTest` (JVM, in CI): the
   phone parses every result file and the error file, builds every request file
   exactly, its `ErrorCodes` match `error-codes.json`, and the release the
-  README names equals the release the test is pinned to. It pins the phone's
+  README names equals the release the test is pinned to. The real request is
+  parsed and its self-signature verified. It pins the phone's
   messages to the files; it does not run the desktop.
 - the desktop's software-TPM suite in go-xkey `v0.67.1-alpha`
   (`pkg/pairing`): it drives the desktop's enrollment handlers with its own
   copy of these files, and `TestBridge_TCGEnrollmentInterop_PairedOverTCP`
   drives the enrollment over a TCP pairing. The copy does not have the error
-  file yet, so no desktop test checks that file.
+  file yet, so no desktop test checks that file, and until the desktop's next
+  release its `remote.getTCGCSRIDevID.result.json` differs from the one here: it
+  still has placeholder bytes.
 
 Neither suite runs a hardware TPM. The row ships only with the desktop's suite
 green against the release the README names. A desktop release that changes the
@@ -636,7 +643,9 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `protocol.TcgEnrollmentWireContractTest`: the four requests and results and
   the enrollment error codes against the fixture files in
   `app/src/test/resources/tcg-enrollment/`, and the fixtures' pinned desktop
-  release against the test's `DESKTOP_RELEASE`.
+  release against the test's `DESKTOP_RELEASE`. Also the real request of a
+  software TPM: its versions, keys, EK certificate and self-signature, and its
+  refusal with a changed byte or another version.
 - `crypto.SoftwareTpmTest`: the test TPM fixture itself.
 - `crypto.TpmMakeCredentialTest`: the credential challenge, recovered by
   `SoftwareTpm.activateCredential`.
