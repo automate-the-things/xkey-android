@@ -31,9 +31,8 @@ import org.junit.runner.RunWith
  * Instrumented tests for [MediaSigningSettingsRepository].
  *
  * `MediaSigningSettingsTest` covers the data class; the repository needs
- * DataStore. The repository has no `clearSettings`, so the suite empties the
- * backing store through [PreferenceStoreProbe] and restores the device's own
- * settings afterwards.
+ * DataStore. Each test starts on an empty file of its own ([RunPreferences]), so
+ * the settings of the app are never touched.
  *
  * The clearing branch matters: an unset signing key must come back as null, not
  * as the empty string, because [MediaSigningService] treats a non-null key id
@@ -43,24 +42,18 @@ import org.junit.runner.RunWith
 class MediaSigningSettingsRepositoryTest {
 
     private lateinit var repository: MediaSigningSettingsRepository
-    private lateinit var snapshot: MediaSigningSettingsData
+    private lateinit var preferences: RunPreferences
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = MediaSigningSettingsRepository(context)
-        runBlocking {
-            snapshot = repository.getSettings()
-            PreferenceStoreProbe.clear(repository)
-        }
+        preferences = RunPreferences(context.cacheDir, "MediaSigningSettingsRepositoryTest")
+        repository = MediaSigningSettingsRepository(preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            PreferenceStoreProbe.clear(repository)
-            repository.updateSettings(snapshot)
-        }
+        preferences.close()
     }
 
     @Test

@@ -28,9 +28,13 @@ private val Context.syncStateDataStore: DataStore<Preferences> by preferencesDat
 /**
  * Persists bidirectional-sync state — currently the timestamp of the last
  * successful sync, surfaced via `local.syncStatus` / `remote.syncStatus`.
+ *
+ * @param dataStore The store holding the state.
  */
-class SyncStateRepository(context: Context) {
-    private val dataStore = context.syncStateDataStore
+class SyncStateRepository internal constructor(private val dataStore: DataStore<Preferences>) {
+
+    /** @param context The Android context used to access the app's own store. */
+    constructor(context: Context) : this(context.syncStateDataStore)
 
     /** Last successful sync time in Unix millis, or 0 if never synced. */
     suspend fun getLastSyncMillis(): Long =

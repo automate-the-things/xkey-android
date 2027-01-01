@@ -24,15 +24,15 @@ import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.audit.AuditOperationType
+import com.automatethethings.xkey.audit.RunAuditRows
 import com.automatethethings.xkey.ca.CertificateDao
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.storage.XKeyDatabase
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.AfterClass
 import org.junit.Assert.assertTrue
 import org.junit.Before
-import org.junit.BeforeClass
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -49,7 +49,8 @@ import org.junit.runner.RunWith
  * asserted here, in both directions, so a future edit cannot quietly swap them
  * back.
  *
- * Every seeded row is removed in @After; nothing else on the screen is touched.
+ * Every seeded row, and the audit row exporting or deleting one of them writes, is
+ * removed in @After; nothing else on the screen is touched.
  */
 @RunWith(AndroidJUnit4::class)
 class CertificateActionLabelsTest {
@@ -58,13 +59,16 @@ class CertificateActionLabelsTest {
 
     private lateinit var context: Context
     private lateinit var dao: CertificateDao
+    private lateinit var auditRows: RunAuditRows
 
     private val seededSerials = mutableListOf<String>()
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        dao = XKeyDatabase.getInstance(context).certificateDao()
+        val db = XKeyDatabase.getInstance(context)
+        dao = db.certificateDao()
+        auditRows = RunAuditRows(db)
     }
 
     @After
@@ -73,6 +77,7 @@ class CertificateActionLabelsTest {
             seededSerials.forEach { dao.deleteBySerial(it) }
         }
         seededSerials.clear()
+        auditRows.removeExpected()
     }
 
     /** Once the export has run, the confirmation is the past-tense message. */
@@ -82,6 +87,7 @@ class CertificateActionLabelsTest {
         val scenario = launch()
         openContextMenu(scenario, serial, EXPORT_CONFIRM_CN)
 
+        auditRows.expect(AuditOperationType.CERTIFICATE_EXPORTED, serial)
         onView(withText(R.string.cert_export_action)).inRoot(isPlatformPopup()).perform(click())
 
         assertShownTextInTree(scenario, context.getString(R.string.cert_export_copied))
@@ -98,6 +104,7 @@ class CertificateActionLabelsTest {
         val scenario = launch()
         openContextMenu(scenario, serial, DELETE_CN)
 
+        auditRows.expect(AuditOperationType.CERTIFICATE_DELETED, serial)
         onView(withText(R.string.cert_delete_title)).inRoot(isPlatformPopup()).perform(click())
         DialogFlowSupport.clickInDialog(R.string.cert_delete_confirm)
 
@@ -157,38 +164,10 @@ class CertificateActionLabelsTest {
         return serial
     }
 
-    // JUnit needs the lifecycle hook below to be a public static, so the
-    // companion cannot be private.
-    companion object {
-        private const val ONE_DAY_MS = 86_400_000L
+    private companion object {
+        const val ONE_DAY_MS = 86_400_000L
 
-        private const val EXPORT_CONFIRM_CN = "UI Labels Export Confirm Cert"
-        private const val DELETE_CN = "UI Labels Delete Cert"
-
-        /** Start of the run, used to purge the audit rows exporting writes. */
-        private var startedAt = 0L
-
-        @JvmStatic
-        @BeforeClass
-        fun recordStart() {
-            startedAt = System.currentTimeMillis()
-        }
-
-        /**
-         * Removes the export events this suite produced.
-         *
-         * Certificate events carry no key id, so they cannot be removed through
-         * the DAO; they are deleted by timestamp and operation type instead.
-         */
-        @JvmStatic
-        @AfterClass
-        fun purgeAuditRows() {
-            val context = ApplicationProvider.getApplicationContext<Context>()
-            XKeyDatabase.getInstance(context).openHelper.writableDatabase.delete(
-                "audit_logs",
-                "timestamp >= ? AND operation_type = 'CERTIFICATE_EXPORTED'",
-                arrayOf(startedAt.toString())
-            )
-        }
+        const val EXPORT_CONFIRM_CN = "UI Labels Export Confirm Cert"
+        const val DELETE_CN = "UI Labels Delete Cert"
     }
 }

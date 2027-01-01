@@ -19,6 +19,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.settings.PinSettingsData
 import com.automatethethings.xkey.settings.PinSettingsRepository
+import com.automatethethings.xkey.settings.RunPreferences
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -33,8 +34,8 @@ import org.junit.runner.RunWith
  * from storage, as after a process restart, still holds a timed lockout with
  * time left and a permanent block, whatever the wall clock says.
  *
- * The suite saves the device's PIN state in @Before and writes it back in
- * @After.
+ * The PIN state is kept in a file of this run ([RunPreferences]), and a restart
+ * closes that file and opens it again. The PINs of the app are never touched.
  */
 @RunWith(AndroidJUnit4::class)
 class PinLockoutPersistenceTest {
@@ -50,16 +51,15 @@ class PinLockoutPersistenceTest {
         override fun currentTimeMillis(): Long = wall
     }
 
-    private lateinit var context: Context
-    private lateinit var original: PinSettingsData
+    private lateinit var preferences: RunPreferences
     private val clock = TestClock()
 
     @Before
     fun setUp() {
-        context = ApplicationProvider.getApplicationContext()
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        preferences = RunPreferences(context.cacheDir, "PinLockoutPersistenceTest")
         runBlocking {
-            val repository = PinSettingsRepository(context)
-            original = repository.getSettings()
+            val repository = PinSettingsRepository(preferences.store)
             repository.updateSettings(PinSettingsData(backoffEnabled = true))
             val manager = PinManager(repository, { false }, clock)
             manager.setSOPIN(currentSOPIN = null, newSOPIN = SO_PIN)
@@ -69,11 +69,11 @@ class PinLockoutPersistenceTest {
 
     @After
     fun tearDown() {
-        runBlocking { PinSettingsRepository(context).updateSettings(original) }
+        preferences.close()
     }
 
-    /** A manager over a freshly built repository: what a restarted process gets. */
-    private fun restarted() = PinManager(PinSettingsRepository(context), { false }, clock)
+    /** A manager over the file opened again: what a restarted process gets. */
+    private fun restarted() = PinManager(PinSettingsRepository(preferences.reopen()), { false }, clock)
 
     private fun wrongUserPin(manager: PinManager): Throwable? =
         runBlocking { runCatching { manager.verifyUserPIN(WRONG_PIN) }.exceptionOrNull() }
@@ -105,7 +105,7 @@ class PinLockoutPersistenceTest {
     @Test
     fun permanentBlockPersistsAcrossRestart() {
         runBlocking {
-            val repository = PinSettingsRepository(context)
+            val repository = PinSettingsRepository(preferences.store)
             // One failure short of the ceiling, the last lockout already over.
             repository.updateSettings(
                 repository.getSettings().copy(
