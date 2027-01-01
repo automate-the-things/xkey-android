@@ -173,7 +173,8 @@ class GattServerWireHelpersTest {
             idevidVerifier = null,
             isCurrent = { true },
             xkmsServerConfigured = { false },
-            tpmCertificateDays = { error("nothing is issued here") }
+            tpmCertificateDays = { error("nothing is issued here") },
+            allowedPcrBanks = { error("no quote is asked for here") }
         ).serializePCRValues(pcrValues)
 
     private fun invoke(method: Method, vararg args: Any?): Any? = try {

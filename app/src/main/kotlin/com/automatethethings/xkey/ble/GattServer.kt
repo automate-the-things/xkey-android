@@ -14,7 +14,11 @@ import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.os.Build
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.remote.ConfirmedConnection
@@ -40,6 +44,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -321,6 +326,17 @@ class GattServer(
     /** Test seam: runs after the frame is encrypted and before it is delivered. */
     @Volatile
     internal var afterAdmissionForTest: (suspend () -> Unit)? = null
+
+    /**
+     * The security officer policy in force, opened at each check of a
+     * desktop's quote. Tests may replace it.
+     */
+    @VisibleForTesting
+    @Volatile
+    internal var enterprisePolicy: () -> Flow<EffectivePolicy> = { enterprisePolicyFlow(context) }
+
+    /** The PCR banks a desktop's quote may use under the policy in force now. */
+    private suspend fun allowedPcrBanks(): Set<String> = EnterprisePolicyGate(enterprisePolicy()).allowedPcrBanks()
 
     /**
      * Each connection's event queue, by device address: the latest one, kept
@@ -1769,7 +1785,8 @@ class GattServer(
         val helper = AttestationHelper(
             pairedDevices = { paired },
             enrolledDevices = { enrolled },
-            serverConfigured = { settings.getSettings().xkmsServerConfigured }
+            serverConfigured = { settings.getSettings().xkmsServerConfigured },
+            allowedPcrBanks = ::allowedPcrBanks
         )
         val requester = EnrollmentRequester { method, params ->
             try {
@@ -2123,6 +2140,7 @@ class GattServer(
             // ceremony waits for the desktop.
             xkmsServerConfigured = { settingsRepo.getSettings().xkmsServerConfigured },
             tpmCertificateDays = { settingsRepo.getSettings().tpmCertificateDays },
+            allowedPcrBanks = ::allowedPcrBanks,
             onboardingRequired = onboardingRequired
         ).run(publicKeyHex, deviceName)
     }

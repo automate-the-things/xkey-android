@@ -31,6 +31,7 @@ import com.automatethethings.xkey.ble.recordedCheckDate
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
@@ -133,7 +134,8 @@ class StreamDesktopCheckTest {
         checks = AttestationHelper(
             pairedDevices = { desktop.paired },
             enrolledDevices = { desktop.enrolled },
-            serverConfigured = { serverConfigured }
+            serverConfigured = { serverConfigured },
+            allowedPcrBanks = { PhonePolicy.PCR_BANKS }
         )
         handler = RequestHandler(
             context = context,

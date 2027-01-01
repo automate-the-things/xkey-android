@@ -37,6 +37,9 @@ internal sealed interface QuoteCheck {
     /** The key names itself with a hash that has no PCR bank, so nothing was asked. */
     class NoPcrBank(val detail: String) : QuoteCheck
 
+    /** A quote over the key's PCR bank is not allowed, so nothing was asked. */
+    class BankNotAllowed(val detail: String) : QuoteCheck
+
     /** The desktop answered with an error, or did not answer. */
     class NoAnswer(val detail: String) : QuoteCheck
 
@@ -48,8 +51,15 @@ internal sealed interface QuoteCheck {
  * Asks the desktop behind [requester] for a TPM quote over a fresh nonce and
  * checks the answer. The enrollment ceremony and every later check of the
  * desktop use this one check.
+ *
+ * [allowedBanks] answers the PCR banks a quote may use. It is asked at each
+ * [run], so a changed policy counts from the next check on, and what it throws
+ * is passed on.
  */
-internal class DesktopQuoteCheck(private val requester: EnrollmentRequester) {
+internal class DesktopQuoteCheck(
+    private val requester: EnrollmentRequester,
+    private val allowedBanks: suspend () -> Set<String>
+) {
 
     companion object {
         // A quote nonce has to be unguessable, not merely unique; 32 bytes
@@ -60,12 +70,15 @@ internal class DesktopQuoteCheck(private val requester: EnrollmentRequester) {
         // configuration and the boot manager. They are what a baseline is for.
         val PCR_INDICES = listOf(0, 1, 2, 3, 4, 5, 6, 7)
 
+        private val SHA1_BANK = TpmAlg.bankName(TpmAlg.SHA1)
+
         private val secureRandom = SecureRandom()
     }
 
     /**
-     * Asks for a quote made with the attestation key [iak]. Whatever the
-     * requester throws besides a [ProtocolException] is passed on.
+     * Asks for a quote made with the attestation key [iak]. A key whose PCR
+     * bank is not allowed is asked nothing. Whatever the requester throws
+     * besides a [ProtocolException] is passed on.
      */
     suspend fun run(iak: TpmPublicArea): QuoteCheck {
         val nonce = ByteArray(NONCE_SIZE).also { secureRandom.nextBytes(it) }
@@ -75,6 +88,7 @@ internal class DesktopQuoteCheck(private val requester: EnrollmentRequester) {
             ?: return QuoteCheck.NoPcrBank(
                 "IAK names itself with hash 0x%04x, which has no PCR bank".format(iak.nameAlg)
             )
+        bankRefusal(pcrBank)?.let { return QuoteCheck.BankNotAllowed(it) }
         val quote = requester.ask(
             MethodNames.REMOTE_GET_ATTESTATION_QUOTE,
             RemoteGetAttestationQuoteParams(
@@ -106,6 +120,18 @@ internal class DesktopQuoteCheck(private val requester: EnrollmentRequester) {
             return QuoteCheck.Invalid("attestation quote failed verification: ${e.message}")
         }
         return QuoteCheck.Verified(quote, verifiedAt = System.currentTimeMillis())
+    }
+
+    /** Why a quote over [bank] is refused, or null when it is allowed. SHA-1 is refused under every policy. */
+    private suspend fun bankRefusal(bank: String): String? {
+        if (bank == SHA1_BANK) return "quote bank $bank is never accepted"
+        val allowed = allowedBanks()
+        return when {
+            bank in allowed -> null
+            // A policy always allows at least one bank; only one that cannot be read allows none.
+            allowed.isEmpty() -> "quote bank $bank is not allowed: the policy cannot be read, so no bank is"
+            else -> "quote bank $bank is not allowed by the policy (allowed: ${allowed.sorted().joinToString()})"
+        }
     }
 }
 

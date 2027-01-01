@@ -91,6 +91,9 @@ class XkmsServerConfiguredException : IllegalStateException(
  * asked once, directly before the first of them is issued, so the two of one
  * enrollment are issued for the same number of days.
  *
+ * [allowedPcrBanks] answers the PCR banks the desktop's quote may use. It is
+ * asked once, directly before the quote is.
+ *
  * [onboardingRequired] is set when trusted computing requires a trusted IDevID
  * or full attestation: the desktop is then trusted only once the ceremony has
  * completed, so any failure of it refuses the desktop. Its paired record (and
@@ -111,6 +114,7 @@ class TcgEnrollmentCeremony(
     private val isCurrent: () -> Boolean,
     private val xkmsServerConfigured: suspend () -> Boolean,
     private val tpmCertificateDays: suspend () -> Int,
+    private val allowedPcrBanks: suspend () -> Set<String>,
     private val onboardingRequired: Boolean = false
 ) {
     /** The pairing [run] started in, or null while it is not known. */
@@ -374,10 +378,13 @@ class TcgEnrollmentCeremony(
             Log.i(TAG, "Credential activation proved TPM possession for $deviceName")
 
             // Step 4: a fresh quote, bound to a nonce this phone chose.
-            val checked = when (val result = DesktopQuoteCheck(requester).run(iak)) {
+            val checked = when (val result = DesktopQuoteCheck(requester, allowedPcrBanks).run(iak)) {
                 is QuoteCheck.Verified -> result
                 is QuoteCheck.NoPcrBank -> refuseEnrollment(
                     publicKeyHex, deviceName, EnrollmentRefusal.MalformedPackage(result.detail)
+                )
+                is QuoteCheck.BankNotAllowed -> refuseEnrollment(
+                    publicKeyHex, deviceName, EnrollmentRefusal.QuoteInvalid(result.detail)
                 )
                 is QuoteCheck.NoAnswer -> refuseEnrollment(
                     publicKeyHex, deviceName, EnrollmentRefusal.ActivationUnsupported(result.detail)

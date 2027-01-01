@@ -31,6 +31,10 @@ import com.automatethethings.xkey.ca.TcgIdentityPair
 import com.automatethethings.xkey.crypto.SoftwareTpm
 import com.automatethethings.xkey.crypto.TpmPublicArea
 import com.automatethethings.xkey.crypto.TpmTestStructures
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.appliedPolicy
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.ProtocolException
@@ -236,7 +240,8 @@ class TcgEnrollmentCeremonyTest {
         paired: PairedDeviceRepository = pairedRepo,
         enrolled: EnrolledDeviceRepository = enrolledRepo,
         trusted: X509Certificate = vendorCa(tpm),
-        issuer: AndroidCA = ca
+        issuer: AndroidCA = ca,
+        policy: EffectivePolicy = EffectivePolicy.None
     ) = TcgEnrollmentCeremony(
         requester = { method, params ->
             methods += method
@@ -267,6 +272,7 @@ class TcgEnrollmentCeremonyTest {
         isCurrent = isCurrent,
         xkmsServerConfigured = xkmsServerConfigured,
         tpmCertificateDays = tpmCertificateDays,
+        allowedPcrBanks = { EnterprisePolicyGate.allowedPcrBanks(policy) },
         onboardingRequired = onboardingRequired
     )
 
@@ -874,12 +880,12 @@ class TcgEnrollmentCeremonyTest {
         // modulus allows, not the digest-length one.
         assertEnrolled(SoftwareTpm(pssMaxSalt = true))
 
-    /** Runs the ceremony against [tpm] and checks it activated and was enrolled. */
-    private fun assertEnrolled(tpm: SoftwareTpm) {
+    /** Runs the ceremony against [tpm] under [policy] and checks it activated and was enrolled. */
+    private fun assertEnrolled(tpm: SoftwareTpm, policy: EffectivePolicy = EffectivePolicy.None) {
         val enrolled = slot<EnrolledDevice>()
         every { enrolledRepo.enroll(capture(enrolled)) } just Runs
 
-        runBlocking { ceremony(tpm).run(DEVICE_KEY, DEVICE_NAME) }
+        runBlocking { ceremony(tpm, policy = policy).run(DEVICE_KEY, DEVICE_NAME) }
 
         assertEquals(
             listOf(
@@ -1206,6 +1212,85 @@ class TcgEnrollmentCeremonyTest {
     @Test
     fun `a quote with no PCR values is refused`() =
         assertRefused(SoftwareTpm(quoteNoPcrs = true), EnrollmentRefusal.QuoteInvalid::class.java)
+
+    // ---------------------------------------------------------------
+    // The PCR bank of the quote
+    // ---------------------------------------------------------------
+
+    private fun allowing(vararg banks: String) = appliedPolicy(PhonePolicy(allowedPcrBanks = setOf(*banks)))
+
+    /** The state before any ceremony, for a test that runs several. */
+    private fun forgetEarlierCeremonies() {
+        clearMocks(enrolledRepo, pairedRepo, AuditLogger, answers = false)
+        issued.clear()
+        methods.clear()
+        storeParams = null
+    }
+
+    /** A desktop that quotes [bank] is refused under [policy] with [detail], stored, before it is asked for a quote. */
+    private fun assertBankRefused(bank: String, policy: EffectivePolicy, detail: String) {
+        forgetEarlierCeremonies()
+
+        val refusal = assertRefusedWith(
+            EnrolledDesktop.tpmQuoting(bank), EnrollmentRefusal.QuoteInvalid::class.java, policy = policy
+        )
+
+        assertEquals("$bank under $policy", detail, refusal.detail)
+        assertEquals(
+            "$bank under $policy: no quote is asked for",
+            listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID, MethodNames.REMOTE_ACTIVATE_CREDENTIAL),
+            methods
+        )
+        verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.refusal == refusal }) }
+    }
+
+    @Test
+    fun `without a policy and without the field a quote over each SHA-2 bank is accepted`() {
+        listOf(EffectivePolicy.None, appliedPolicy(PhonePolicy())).forEach { policy ->
+            listOf("sha256", "sha384", "sha512").forEach { bank ->
+                forgetEarlierCeremonies()
+                assertEnrolled(EnrolledDesktop.tpmQuoting(bank), policy)
+            }
+        }
+    }
+
+    @Test
+    fun `a policy that allows SHA-384 alone refuses a SHA-256 quote and accepts a SHA-384 one`() {
+        assertBankRefused(
+            "sha256", allowing("sha384"), "quote bank sha256 is not allowed by the policy (allowed: sha384)"
+        )
+
+        forgetEarlierCeremonies()
+        assertEnrolled(EnrolledDesktop.tpmQuoting("sha384"), allowing("sha384"))
+    }
+
+    @Test
+    fun `a desktop that quotes the SHA-1 bank is refused under every policy`() {
+        val policies = listOf(
+            EffectivePolicy.None,
+            EffectivePolicy.Unreadable,
+            appliedPolicy(PhonePolicy()),
+            allowing("sha256"),
+            allowing("sha384"),
+            allowing("sha512"),
+            allowing("sha256", "sha384"),
+            allowing("sha256", "sha512"),
+            allowing("sha384", "sha512"),
+            allowing("sha256", "sha384", "sha512")
+        )
+        policies.forEach { assertBankRefused("sha1", it, "quote bank sha1 is never accepted") }
+    }
+
+    @Test
+    fun `a policy that cannot be read allows no bank`() {
+        listOf("sha256", "sha384", "sha512").forEach { bank ->
+            assertBankRefused(
+                bank,
+                EffectivePolicy.Unreadable,
+                "quote bank $bank is not allowed: the policy cannot be read, so no bank is"
+            )
+        }
+    }
 
     @Test
     fun `an IDevID certified by a key other than the IAK is refused`() =
@@ -1733,11 +1818,13 @@ class TcgEnrollmentCeremonyTest {
         reply: Map<String, String> = emptyMap(),
         // Certificates issued before the refusal: only a step 7 refusal has any.
         issuedBeforeRefusal: Int = 0,
-        trusted: X509Certificate = vendorCa(tpm)
+        trusted: X509Certificate = vendorCa(tpm),
+        policy: EffectivePolicy = EffectivePolicy.None
     ): EnrollmentRefusal {
         val refusal = try {
             runBlocking {
-                ceremony(tpm, failOn = failOn, reply = reply, trusted = trusted).run(DEVICE_KEY, DEVICE_NAME)
+                ceremony(tpm, failOn = failOn, reply = reply, trusted = trusted, policy = policy)
+                    .run(DEVICE_KEY, DEVICE_NAME)
             }
             fail("expected a ${expected.simpleName} refusal")
             error("unreachable")

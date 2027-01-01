@@ -30,6 +30,12 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.appliedPolicy
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
+import com.automatethethings.xkey.enterprise.noEnterprisePolicy
+import com.automatethethings.xkey.enterprise.policyOf
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.RequestHandler
@@ -60,6 +66,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -109,6 +116,9 @@ class GattServerDesktopCheckTest {
     private lateinit var device: BluetoothDevice
     private lateinit var controlPoint: BluetoothGattCharacteristic
     private lateinit var server: GattServer
+
+    /** Where the server reads the enterprise policy unless a test replaces it. */
+    private lateinit var policyOfTheApp: () -> Flow<EffectivePolicy>
     private lateinit var signals: TrackingDispatcher
     private lateinit var link: NoiseInitiatorSession
     private lateinit var keyHex: String
@@ -162,6 +172,8 @@ class GattServerDesktopCheckTest {
             trustedComputingSettingsRepository = tcSettings,
             enrolledDeviceRepository = desktop.enrolled,
         )
+        policyOfTheApp = server.enterprisePolicy
+        server.enterprisePolicy = { noEnterprisePolicy() }
         signals = trackScope(server)
         setField("gattServer", gatt)
         val response = mockk<BluetoothGattCharacteristic>(relaxed = true)
@@ -247,6 +259,27 @@ class GattServerDesktopCheckTest {
             assertEquals("$what: one request", 1, asked.size)
             assertEquals("$what: no check is left", null, desktop.stored.lastAttestationTime)
         }
+        assertKeyUses(0)
+    }
+
+    /** The server reads the policy where the app does. */
+    @Test
+    fun `an operation of a desktop whose PCR bank the policy does not allow is refused and asks nothing`() {
+        mockkStatic("com.automatethethings.xkey.enterprise.EnterprisePolicyFlowKt")
+        every { enterprisePolicyFlow(context) } returns
+            policyOf(appliedPolicy(PhonePolicy(allowedPcrBanks = setOf("sha384"))))
+        server.enterprisePolicy = policyOfTheApp
+        desktop.enroll()
+        desktop.recordCheck(recordedCheckDate(ACCEPTED_MINUTES + 1))
+
+        assertRefused("SHA-384 alone is allowed", operation())
+
+        assertEquals("nothing is asked", 0, asked.size)
+        assertEquals("no check is left", null, desktop.stored.lastAttestationTime)
+        assertEquals(
+            "quote bank sha256 is not allowed by the policy (allowed: sha384)",
+            desktop.stored.lastRejectedCheckReason
+        )
         assertKeyUses(0)
     }
 

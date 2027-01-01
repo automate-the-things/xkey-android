@@ -25,8 +25,13 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.ca.IssuedCertificate
 import com.automatethethings.xkey.crypto.SoftwareTpm
+import com.automatethethings.xkey.enterprise.appliedPolicy
+import com.automatethethings.xkey.enterprise.noEnterprisePolicy
+import com.automatethethings.xkey.enterprise.policyOf
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.RemoteActivateCredentialParams
@@ -95,7 +100,9 @@ import org.junit.Test
  *   phone's authority configured: the desktop is asked nothing and issued
  *   nothing. With this phone selected the same desktop is asked, and issued
  *   nothing when a server is configured while it answers. Its certificates are
- *   issued for the number of days in the settings.
+ *   issued for the number of days in the settings. A desktop whose PCR bank
+ *   the enterprise policy does not allow is asked for no quote and issued
+ *   nothing.
  *
  * Drives the server's private message path by reflection, as
  * [GattServerIdEchoTest] does.
@@ -165,6 +172,7 @@ class GattServerTrustedComputingTest {
             pairedDeviceRepository = repo,
             trustedComputingSettingsRepository = tcSettings
         )
+        server.enterprisePolicy = { noEnterprisePolicy() }
         setField("gattServer", gatt)
         setField("responseCharacteristic", mockk<BluetoothGattCharacteristic>(relaxed = true))
     }
@@ -393,6 +401,38 @@ class GattServerTrustedComputingTest {
         assertEquals(listOf(30, 30), profiles.map { it.validityDays })
     }
 
+    @Test
+    fun aDesktopWhosePcrBankThePolicyDoesNotAllowIsAskedForNoQuoteAndIssuedNothing() = runBlocking<Unit> {
+        coEvery { tcSettings.getSettings() } returns TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE
+        )
+        server.enterprisePolicy = { policyOf(appliedPolicy(PhonePolicy(allowedPcrBanks = setOf("sha384")))) }
+        trustEveryEndorsement()
+        val (ca, enrolled) = configureOwnAuthority()
+        val desktop = connect()
+        val keyHex = confirmPairing(desktop)
+        val fragments = captureFragments()
+
+        val enrollment = async(Dispatchers.Default) {
+            runCatching {
+                call("performPostPairingEnrollment", keyHex, NAME, getField<NoiseSession>("noiseSession"))
+            }
+        }
+        val asked = answerUpToTheQuote(
+            desktop, { reassemble(fragments) }, last = MethodNames.REMOTE_ACTIVATE_CREDENTIAL
+        )
+
+        val refused = EnrollmentRefusal.QuoteInvalid("quote bank sha256 is not allowed by the policy (allowed: sha384)")
+        val failure = enrollment.await().exceptionOrNull()
+        assertEquals("$failure", refused, (failure as? EnrollmentRefusedException)?.refusal)
+        assertEquals("no quote is asked for", asked, reassemble(fragments).size)
+        verify(exactly = 1) { enrolled.recordRefusal(match { it.deviceId == keyHex && it.refusal == refused }) }
+        verify(exactly = 0) { enrolled.enroll(any()) }
+        coVerify(exactly = 0) { ca.issueForPublicKey(any(), any(), any(), any()) }
+        assertNull("no certificate is stored for it", repo.getDevice(keyHex)?.idevidCertificateDER)
+    }
+
     /** Lets the ceremony take the endorsement certificate of any TPM as a vendor's. */
     private fun trustEveryEndorsement() {
         mockkStatic(Base64::class)
@@ -410,13 +450,15 @@ class GattServerTrustedComputingTest {
 
     /**
      * Answers the ceremony's requests to [desktop], the encrypted [messages]
-     * sent so far, as one with a TPM does, up to the quote; [atQuote] runs
-     * before that one is answered. Returns the number of requests.
+     * sent so far, as one with a TPM does, up to the quote or to the request
+     * [last]; [atQuote] runs before the quote is answered. Returns the number
+     * of requests.
      */
     private suspend fun answerUpToTheQuote(
         desktop: NoiseInitiatorSession,
         messages: () -> List<ByteArray>,
-        atQuote: () -> Unit
+        last: String = MethodNames.REMOTE_GET_ATTESTATION_QUOTE,
+        atQuote: () -> Unit = {}
     ): Int {
         val tpm = SoftwareTpm()
         var asked = 0
@@ -431,7 +473,7 @@ class GattServerTrustedComputingTest {
                 .put("id", request.get("id"))
                 .put("result", tpmAnswer(tpm, method, request.getJSONObject("params")))
             call("handleApplicationMessage", device, desktop.encrypt(reply.toString().toByteArray()))
-        } while (method != MethodNames.REMOTE_GET_ATTESTATION_QUOTE)
+        } while (method != last)
         return asked
     }
 
