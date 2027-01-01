@@ -38,6 +38,7 @@ import com.automatethethings.xkey.pin.PinException
 import com.automatethethings.xkey.pin.PinLockedException
 import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.pin.PinType
+import com.automatethethings.xkey.pin.PinWithoutRecordException
 import com.automatethethings.xkey.settings.PinSettingsData
 import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.google.android.material.card.MaterialCardView
@@ -60,6 +61,8 @@ import kotlinx.coroutines.launch
  * Features:
  * - Gradient toolbar with back navigation
  * - Hero status card showing SO PIN, User PIN, and initialization status
+ * - Notice card for a PIN an earlier version of the app stored, which can no
+ *   longer be used (visible only when there is one, locked or not)
  * - Lockout status card with countdown timer (visible only during lockout/failed attempts)
  * - Context-sensitive action cards that appear based on current PIN state
  * - PIN entry dialogs with validation
@@ -85,6 +88,11 @@ class PinManagementActivity : AppCompatActivity() {
     private lateinit var soPinStatusBadge: TextView
     private lateinit var userPinStatusBadge: TextView
     private lateinit var initializedStatusBadge: TextView
+
+    // Notice for PINs stored without a record of their derivation
+    private lateinit var withoutRecordCard: MaterialCardView
+    private lateinit var soPinWithoutRecordText: TextView
+    private lateinit var userPinWithoutRecordText: TextView
 
     // Lockout card views
     private lateinit var lockoutCard: MaterialCardView
@@ -187,6 +195,7 @@ class PinManagementActivity : AppCompatActivity() {
         }
 
         buildHeroStatusCard(scrollContent)
+        buildWithoutRecordCard(scrollContent)
         buildLockoutCard(scrollContent)
         buildActionCardsContainer(scrollContent)
 
@@ -331,6 +340,59 @@ class PinManagementActivity : AppCompatActivity() {
         row.addView(labelView)
         row.addView(badge)
         return Pair(row, badge)
+    }
+
+    // -------------------------------------------------------------------------
+    // Notice for a PIN stored without a record
+    // -------------------------------------------------------------------------
+
+    private fun buildWithoutRecordCard(parent: LinearLayout) {
+        withoutRecordCard = PremiumCardFactory.createOutlinedCard(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(
+                    UIHelpers.dpToPxInt(this@PinManagementActivity, 16),
+                    UIHelpers.dpToPxInt(this@PinManagementActivity, 8),
+                    UIHelpers.dpToPxInt(this@PinManagementActivity, 16),
+                    UIHelpers.dpToPxInt(this@PinManagementActivity, 8)
+                )
+            }
+            strokeColor = ContextCompat.getColor(this@PinManagementActivity, R.color.security_danger)
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        soPinWithoutRecordText = createWithoutRecordText(R.string.pin_without_record_so)
+        userPinWithoutRecordText = createWithoutRecordText(R.string.pin_without_record_user)
+        withoutRecordCard.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val padding = UIHelpers.dpToPxInt(this@PinManagementActivity, 12)
+            setPadding(padding, padding, padding, padding)
+            addView(soPinWithoutRecordText)
+            addView(userPinWithoutRecordText)
+        })
+        parent.addView(withoutRecordCard)
+    }
+
+    private fun createWithoutRecordText(message: Int): TextView = TextView(this).apply {
+        text = getString(message)
+        textSize = 14f
+        setTextColor(UIHelpers.resolveThemeColor(
+            this@PinManagementActivity,
+            com.google.android.material.R.attr.colorOnSurface
+        ))
+        val padding = UIHelpers.dpToPxInt(this@PinManagementActivity, 4)
+        setPadding(padding, padding, padding, padding)
+    }
+
+    private fun updateWithoutRecordCard(settings: PinSettingsData) {
+        val so = settings.soPinWithoutRecord
+        val user = settings.userPinWithoutRecord
+        soPinWithoutRecordText.visibility = if (so) View.VISIBLE else View.GONE
+        userPinWithoutRecordText.visibility = if (user) View.VISIBLE else View.GONE
+        withoutRecordCard.visibility = if (so || user) View.VISIBLE else View.GONE
     }
 
     // -------------------------------------------------------------------------
@@ -620,6 +682,7 @@ class PinManagementActivity : AppCompatActivity() {
                 pinSettingsRepository.settingsFlow.collect { settings ->
                     currentSettings = settings
                     updateHeroCard(settings)
+                    updateWithoutRecordCard(settings)
                     showLockout(settings)
                 }
             }
@@ -1057,7 +1120,9 @@ class PinManagementActivity : AppCompatActivity() {
      * [lockedMessage] takes the lockout's recovery seconds. A heap that cannot
      * hold the Argon2id matrix ([Argon2MemoryException]) stores nothing and
      * reads as a failed operation, and so does a phone whose own PBKDF2 fails
-     * ([ApprovedDerivationException]).
+     * ([ApprovedDerivationException]). A PIN stored without a record
+     * ([PinWithoutRecordException]) gets a dialog: its text says what is left
+     * to do, and a snackbar would cut it.
      */
     private fun launchPinAction(success: String, lockedMessage: Int, action: suspend () -> Unit) {
         lifecycleScope.launch {
@@ -1074,8 +1139,23 @@ class PinManagementActivity : AppCompatActivity() {
                 showError(getString(R.string.pin_error_operation_failed))
             } catch (e: ApprovedDerivationException) {
                 showError(getString(R.string.pin_error_operation_failed))
+            } catch (e: PinWithoutRecordException) {
+                showWithoutRecord(e.pinType)
             }
         }
+    }
+
+    private fun showWithoutRecord(pinType: PinType) {
+        MaterialAlertDialogBuilder(this)
+            .setMessage(
+                when (pinType) {
+                    PinType.SO_PIN -> R.string.pin_without_record_so
+                    PinType.USER_PIN -> R.string.pin_without_record_user
+                }
+            )
+            .setPositiveButton(android.R.string.ok, null)
+            .create()
+            .let { SecureScreens.show(it) }
     }
 
     private fun showSuccess(message: String) {

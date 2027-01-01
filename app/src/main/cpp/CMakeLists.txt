@@ -28,6 +28,9 @@ set_target_properties(argon2 xkey_argon2 PROPERTIES C_VISIBILITY_PRESET hidden)
 target_link_options(xkey_argon2 PRIVATE
     -Wl,--exclude-libs,ALL
     -Wl,--no-undefined
+    # argon2_jni.c stands between the library and its threads.
+    -Wl,--wrap=argon2_thread_create
+    -Wl,--wrap=argon2_thread_join
     # Phones with 16 KiB memory pages load only libraries aligned for them.
     -Wl,-z,max-page-size=16384
     -Wl,-z,common-page-size=16384)

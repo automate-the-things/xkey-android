@@ -35,8 +35,10 @@ sdkmanager "platforms;$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" \
 release 20190702, as its authors published them. Do not edit or format them.
 `SHA256SUMS` beside them lists each file. Every Gradle build first compares the
 two (`checkArgon2Source`) and stops when a file differs, is missing or is not in
-the list. `argon2_jni.c` and `CMakeLists.txt` one folder up are ours. Nothing in
-the app calls the library yet.
+the list. `argon2_jni.c` and `CMakeLists.txt` one folder up are ours. `PinHasher`
+computes the PIN and vault hashes with this library through `NativeArgon2`, after
+a known answer, and with Bouncy Castle where it does not work; see
+[Argon2id: which code computes it](pin/architecture.md#argon2id-which-code-computes-it).
 
 To compare the files with the published ones, in the root of the repository:
 
@@ -52,7 +54,10 @@ sums=$PWD/app/src/main/cpp/argon2/SHA256SUMS
 ```
 
 `make argon2-reference-kat` compiles the files for your machine and checks that
-they give the known answers.
+they give the known answers. It also makes memory, the start of a thread and the
+join of a thread fail, and checks what `argon2_jni.c` answers, that it overwrites
+its working memory and gives it back, and that no thread still computes when it
+returns.
 
 ## Available targets
 
@@ -79,6 +84,8 @@ make sbom               # CycloneDX JSON SBOM of the release APK's dependencies 
 make install            # build and install the debug APK over adb
 make integration-test   # every instrumented test on a connected device or emulator
 make protocol-test      # the wire-protocol suite only
+make argon2-timing      # the time of a PIN check and a vault verifier on a phone, in the build
+                        # type minified: shrunk as the release, never published
 make webauthn-test      # passkey ceremonies against the go-xkms relying party
 make e2e-setup          # prepare a device for the go-xkey e2eprobe (checks $GOXKMS first)
 make e2e-device         # the same device setup, without the checkout check

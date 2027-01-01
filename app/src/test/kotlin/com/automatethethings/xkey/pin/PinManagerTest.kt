@@ -285,7 +285,8 @@ class PinManagerTest {
         currentSettings = PinSettingsData(
             soPinSet = true,
             soPinHashBase64 = encodedHash(),
-            soPinSaltBase64 = encodedSalt()
+            soPinSaltBase64 = encodedSalt(),
+            soPinDerivation = record(encodedSalt())
         )
 
         // Passing null for currentSOPIN when soPinSet=true should throw
@@ -297,7 +298,8 @@ class PinManagerTest {
         currentSettings = PinSettingsData(
             soPinSet = true,
             soPinHashBase64 = encodedHash(),
-            soPinSaltBase64 = encodedSalt()
+            soPinSaltBase64 = encodedSalt(),
+            soPinDerivation = record(encodedSalt())
         )
 
         pinManager.setSOPIN(currentSOPIN = "correct-so-pin", newSOPIN = "new-pin-123456")
@@ -316,6 +318,7 @@ class PinManagerTest {
             soPinSet = true,
             soPinHashBase64 = encodedHash(),
             soPinSaltBase64 = encodedSalt(),
+            soPinDerivation = record(encodedSalt()),
             failedSoPinAttempts = 0,
             soPinLockedUntil = 0
         )
@@ -331,6 +334,7 @@ class PinManagerTest {
             soPinSet = true,
             soPinHashBase64 = encodedHash(),
             soPinSaltBase64 = encodedSalt(),
+            soPinDerivation = record(encodedSalt()),
             failedSoPinAttempts = 0,
             soPinLockedUntil = 0,
             maxPinAttempts = 5
@@ -351,6 +355,7 @@ class PinManagerTest {
             soPinSet = true,
             soPinHashBase64 = encodedHash(),
             soPinSaltBase64 = encodedSalt(),
+            soPinDerivation = record(encodedSalt()),
             failedSoPinAttempts = 5,
             maxPinAttempts = 5,
             soPinLockedUntil = clock.wall + 300_000L
@@ -376,6 +381,7 @@ class PinManagerTest {
             soPinSet = true,
             soPinHashBase64 = encodedHash(),
             soPinSaltBase64 = encodedSalt(),
+            soPinDerivation = record(encodedSalt()),
             failedSoPinAttempts = 0,
             soPinLockedUntil = 0
         )
@@ -399,6 +405,7 @@ class PinManagerTest {
             soPinSet = true,
             soPinHashBase64 = encodedHash(),
             soPinSaltBase64 = encodedSalt(),
+            soPinDerivation = record(encodedSalt()),
             failedSoPinAttempts = 0,
             soPinLockedUntil = 0
         )
@@ -417,6 +424,7 @@ class PinManagerTest {
             userPinSet = true,
             userPinHashBase64 = encodedHash(),
             userPinSaltBase64 = encodedSalt(),
+            userPinDerivation = record(encodedSalt()),
             failedUserPinAttempts = 0,
             userPinLockedUntil = 0
         )
@@ -447,6 +455,7 @@ class PinManagerTest {
             userPinSet = true,
             userPinHashBase64 = encodedHash(),
             userPinSaltBase64 = encodedSalt(),
+            userPinDerivation = record(encodedSalt()),
             failedUserPinAttempts = 0,
             userPinLockedUntil = 0
         )
@@ -470,6 +479,7 @@ class PinManagerTest {
             soPinSet = true,
             soPinHashBase64 = encodedHash(),
             soPinSaltBase64 = encodedSalt(),
+            soPinDerivation = record(encodedSalt()),
             failedSoPinAttempts = 0,
             soPinLockedUntil = 0,
             userPinSet = true,
@@ -496,6 +506,7 @@ class PinManagerTest {
             soPinSet = true,
             soPinHashBase64 = encodedHash(),
             soPinSaltBase64 = encodedSalt(),
+            soPinDerivation = record(encodedSalt()),
             failedSoPinAttempts = 0,
             soPinLockedUntil = 0
         )
@@ -788,57 +799,6 @@ class PinManagerTest {
         verify(exactly = 0) { PinHasher.hashPin(any(), any()) }
     }
 
-    @Test
-    fun `a PIN hash with no record gets one at the next correct entry`() = runTest {
-        val pins = listOf<Triple<PinType, suspend (String) -> Boolean, String>>(
-            Triple(PinType.SO_PIN, { pinManager.verifySOPIN(it) }, "correct-so-pin"),
-            Triple(PinType.USER_PIN, { pinManager.verifyUserPIN(it) }, "correct-user-pin")
-        )
-        for ((type, check, correct) in pins) {
-            val before = userPinProvisioned(backoffEnabled = false)
-            currentSettings = before
-
-            assertTrue(runCatching { check("wrong") }.exceptionOrNull() is PinIncorrectException)
-            assertEquals(null, currentSettings.soPinDerivation)
-            assertEquals(null, currentSettings.userPinDerivation)
-            assertEquals(1, pinManager.getLockoutStatus(type).failedAttempts)
-
-            val writes = mutableListOf<PinSettingsData>()
-            coEvery { pinSettingsRepo.updateSettings(any()) } answers {
-                currentSettings = firstArg()
-                writes += currentSettings
-            }
-            assertTrue(check(correct))
-
-            // One write clears the count and adds the record; nothing else changes.
-            assertEquals(1, writes.size)
-            val expected = when (type) {
-                PinType.SO_PIN -> before.copy(soPinDerivation = record(encodedSalt()))
-                PinType.USER_PIN -> before.copy(userPinDerivation = record(encodedSalt()))
-            }
-            assertEquals(expected, currentSettings)
-
-            // The record now decides the salt, not the salt setting.
-            val otherSalt = java.util.Base64.getEncoder().encodeToString(ByteArray(16) { 0x24 })
-            currentSettings = currentSettings.copy(soPinSaltBase64 = otherSalt, userPinSaltBase64 = otherSalt)
-            assertTrue(check(correct))
-            assertEquals(storedPin(expected, type).third, storedPin(currentSettings, type).third)
-            verify(exactly = 2) { PinHasher.verifyPin(correct, match { it.contentEquals(fixedSalt) }, any()) }
-        }
-    }
-
-    @Test
-    fun `a PIN hash whose salt is too short for a record still verifies and gets none`() = runTest {
-        val short = java.util.Base64.getEncoder().encodeToString(ByteArray(15))
-        val before = userPinProvisioned(backoffEnabled = false).copy(userPinSaltBase64 = short)
-        currentSettings = before
-
-        assertTrue(wrongUserPin() is PinIncorrectException)
-        assertEquals(1, currentSettings.failedUserPinAttempts)
-        assertTrue(pinManager.verifyUserPIN("correct-user-pin"))
-        assertEquals(before, currentSettings)
-    }
-
     /** The settings of [userPinProvisioned] with both PINs [VERSION_2_PIN] under a version 2 record. */
     private fun version2Provisioned() = userPinProvisioned(backoffEnabled = true).copy(
         soPinHashBase64 = VERSION_2_HASH,
@@ -1010,12 +970,8 @@ class PinManagerTest {
             derivedOn += Thread.currentThread()
             platform()
         }
-        for ((index, call) in checks.withIndex()) {
-            val (name, type, check) = call
-            // A version 1 hash with its record, and one stored before there were records.
-            val stored = if (index % 2 == 0) record(encodedSalt()) else null
+        for ((name, type, check) in checks) {
             val before = userPinProvisioned(backoffEnabled = false)
-                .copy(soPinDerivation = stored, userPinDerivation = stored)
             currentSettings = when (type) {
                 PinType.SO_PIN -> before.copy(failedSoPinAttempts = 2)
                 PinType.USER_PIN -> before.copy(failedUserPinAttempts = 2)
@@ -1085,7 +1041,7 @@ class PinManagerTest {
     fun `an entry whose conversion fails is refused, uncounted, and the record stays`() = runTest {
         requireApproved()
         val before = userPinProvisioned(backoffEnabled = false)
-            .copy(soPinDerivation = record(encodedSalt()), failedSoPinAttempts = 1, failedUserPinAttempts = 2)
+            .copy(failedSoPinAttempts = 1, failedUserPinAttempts = 2)
         currentSettings = before
         val writes = recordWrites()
         for (failure in listOf(NoSuchAlgorithmException("none"), ProviderException("failed"))) {
@@ -1120,6 +1076,128 @@ class PinManagerTest {
     }
 
     // -------------------------------------------------------------------------
+    // A hash stored before there were records
+    // -------------------------------------------------------------------------
+
+    /** The settings of [userPinProvisioned] with [types]' hashes stored as they were before there were records. */
+    private fun withoutRecord(vararg types: PinType): PinSettingsData {
+        val stored = userPinProvisioned(backoffEnabled = true)
+        return stored.copy(
+            soPinDerivation = stored.soPinDerivation.takeUnless { PinType.SO_PIN in types },
+            userPinDerivation = stored.userPinDerivation.takeUnless { PinType.USER_PIN in types }
+        )
+    }
+
+    /** Every call that checks a PIN, with the PIN it checks. */
+    private val everyCheck = checks + listOf<Triple<String, PinType, suspend (String) -> Unit>>(
+        Triple("setSOPIN", PinType.SO_PIN) { pinManager.setSOPIN(it, VERSION_2_PIN) },
+        Triple("changeSOPIN", PinType.SO_PIN) { pinManager.changeSOPIN(it, VERSION_2_PIN) },
+        Triple("changeUserPIN", PinType.USER_PIN) { pinManager.changeUserPIN(it, VERSION_2_PIN) }
+    )
+
+    /**
+     * Runs every call that checks a PIN of [type] over [before], with the right
+     * and a wrong PIN, with and without the policy. Each is refused for the
+     * missing record, derives nothing and writes nothing.
+     */
+    private suspend fun assertRefusedWithoutRecord(type: PinType, before: PinSettingsData) {
+        for (approved in listOf(false, true)) {
+            approvedRequired = approved
+            ApprovedPbkdf2.platform = { error("PBKDF2 ran for a PIN without a record") }
+            for ((name, _, check) in everyCheck.filter { it.second == type }) {
+                for (pin in listOf("correct-pin", "wrong-pin")) {
+                    currentSettings = before
+                    val refusal = runCatching { check(pin) }.exceptionOrNull()
+                    assertTrue("$name, $pin, policy $approved: $refusal", refusal is PinWithoutRecordException)
+                    assertEquals("$name, $pin", type, (refusal as PinWithoutRecordException).pinType)
+                    assertEquals("$name, $pin", before, currentSettings)
+                }
+            }
+        }
+        coVerify(exactly = 0) { pinSettingsRepo.updateSettings(any()) }
+        verify(exactly = 0) { PinHasher.verifyPin(any(), any(), any()) }
+        verify(exactly = 0) { PinHasher.hashPin(any(), any()) }
+        verify(exactly = 0) { Base64.decode(any<String>(), any()) }
+    }
+
+    @Test
+    fun `an SO PIN hash without a record is refused and not used`() = runTest {
+        assertRefusedWithoutRecord(PinType.SO_PIN, withoutRecord(PinType.SO_PIN))
+
+        // The User PIN has its record, and stays in use.
+        ApprovedPbkdf2.platform = platform
+        approvedRequired = false
+        assertTrue(pinManager.verifyUserPIN("correct-user-pin"))
+        pinManager.changeUserPIN("correct-user-pin", "correct-user-pin")
+        assertEquals(record(encodedSalt()), currentSettings.userPinDerivation)
+    }
+
+    @Test
+    fun `a User PIN hash without a record is refused and not used`() = runTest {
+        val before = withoutRecord(PinType.USER_PIN)
+        assertRefusedWithoutRecord(PinType.USER_PIN, before)
+        // What is stored is not read, so it does not have to be readable.
+        assertRefusedWithoutRecord(
+            PinType.USER_PIN, before.copy(userPinHashBase64 = "no Base64!", userPinSaltBase64 = "no Base64!")
+        )
+        assertRefusedWithoutRecord(PinType.USER_PIN, before.copy(userPinSaltBase64 = null))
+    }
+
+    @Test
+    fun `the refusal of a PIN without a record counts no attempt and changes no setting`() = runTest {
+        mockkObject(AuditLogger)
+        val before = withoutRecord(PinType.SO_PIN, PinType.USER_PIN)
+            .copy(failedSoPinAttempts = 4, failedUserPinAttempts = 4)
+        assertRefusedWithoutRecord(PinType.SO_PIN, before)
+        assertRefusedWithoutRecord(PinType.USER_PIN, before)
+        assertEquals(4, pinManager.getLockoutStatus(PinType.SO_PIN).failedAttempts)
+        assertEquals(4, pinManager.getLockoutStatus(PinType.USER_PIN).failedAttempts)
+        verify(exactly = 0) { AuditLogger.logPinVerificationFailed(any(), any()) }
+        verify(exactly = 0) { AuditLogger.logPinVerificationSuccess(any()) }
+
+        // A locked PIN keeps its answer, one that is blocked for good too.
+        currentSettings = before.copy(
+            failedSoPinAttempts = PinLockout.PERMANENT_BLOCK_ATTEMPTS,
+            failedUserPinAttempts = 5,
+            userPinLockedUntil = clock.wall + 300_000L
+        )
+        val user = runCatching { pinManager.verifyUserPIN("correct-user-pin") }.exceptionOrNull()
+        assertTrue("$user", user is PinLockedException && !user.lockoutStatus.permanent)
+        val so = runCatching { pinManager.verifySOPIN("correct-so-pin") }.exceptionOrNull()
+        assertTrue("$so", so is PinLockedException && so.lockoutStatus.permanent)
+    }
+
+    @Test
+    fun `the refusal of a PIN without a record names its PIN type and is no PinException`() {
+        for ((type, name) in listOf(PinType.SO_PIN to "The SO PIN ", PinType.USER_PIN to "The User PIN ")) {
+            val refusal: Exception = PinWithoutRecordException(type)
+
+            assertEquals(type, (refusal as PinWithoutRecordException).pinType)
+            assertTrue(refusal.message, refusal.message.orEmpty().startsWith(name))
+            // The request handler answers a PinException as a wrong or missing PIN.
+            assertFalse(PinException::class.java.isInstance(refusal))
+
+            val settings = withoutRecord(type)
+            assertEquals(type == PinType.SO_PIN, settings.soPinWithoutRecord)
+            assertEquals(type == PinType.USER_PIN, settings.userPinWithoutRecord)
+        }
+        for (settings in listOf(PinSettingsData(), userPinProvisioned(backoffEnabled = true))) {
+            assertFalse(settings.soPinWithoutRecord || settings.userPinWithoutRecord)
+        }
+    }
+
+    @Test
+    fun `the SO PIN sets a new User PIN in place of one without a record`() = runTest {
+        currentSettings = withoutRecord(PinType.USER_PIN)
+
+        pinManager.setUserPIN(soPIN = "correct-so-pin", newUserPIN = "correct-user-pin")
+
+        assertEquals(record(encodedSalt()), currentSettings.userPinDerivation)
+        assertFalse(currentSettings.userPinWithoutRecord)
+        assertTrue(pinManager.verifyUserPIN("correct-user-pin"))
+    }
+
+    // -------------------------------------------------------------------------
     // Helper methods
     // -------------------------------------------------------------------------
 
@@ -1134,14 +1212,16 @@ class PinManagerTest {
         PinType.USER_PIN -> Triple(settings.userPinHashBase64, settings.userPinSaltBase64, settings.userPinDerivation)
     }
 
-    /** SO and User PIN set, with the default thresholds (5 attempts, 300 s). */
+    /** SO and User PIN set, each with its record, and the default thresholds (5 attempts, 300 s). */
     private fun userPinProvisioned(backoffEnabled: Boolean) = PinSettingsData(
         soPinSet = true,
         soPinHashBase64 = encodedHash(),
         soPinSaltBase64 = encodedSalt(),
+        soPinDerivation = record(encodedSalt()),
         userPinSet = true,
         userPinHashBase64 = encodedHash(),
         userPinSaltBase64 = encodedSalt(),
+        userPinDerivation = record(encodedSalt()),
         backoffEnabled = backoffEnabled
     )
 

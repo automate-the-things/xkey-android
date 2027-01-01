@@ -6,10 +6,15 @@
  * - every copy of the input and of the hash made here is overwritten before
  *   its memory is given back, on each way out;
  * - argon2_ctx() returns without overwriting or freeing the working memory
- *   when it cannot start a thread. The callbacks below remember that memory,
- *   so that it is overwritten and given back in this case too.
+ *   when a step after its allocation fails. The callbacks below remember that
+ *   memory, so that it is overwritten and given back in each case;
+ * - argon2_ctx() returns at the first thread that cannot be joined, without
+ *   waiting for the others, which still use that memory and its stack. The
+ *   functions between it and its threads below let it return only when every
+ *   thread has ended and is joined, or detached where it cannot be joined.
  */
 #include <jni.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -17,6 +22,7 @@
 #include <sys/mman.h>
 
 #include "argon2.h"
+#include "argon2/src/thread.h"
 
 /* The costs and the hash length of PinHasher
  * (app/src/main/kotlin/com/automatethethings/xkey/pin/PinHasher.kt). A stored
@@ -32,10 +38,12 @@
 /* More than the calling thread's part of one hash puts on its stack. */
 #define XKEY_STACK_WIPE_LENGTH 16384
 
-/* The working memory of the hash this thread computes, or NULL. argon2_ctx()
- * calls both callbacks on the thread that called it. */
+/* The working memory of the hash this thread computes, or NULL, and whether
+ * argon2_ctx() has overwritten it. argon2_ctx() calls both callbacks on the
+ * thread that called it. */
 static __thread uint8_t *working_memory;
 static __thread size_t working_memory_length;
+static __thread int working_memory_overwritten;
 
 /* Overwrites length bytes. The empty assembler statement reads the memory as
  * far as the compiler knows, so it cannot drop the write before it. */
@@ -51,6 +59,131 @@ static __attribute__((noinline)) void wipe_stack(void) {
     wipe(used, sizeof used);
 }
 
+/* The threads that argon2_ctx() has started and that still compute.
+ * PinHasher.derive calls this library inside its lock, one hash at a time, so
+ * one count for the process is enough. Were there two calls at once, one whose
+ * join fails would wait for the threads of both. */
+static pthread_mutex_t workers_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t workers_ended = PTHREAD_COND_INITIALIZER;
+static unsigned workers;
+
+/* What a thread runs: one function of core.c, the same for every thread. It is
+ * kept here, so that a thread needs no argument but the library's own, which
+ * lives until argon2_ctx() returns. */
+static argon2_thread_func_t worker_function;
+
+static void worker_has_ended(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&workers_lock);
+    if (--workers == 0) {
+        pthread_cond_broadcast(&workers_ended);
+    }
+    pthread_mutex_unlock(&workers_lock);
+}
+
+/* The function of core.c does not return: it ends the thread with
+ * pthread_exit(), which runs the cleanup handler. */
+static void *run_worker(void *args) {
+    argon2_thread_func_t function;
+
+    pthread_mutex_lock(&workers_lock);
+    function = worker_function;
+    pthread_mutex_unlock(&workers_lock);
+    pthread_cleanup_push(worker_has_ended, NULL);
+    function(args);
+    pthread_cleanup_pop(1);
+    return NULL;
+}
+
+/* The threads that the argon2_ctx() of this thread has started and not joined
+ * yet: at most XKEY_THREADS at once. argon2_ctx() starts and joins on the
+ * thread that called it, so each caller has its own list and never settles a
+ * thread of another one. */
+static __thread argon2_thread_handle_t unjoined[XKEY_THREADS];
+static __thread unsigned unjoined_count;
+
+/* Takes a handle out of the list. Answers 0 when it is not there. */
+static int take_out(argon2_thread_handle_t handle) {
+    unsigned i;
+
+    for (i = 0; i < unjoined_count; i++) {
+        if (pthread_equal(unjoined[i], handle)) {
+            unjoined[i] = unjoined[--unjoined_count];
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The linker (--wrap, CMakeLists.txt) leads the library's calls of
+ * argon2_thread_create() and argon2_thread_join() to the __wrap_ functions, and
+ * the __real_ names to the functions of thread.c. Without that option the
+ * library does not link. */
+int __real_argon2_thread_create(argon2_thread_handle_t *handle,
+                                argon2_thread_func_t func, void *args);
+int __real_argon2_thread_join(argon2_thread_handle_t handle);
+int __wrap_argon2_thread_create(argon2_thread_handle_t *handle,
+                                argon2_thread_func_t func, void *args);
+int __wrap_argon2_thread_join(argon2_thread_handle_t handle);
+
+int __wrap_argon2_thread_create(argon2_thread_handle_t *handle,
+                                argon2_thread_func_t func, void *args) {
+    int result;
+
+    if (unjoined_count == XKEY_THREADS) {
+        return -1;
+    }
+    pthread_mutex_lock(&workers_lock);
+    worker_function = func;
+    workers++;
+    pthread_mutex_unlock(&workers_lock);
+    result = __real_argon2_thread_create(handle, run_worker, args);
+    if (result != 0) {
+        worker_has_ended(NULL);
+    } else {
+        unjoined[unjoined_count++] = *handle;
+    }
+    return result;
+}
+
+/* After an error argon2_ctx() frees what its threads use and returns, so the
+ * error is reported only when none of them computes any more. This wait has no
+ * time limit: a thread only computes, so it ends, and to return before it has
+ * is what must not happen.
+ *
+ * argon2_ctx() then forgets the threads it has not joined, and each would keep
+ * its stack until the process ends. So they are joined here, with the one whose
+ * join failed, and detached where that fails as well. No handle is used after a
+ * join or a detach of it has succeeded: when a thread cannot be started,
+ * argon2_ctx() joins all the earlier ones whatever the answers are, also those
+ * settled here. A handle that is not in the list is one of them. */
+int __wrap_argon2_thread_join(argon2_thread_handle_t handle) {
+    int result;
+
+    if (!take_out(handle)) {
+        return 0;
+    }
+    result = __real_argon2_thread_join(handle);
+    if (result != 0) {
+        pthread_mutex_lock(&workers_lock);
+        while (workers != 0) {
+            pthread_cond_wait(&workers_ended, &workers_lock);
+        }
+        pthread_mutex_unlock(&workers_lock);
+
+        for (;;) {
+            if (__real_argon2_thread_join(handle) != 0) {
+                pthread_detach(handle);
+            }
+            if (unjoined_count == 0) {
+                break;
+            }
+            handle = unjoined[--unjoined_count];
+        }
+    }
+    return result;
+}
+
 /* mmap() and not malloc(): munmap() gives the memory back to the system at
  * once. argon2_ctx() reads the answer from *memory, not from the result. */
 static int allocate_working_memory(uint8_t **memory, size_t length) {
@@ -62,24 +195,31 @@ static int allocate_working_memory(uint8_t **memory, size_t length) {
     }
     working_memory = mapped;
     working_memory_length = length;
+    working_memory_overwritten = 0;
     *memory = mapped;
     return ARGON2_OK;
 }
 
-/* argon2_ctx() has overwritten the memory when it calls this. */
+/* argon2_ctx() has overwritten the memory when it calls this. The memory is
+ * given back in release_working_memory(), on every way out. */
 static void free_working_memory(uint8_t *memory, size_t length) {
-    munmap(memory, length);
-    working_memory = NULL;
-    working_memory_length = 0;
+    (void)memory;
+    (void)length;
+    working_memory_overwritten = 1;
 }
 
-/* Overwrites and frees what argon2_ctx() still holds after an error. It has
- * waited for the threads it had started, so nothing uses the memory. */
-static void release_leftover_memory(void) {
-    if (working_memory != NULL) {
-        wipe(working_memory, working_memory_length);
-        free_working_memory(working_memory, working_memory_length);
+/* Overwrites the working memory, if argon2_ctx() has not, and gives it back.
+ * No thread uses it any more, whatever argon2_ctx() answered. */
+static void release_working_memory(void) {
+    if (working_memory == NULL) {
+        return;
     }
+    if (!working_memory_overwritten) {
+        wipe(working_memory, working_memory_length);
+    }
+    munmap(working_memory, working_memory_length);
+    working_memory = NULL;
+    working_memory_length = 0;
 }
 
 static int argon2id(uint8_t *input, uint32_t input_length, uint8_t *salt,
@@ -104,7 +244,7 @@ static int argon2id(uint8_t *input, uint32_t input_length, uint8_t *salt,
     context.flags = ARGON2_DEFAULT_FLAGS;
 
     result = argon2_ctx(&context, Argon2_id);
-    release_leftover_memory();
+    release_working_memory();
     wipe_stack();
     return result;
 }
@@ -132,7 +272,8 @@ static uint8_t *copy_array(JNIEnv *env, jbyteArray array, jsize length) {
  * other answer is an error number of argon2.h, and out is as it was:
  *
  *   ARGON2_MEMORY_ALLOCATION_ERROR (-22)  the memory could not be had
- *   ARGON2_THREAD_FAIL (-33)              a thread could not be started
+ *   ARGON2_THREAD_FAIL (-33)              a thread could not be started or
+ *                                         waited for; do not call this again
  *   ARGON2_PWD_PTR_MISMATCH (-18), ARGON2_PWD_TOO_SHORT (-4)
  *                                         no input, or an empty one
  *   ARGON2_SALT_PTR_MISMATCH (-19), ARGON2_SALT_TOO_SHORT (-6)

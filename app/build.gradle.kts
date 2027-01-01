@@ -160,7 +160,25 @@ android {
             enableUnitTestCoverage = true
             enableAndroidTestCoverage = true
         }
+        // The release's code and resource shrinking, optimisation and rules, in a
+        // build a phone can take beside an installed app: signed with the debug key
+        // and with an application id of its own. `make argon2-timing` measures in it,
+        // and nothing publishes it.
+        create("minified") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".minified"
+            versionNameSuffix = "-minified"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            // What the instrumented test and its runner call, kept in this build type only.
+            proguardFile("proguard-minified-test.pro")
+            testProguardFile("proguard-minified-test.pro")
+        }
     }
+
+    // The build type the instrumented tests run on: debug, unless
+    // -Pxkey.testBuildType=minified asks for the shrunk one.
+    testBuildType = providers.gradleProperty("xkey.testBuildType").getOrElse("debug")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -190,6 +208,11 @@ android {
     // test can check what the instrumented tests rely on.
     sourceSets {
         listOf("test", "androidTest").forEach { getByName(it).kotlin.directories.add("src/sharedTest/kotlin") }
+        // What PinHasherInstrumentedTest calls. The build type `minified` has it in
+        // the app, where R8 sees what it uses; for any other one the test brings it.
+        if (testBuildType != "minified") {
+            getByName("androidTest").kotlin.directories.add("src/minified/kotlin")
+        }
     }
 
     // Robolectric tests start the real activities, which read the app's

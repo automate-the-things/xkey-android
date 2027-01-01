@@ -1396,6 +1396,8 @@
     <string name="pin_error_so_locked">SO PIN is locked: %1$ds remaining</string>
     <string name="pin_error_user_locked">User PIN is locked: %1$ds remaining</string>
     <string name="pin_error_locked">PIN is locked: %1$ds remaining</string>
+    <string name="pin_without_record_so">The SO PIN was stored by an earlier version of the app and can no longer be used. The only way to set a new one is to clear the app\'s data in the Android settings. That deletes everything the app holds, its keys and vaults included.</string>
+    <string name="pin_without_record_user">The User PIN was stored by an earlier version of the app and can no longer be used. A paired desktop can set a new one with the SO PIN. If the SO PIN cannot be used either, the only way is to clear the app\'s data in the Android settings. That deletes everything the app holds, its keys and vaults included.</string>
     <string name="pin_success_so_set">SO PIN set successfully</string>
     <string name="pin_success_user_set">User PIN set successfully</string>
     <string name="pin_success_so_changed">SO PIN changed successfully</string>
