@@ -282,8 +282,8 @@ class KeyAlgorithmParityDeviceTest {
         val level = when (val key = keyStore.getKey(alias, null)) {
             is SecretKey -> (SecretKeyFactory.getInstance(key.algorithm, "AndroidKeyStore")
                 .getKeySpec(key, KeyInfo::class.java) as KeyInfo).securityLevel
-            is PrivateKey -> KeyFactory.getInstance(key.algorithm, "AndroidKeyStore")
-                .getKeySpec(key, KeyInfo::class.java).securityLevel
+            // The app's reader: an Ed25519 key's own algorithm name has no AndroidKeyStore KeyFactory.
+            is PrivateKey -> keys.keyInfoReader(alias, key).securityLevel
             else -> throw AssertionError("$alias holds no key")
         }
         assertNotEquals("$algorithm is a TEE key", KeyProperties.SECURITY_LEVEL_STRONGBOX, level)
