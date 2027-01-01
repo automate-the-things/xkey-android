@@ -40,7 +40,7 @@ gets its own regression test without hardware. The plan is
 ### Phone
 
 - **Hardware and Android version:** USB accessory support
-  (`android.hardware.usb.accessory`), Bluetooth LE, and Android 9 (API 28) or
+  (`android.hardware.usb.accessory`), Bluetooth LE, and Android 12 (API 31) or
   later.
 - **App build:** the debug APK (`com.automatethethings.xkey.debug`) and its
   androidTest APK, from the app commit under test. `make e2e-device-usb` builds

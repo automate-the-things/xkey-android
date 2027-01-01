@@ -13,6 +13,9 @@ container, from the dependencies in the image.
 Targets that use a device, the network, Docker or `python3` run on the host. Tool
 versions and checksums are pinned in `scripts/tool-pins.sh`.
 
+The app installs on Android 12 (API 31) or later, so a phone or an emulator for
+`make install` and the instrumented tests needs that version or a newer one.
+
 An APK also holds a native library, compiled from `app/src/main/cpp`. A build on
 your own machine therefore needs the NDK and CMake besides the platform and the
 build tools, in the versions of `scripts/tool-pins.sh`:

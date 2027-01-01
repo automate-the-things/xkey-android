@@ -98,9 +98,8 @@ network call, so a method can run longer before it fails.
 | `SPKI` | `spkiPinSha256` (64 hex characters) must equal the SPKI SHA-256 of the leaf, or of a certificate in the presented chain that the leaf chains to. The hostname must match; there is no PKIX validation | HTTPS GET `<serverUrl>/v1/ca/bootstrap` |
 | `DIRECT` | The system trust store | HTTPS GET `<serverUrl>/v1/ca/bootstrap` |
 
-The three HTTPS methods and the DNS-over-TLS lookup use TLS 1.3 only, with no
-fallback to TLS 1.2 (`TlsPolicy`). On an Android version without TLS 1.3
-(Android 9) they fail, and so does the URL import over https. `NOISE` does not
+The three HTTPS methods, the DNS-over-TLS lookup and the URL import over https
+use TLS 1.3 only, with no fallback to TLS 1.2 (`TlsPolicy`). `NOISE` does not
 use TLS.
 
 A response body over `MAX_RESPONSE_SIZE` is refused. `parsePemBundle` refuses a

@@ -95,11 +95,11 @@ ML-DSA keys and their two backings are described in
 |-----------|-------|-------------|
 | ECDH | EC P-256, P-384, P-521 | `PURPOSE_AGREE_KEY` |
 
-ECDH has an API floor of 31 (Android 12): Android Keystore has no
-`PURPOSE_AGREE_KEY` below it, although minSdk is 28. `KeystoreCapabilities`
-holds the decision. On API 28-30 `local.getCapabilities` answers
-`supportsECDH: false` and `local.ecdh` refuses with `ECDH_FAILED` ("requires
-Android 12 (API 31)") without calling `KeyAgreement`. An EC key generated
+Android Keystore has `PURPOSE_AGREE_KEY` from API 31 (Android 12), which is the
+app's minimum, so ECDH is there on every phone the app installs on.
+`KeystoreCapabilities` checks the level: below API 31 `local.getCapabilities`
+would answer `supportsECDH: false` and `local.ecdh` would refuse with
+`ECDH_FAILED` without calling `KeyAgreement`. An EC key generated
 before the device was upgraded to API 31 has no agree purpose either;
 `local.ecdh` on it answers `ECDH_FAILED` saying the key was not generated
 with `PURPOSE_AGREE_KEY`. From API 33 `local.getCapabilities` names `EdDSA`
