@@ -18,10 +18,6 @@ import java.io.IOException
 import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.util.concurrent.ExecutionException
-import java.util.concurrent.FutureTask
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import javax.net.ssl.SSLSocketFactory
 import okhttp3.Dns
 import okhttp3.OkHttpClient
@@ -73,7 +69,7 @@ class EncryptedDns internal constructor(
     private val timeLimitMs: Long,
     private val tlsSocketFactory: SSLSocketFactory,
     private val privateDnsPort: Int = DnsTlsServer.DEFAULT_PORT,
-    private val findPrivateDnsHost: (String) -> List<InetAddress> = { findWithPlatform(it) },
+    private val platformLookups: PlatformLookups = PlatformLookups.shared,
     private val runDeadline: Deadline? = null
 ) : Dns {
 
@@ -95,7 +91,7 @@ class EncryptedDns internal constructor(
 
     /** This lookup with one deadline for all that is asked through it: [limitMs] from now. */
     fun forOneRun(limitMs: Long = timeLimitMs): EncryptedDns = EncryptedDns(
-        servers, privateDnsHost, limitMs, tlsSocketFactory, privateDnsPort, findPrivateDnsHost,
+        servers, privateDnsHost, limitMs, tlsSocketFactory, privateDnsPort, platformLookups,
         Deadline.after(limitMs)
     )
 
@@ -172,23 +168,20 @@ class EncryptedDns internal constructor(
         return privateDnsAddresses(host, deadline).map { DnsTlsServer.of(it, privateDnsPort, host) }
     }
 
-    /** Finds [host] on a thread of its own, since the platform's lookup takes no time limit. */
+    /**
+     * The one use of the platform's resolver here, for the host the phone's Private
+     * DNS is set to: Android gives only its name. With that setting the platform
+     * itself asks this server alone, over TLS, and the addresses are not trusted,
+     * since the server's certificate is checked against the name.
+     */
     private fun privateDnsAddresses(host: String, deadline: Deadline): List<InetAddress> {
         fun failure(cause: Throwable?) =
             EncryptedDnsException("the phone's Private DNS server $host could not be found", cause)
 
-        val remainingMs = deadline.remainingMs()
-        if (remainingMs == 0) throw EncryptedDnsException("no time was left to ask DNS server $host")
-        val task = FutureTask { findPrivateDnsHost(host) }
-        Thread(task, "private-dns-host").apply { isDaemon = true }.start()
+        if (deadline.isPassed) throw EncryptedDnsException("no time was left to ask DNS server $host")
         val addresses = try {
-            task.get(remainingMs.toLong(), TimeUnit.MILLISECONDS)
-        } catch (e: ExecutionException) {
-            throw failure(e.cause)
-        } catch (e: TimeoutException) {
-            throw failure(e)
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
+            platformLookups.find(host, deadline)
+        } catch (e: Exception) {
             throw failure(e)
         }
         return addresses.ifEmpty { throw failure(null) }
@@ -280,13 +273,5 @@ class EncryptedDns internal constructor(
             val name = hostname.removeSuffix(".")
             return name.length <= MAX_NAME_LENGTH && name.split('.').all(QUERY_LABEL::matches)
         }
-
-        /**
-         * The one use of the platform's resolver, for the host the phone's Private
-         * DNS is set to: Android gives only its name. With that setting the
-         * platform itself asks this server alone, over TLS, and the addresses are
-         * not trusted, since the server's certificate is checked against the name.
-         */
-        private fun findWithPlatform(host: String): List<InetAddress> = InetAddress.getAllByName(host).toList()
     }
 }

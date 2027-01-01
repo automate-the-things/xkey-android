@@ -99,7 +99,8 @@ class EncryptedDnsTest {
         privateDnsPort: Int = 853,
         findPrivateDnsHost: (String) -> List<InetAddress> = { throw AssertionError("looked up $it") }
     ) = EncryptedDns(
-        entries.map(DnsTlsServer::parse), privateDnsHost, limitMs, factory, privateDnsPort, findPrivateDnsHost
+        entries.map(DnsTlsServer::parse), privateDnsHost, limitMs, factory, privateDnsPort,
+        PlatformLookups(resolve = findPrivateDnsHost)
     )
 
     private fun addresses(vararg literals: String): List<InetAddress> = literals.map(InetAddress::getByName)
@@ -580,6 +581,54 @@ class EncryptedDnsTest {
         val failure = assertFails(withPrivateDns(given, 853, host = { throw cause }), "Private DNS server")
         assertSame(cause, failure.cause)
         assertEquals("the given server is not asked", 0, given.connections)
+    }
+
+    // ------------------------------------------- lookups by the platform
+
+    /** A lookup by the platform that is held until [release]; it cannot be stopped from outside. */
+    private inner class HeldLookup {
+        val threads = CopyOnWriteArrayList<Thread>()
+        private val held = CountDownLatch(1).also { latch -> closeables.add(AutoCloseable { latch.countDown() }) }
+
+        fun find(host: String): List<InetAddress> {
+            threads.add(Thread.currentThread())
+            held.await(30, TimeUnit.SECONDS)
+            return listOf(InetAddress.getByAddress(host, byteArrayOf(127, 0, 0, 1)))
+        }
+
+        fun release() {
+            held.countDown()
+            threads.forEach { it.join(10_000) }
+        }
+    }
+
+    @Test
+    fun heldLookupsOfThePrivateDnsHostStayWithinTheLimit() {
+        val given = stub()
+        val private = stub(privateIdentity)
+        val lookup = HeldLookup()
+        val dns = withPrivateDns(given, private.port, limitMs = 100, find = lookup::find)
+
+        // Each download has a deadline of its own and shares the places.
+        repeat(PlatformLookups.MAX_OUTSTANDING + 4) {
+            assertEndsInTime { assertSays("could not be found", assertFails(dns.forOneRun(), PRIVATE_HOST)) }
+        }
+        assertEquals(PlatformLookups.MAX_OUTSTANDING, lookup.threads.size)
+        assertTrue("no thread keeps the app alive", lookup.threads.all { it.isDaemon })
+        assertEquals(0, given.connections + private.connections)
+
+        lookup.release()
+        assertEquals("a lookup that ended gives its place back", 3, dns.forOneRun(20_000).lookup(HOST).size)
+        assertEquals(0, given.connections)
+    }
+
+    @Test
+    fun aPlatformLookupThatFailsGivesItsPlaceBack() {
+        val lookups = PlatformLookups(limit = 1) { throw UnknownHostException(it) }
+        repeat(3) {
+            val failure = assertThrows(UnknownHostException::class.java) { lookups.find(HOST, Deadline.after(20_000)) }
+            assertEquals(HOST, failure.message)
+        }
     }
 
     // --------------------------------------------------------------- helpers

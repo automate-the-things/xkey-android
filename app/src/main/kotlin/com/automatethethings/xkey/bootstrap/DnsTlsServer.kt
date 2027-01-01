@@ -19,11 +19,17 @@ import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
 import java.util.Timer
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SNIServerName
 import javax.net.ssl.SSLSocket
@@ -185,6 +191,65 @@ internal class Deadline private constructor(private val endNanos: Long) {
 
         /** A day; keeps the sum far from an overflow. */
         private const val MAX_LIMIT_MS = 86_400_000L
+    }
+}
+
+/**
+ * Finds the address of a DNS server that is known by its name only, with the
+ * platform's resolver. That one takes no time limit and cannot be stopped, so
+ * each lookup runs on a daemon thread of its own and is left behind at the
+ * deadline. At most [limit] of them run at once, those left behind included.
+ *
+ * @param resolve the platform's lookup; a test can supply another one.
+ */
+internal class PlatformLookups(
+    limit: Int = MAX_OUTSTANDING,
+    private val resolve: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() }
+) {
+    private val places = Semaphore(limit, true)
+
+    /**
+     * The addresses of [host]. Fails as the platform's lookup does, and with a
+     * [SocketTimeoutException] at the [deadline], also if no place became free.
+     */
+    fun find(host: String, deadline: Deadline): List<InetAddress> = try {
+        if (!places.tryAcquire(deadline.remainingMs().toLong(), TimeUnit.MILLISECONDS)) throw timedOut(host)
+        start(host).get(deadline.remainingMs().toLong(), TimeUnit.MILLISECONDS)
+    } catch (e: TimeoutException) {
+        throw timedOut(host).apply { initCause(e) }
+    } catch (e: ExecutionException) {
+        throw e.cause ?: e
+    } catch (e: InterruptedException) {
+        Thread.currentThread().interrupt()
+        throw InterruptedIOException("the lookup of DNS server $host was interrupted").apply { initCause(e) }
+    }
+
+    /** Starts the lookup, which gives its place back when it ends and not when its caller leaves. */
+    private fun start(host: String): FutureTask<List<InetAddress>> {
+        val task = FutureTask {
+            try {
+                resolve(host)
+            } finally {
+                places.release()
+            }
+        }
+        try {
+            Thread(task, "dns-server-lookup").apply { isDaemon = true }.start()
+        } catch (e: Throwable) {
+            places.release()
+            throw e
+        }
+        return task
+    }
+
+    private fun timedOut(host: String) = SocketTimeoutException("the lookup of DNS server $host timed out")
+
+    companion object {
+        /** How many lookups can be outstanding in the whole app. */
+        const val MAX_OUTSTANDING = 4
+
+        /** The one instance of the app, so that all downloads share its places. */
+        val shared = PlatformLookups()
     }
 }
 
