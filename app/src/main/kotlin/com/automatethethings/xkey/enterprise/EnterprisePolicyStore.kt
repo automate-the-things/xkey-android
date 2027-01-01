@@ -113,12 +113,24 @@ sealed interface ApplyResult {
  * @param file The sealed record.
  * @param clock The clock a policy's validity window is checked against.
  * @param audit Where each apply, refusal and key rotation is reported.
+ * @param aliasPrefix What the alias of each of the store's keys starts with.
+ *   The app has one, [KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX]; a
+ *   test on a device gives another, so it neither reads nor deletes the app's
+ *   keys. Neither of two prefixes in use may begin with the other.
  */
-class EnterprisePolicyStore(
+class EnterprisePolicyStore internal constructor(
     private val file: File,
-    private val clock: Clock = Clock.systemUTC(),
-    private val audit: PolicyAuditSink = PolicyAuditSink.Default,
+    private val clock: Clock,
+    private val audit: PolicyAuditSink,
+    private val aliasPrefix: String,
 ) {
+    /** The store kept in [file], under the app's own key names. */
+    constructor(
+        file: File,
+        clock: Clock = Clock.systemUTC(),
+        audit: PolicyAuditSink = PolicyAuditSink.Default,
+    ) : this(file, clock, audit, KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX)
+
     /** The store kept at [FILE_NAME] in [context]'s files directory. */
     constructor(
         context: Context,
@@ -315,9 +327,12 @@ class EnterprisePolicyStore(
 
     /** The generation of every policy store key in the Keystore. */
     private fun generations(): List<Long> = keyStore.aliases().toList().mapNotNull { alias ->
-        if (!alias.startsWith(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX)) return@mapNotNull null
-        alias.removePrefix(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX).toLongOrNull()?.takeIf { it > 0 }
+        if (!alias.startsWith(aliasPrefix)) return@mapNotNull null
+        alias.removePrefix(aliasPrefix).toLongOrNull()?.takeIf { it > 0 }
     }
+
+    /** The Keystore alias of the policy store key of [generation]. */
+    private fun aliasOf(generation: Long) = aliasPrefix + generation
 
     private fun deleteKeyQuietly(generation: Long) {
         try {
@@ -389,9 +404,6 @@ class EnterprisePolicyStore(
             }
             return fileLocks.computeIfAbsent(path) { Mutex() }
         }
-
-        /** The Keystore alias of the policy store key of [generation]. */
-        private fun aliasOf(generation: Long) = KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX + generation
 
         /** The clear header of a sealed file: `generation (8) | serial (8)`, big-endian. */
         private fun header(generation: Long, serial: Long): ByteArray =

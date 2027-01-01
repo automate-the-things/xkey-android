@@ -5,16 +5,15 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
-import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.e2e.ProtocolTestClient
 import com.automatethethings.xkey.enterprise.AndroidTestPolicySigner
 import com.automatethethings.xkey.enterprise.DesktopPushPolicySource
 import com.automatethethings.xkey.enterprise.EffectivePolicy
-import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
 import com.automatethethings.xkey.enterprise.PolicyAuditSink
 import com.automatethethings.xkey.enterprise.PolicySourceKind
 import com.automatethethings.xkey.enterprise.RefusalReason
+import com.automatethethings.xkey.enterprise.RunPolicyStore
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
 import com.automatethethings.xkey.protocol.RequestHandler
@@ -23,9 +22,7 @@ import com.automatethethings.xkey.settings.AttestationBiometricPolicy
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
-import java.io.File
 import java.security.KeyPair
-import java.security.KeyStore
 import java.util.Base64
 import java.util.Collections
 import kotlinx.coroutines.flow.first
@@ -37,7 +34,6 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -47,11 +43,9 @@ import org.junit.runner.RunWith
  * exchange, Noise XX, `pairing.confirm`) and pushes a policy signed by a
  * throwaway key, and the phone's policy store applies it.
  *
- * The store is this test's own, over a file in the cache directory, so the
- * app's policy record is never written. Every store in the app seals under
- * the same per-write Keystore keys, found by alias prefix, so the test runs
- * only when the app holds no policy (no record and no such key) and is
- * skipped otherwise; afterwards it deletes the keys its writes made.
+ * The store is this test's own ([RunPolicyStore]), record and key names, so the
+ * test runs whether or not the app holds a policy, and never reads or changes
+ * the app's.
  */
 @RunWith(AndroidJUnit4::class)
 class TcpSetPolicyTest {
@@ -64,8 +58,8 @@ class TcpSetPolicyTest {
     private lateinit var context: Context
     private lateinit var pairedDevices: PairedDeviceRepository
     private lateinit var server: TcpHsmServer
-    private lateinit var storeDir: File
-    private lateinit var store: EnterprisePolicyStore
+    private lateinit var policy: RunPolicyStore
+    private val store get() = policy.store
     private lateinit var signer: KeyPair
 
     private val clients = mutableListOf<ProtocolTestClient>()
@@ -98,25 +92,12 @@ class TcpSetPolicyTest {
         }
     }
 
-    private fun androidKeyStore(): KeyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-
-    /** Every policy store generation key in the app's Keystore. */
-    private fun policyKeyAliases(): List<String> = androidKeyStore().aliases().toList()
-        .filter { it.startsWith(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX) }
-
     @Before
     fun startServer() {
         context = ApplicationProvider.getApplicationContext()
-        // The store's keys are shared by every store in the app: never run
-        // over an app that holds a policy, whose keys this test would replace.
-        assumeTrue(
-            "the app holds an enterprise policy",
-            !File(context.filesDir, EnterprisePolicyStore.FILE_NAME).exists() && policyKeyAliases().isEmpty()
-        )
         pairedDevices = PairedDeviceRepository(context)
         signer = AndroidTestPolicySigner.p256()
-        storeDir = File(context.cacheDir, "tcp-set-policy-${System.nanoTime()}").apply { mkdirs() }
-        store = EnterprisePolicyStore(File(storeDir, EnterprisePolicyStore.FILE_NAME), audit = sink)
+        policy = RunPolicyStore(context, sink)
 
         val handler = RequestHandler(
             context = context,
@@ -156,14 +137,7 @@ class TcpSetPolicyTest {
             runCatching { pairedDevices.removeDevice(client.publicKeyHex) }
         }
         if (::server.isInitialized) server.stop()
-        // The app held no policy when the test began, so every generation key
-        // now present is this test's; left behind, a later store would read
-        // as unreadable.
-        if (::storeDir.isInitialized) {
-            storeDir.deleteRecursively()
-            val keyStore = androidKeyStore()
-            policyKeyAliases().forEach(keyStore::deleteEntry)
-        }
+        if (::policy.isInitialized) policy.remove()
     }
 
     /** A desktop connected over TCP; paired unless [pair] is false. */
