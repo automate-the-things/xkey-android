@@ -35,6 +35,7 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.enterprise.ApplyResult
+import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
 import com.automatethethings.xkey.enterprise.PolicySourceKind
@@ -60,6 +61,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -149,7 +151,7 @@ class SettingsPolicyValuesTest {
                 }
                 add { controller.pause().stop().destroy() }
                 // Leaving the screen stores what is still being typed, and that write outlives it.
-                add { runBlocking { withTimeout(STORE_LIMIT_MS) { SettingsActivity.awaitEnteredWrites() } } }
+                add { awaitEntries() }
                 // One step: the values are stored only after the wait and the clearing succeeded.
                 add {
                     // Before the clearing: the work of the screen still uses what that takes away.
@@ -483,7 +485,177 @@ class SettingsPolicyValuesTest {
         assertFalse("Typed Org" == storedOrganisation())
     }
 
+    @Test
+    fun `the result of an entry is on the screen before the next one is written`() {
+        // What the screen takes for stored, after a write that worked.
+        assertEquals(listOf(90, 30), atEachWrite("tpmCertificateDaysStored") { })
+    }
+
+    @Test
+    fun `the failure of an entry is on the screen before the next one is written`() {
+        // The number in force, taken back after the write that failed.
+        assertEquals(listOf(30, 90), atEachWrite("tpmCertificateDaysInForce") { throw IOException("no space left") })
+    }
+
+    @Test
+    fun `a write that fails after the screen is destroyed is told and leaves that screen alone`() {
+        useAuthorityOfThisPhone()
+        open()
+        useWrites {
+            firstRead.await()
+            throw IOException("no space left")
+        }
+        ShadowToast.reset()
+
+        val closed = closeWhileStoring("30")
+        firstRead.complete(Unit)
+        awaitEntries()
+
+        assertEquals("30", closed.text.toString())
+        assertEquals(app.getString(R.string.settings_not_saved), ShadowToast.getTextOfLatestToast())
+    }
+
+    @Test
+    fun `an entry the policy refuses after the screen is destroyed leaves that screen alone`() {
+        useAuthorityOfThisPhone()
+        open()
+        val repository = TrustedComputingSettingsRepository(
+            storeOfTheScreen(),
+            flow {
+                firstRead.await()
+                emit(EffectivePolicy.Unreadable)
+            }
+        )
+        setField("trustedComputingSettingsRepository", repository)
+
+        val closed = closeWhileStoring("30")
+        firstRead.complete(Unit)
+        awaitEntries()
+
+        val inForce = runBlocking { withTimeout(STORE_LIMIT_MS) { repository.getSettings().tpmCertificateDays } }
+        assertFalse("the refused number is the one in force", inForce == 30)
+        assertEquals("30", closed.text.toString())
+    }
+
+    @Test
+    fun `leaving with an unchanged subject writes nothing`() {
+        storeOrganisation("Stored Org")
+        useAuthorityOfThisPhone()
+        open()
+        val writes = AtomicInteger()
+        useWrites { writes.incrementAndGet() }
+
+        assertTrue("the field takes no focus", organisation().requestFocus())
+        assertTrue("the next field takes no focus", days().requestFocus())
+        assertTrue("the field takes no focus", organisation().requestFocus())
+        leaveAndComeBack()
+        assertEquals("writes of an unchanged subject", 0, writes.get())
+
+        typeInto(organisation(), "Typed Org")
+        leaveAndComeBack()
+        assertEquals("Typed Org", storedOrganisation())
+        leaveAndComeBack()
+        assertEquals("writes of one changed subject", 1, writes.get())
+    }
+
+    @Test
+    fun `a subject that could not be written is written at the next leaving`() {
+        useAuthorityOfThisPhone()
+        open()
+        val working = field("trustedComputingSettingsRepository")
+        useWrites { throw IOException("no space left") }
+        typeInto(organisation(), "Typed Org")
+        assertTrue("the next field takes no focus", days().requestFocus())
+        awaitEntries()
+        assertFalse("Typed Org" == storedOrganisation())
+
+        setField("trustedComputingSettingsRepository", working)
+        leaveAndComeBack()
+        assertEquals("Typed Org", storedOrganisation())
+    }
+
+    @Test
+    fun `the subject put back while another one is being stored is the one kept`() {
+        storeOrganisation("Stored Org")
+        useAuthorityOfThisPhone()
+        open()
+        useWrites { firstRead.await() }
+
+        typeInto(organisation(), "Typed Org")
+        assertTrue("the next field takes no focus", days().requestFocus())
+        typeInto(organisation(), "Stored Org")
+        assertTrue("the next field takes no focus", days().requestFocus())
+        firstRead.complete(Unit)
+        awaitEntries()
+
+        assertEquals("Stored Org", storedOrganisation())
+    }
+
     // --- helpers ---------------------------------------------------------
+
+    /** Puts another screen in front until the entries are stored, and returns to this one. */
+    private fun leaveAndComeBack() {
+        controller.pause().stop()
+        awaitEntries()
+        controller.restart().start().resume()
+    }
+
+    private fun storeOrganisation(name: String) = runBlocking {
+        withTimeout(STORE_LIMIT_MS) { TrustedComputingSettingsRepository(app).updateCASubject(name, "", "", "", "", "") }
+    }
+
+    /**
+     * Enters a number of days and then a subject, runs [write] in place of the
+     * first write's start, and returns the screen's [field] as it was when each
+     * of the first two writes started.
+     */
+    private fun atEachWrite(field: String, write: () -> Unit): List<Any?> {
+        storeDays(90)
+        useAuthorityOfThisPhone()
+        open()
+        val screen = activity
+        val seen = Collections.synchronizedList(mutableListOf<Any?>())
+        useWrites {
+            seen += declared(field).get(screen)
+            if (seen.size == 1) {
+                firstRead.await()
+                write()
+            }
+        }
+
+        enterDays("30")
+        typeInto(organisation(), "Typed Org")
+        assertTrue("the next field takes no focus", days().requestFocus())
+        firstRead.complete(Unit)
+        // Time enough for a second write that does not wait for the main thread.
+        Thread.sleep(500)
+        MainLooperWait.until("the second entry was never written") { seen.size >= 2 }
+        awaitEntries()
+        return seen.take(2)
+    }
+
+    /** Enters [text] as the number of days, destroys the screen before it is stored and returns its field. */
+    private fun closeWhileStoring(text: String): EditText {
+        val left = activity
+        val field = days()
+        enterDays(text)
+        controller.pause().stop().destroy()
+        ScreenWork.awaitEnd(left)
+        assertEquals(text, field.text.toString())
+        // For the tear-down, which closes a screen of its own.
+        controller = Robolectric.buildActivity(SettingsActivity::class.java).create()
+        return field
+    }
+
+    /** Runs the main looper, which an entry needs for its result, until every entry made so far has ended. */
+    private fun awaitEntries() {
+        val entries = CoroutineScope(Dispatchers.Default).launch { SettingsActivity.awaitEnteredWrites() }
+        try {
+            MainLooperWait.until("an entry is still being stored") { entries.isCompleted }
+        } finally {
+            entries.cancel()
+        }
+    }
 
     /** Types a number of days, runs [leave] with the field still focused and expects the number stored and shown. */
     private fun anEntryIsKept(leave: () -> Unit) {
@@ -533,12 +705,16 @@ class SettingsPolicyValuesTest {
         }
     }
 
-    /** Runs [before] ahead of every write of this screen's trusted computing settings. */
-    private fun useWrites(before: suspend () -> Unit) {
-        @Suppress("UNCHECKED_CAST")
-        val stored = TrustedComputingSettingsRepository::class.java.getDeclaredField("dataStore")
+    /** The store behind this screen's trusted computing settings. */
+    @Suppress("UNCHECKED_CAST")
+    private fun storeOfTheScreen(): DataStore<Preferences> =
+        TrustedComputingSettingsRepository::class.java.getDeclaredField("dataStore")
             .apply { isAccessible = true }
             .get(field("trustedComputingSettingsRepository")) as DataStore<Preferences>
+
+    /** Runs [before] ahead of every write of this screen's trusted computing settings. */
+    private fun useWrites(before: suspend () -> Unit) {
+        val stored = storeOfTheScreen()
         setField(
             "trustedComputingSettingsRepository",
             TrustedComputingSettingsRepository(object : DataStore<Preferences> {
@@ -615,6 +791,7 @@ class SettingsPolicyValuesTest {
                 updateTrustNewDevices(others)
                 updateTpmCertificateDays(CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS)
                 updateCASource(CertificateAuthoritySource.NONE)
+                updateCASubject(org = "", ou = "", locality = "", province = "", country = "", cn = "")
             }
             UsbHsmSettingsRepository(app).apply {
                 setNativeUsbEnabled(others)

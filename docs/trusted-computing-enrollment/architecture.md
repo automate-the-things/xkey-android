@@ -96,12 +96,14 @@ Otherwise it logs and returns: nothing is asked, refused or recorded, unless
 the policy below requires onboarding, in which case the desktop is refused.
 
 The authority can change while the ceremony runs. So the ceremony reads the
-settings again at three points and asks whether an xkms server is configured
-(`xkmsServerConfigured`): before it issues the first certificate (step 6),
-before it sends the two certificates to the desktop and before it records the
-desktop (both step 7). The first of these readings also gives the number of days
-both certificates are valid: one reading decides whether the phone issues and for
-how long. If one is configured, the ceremony ends with
+settings again at three points and asks whether an xkms server is configured:
+before it issues the first certificate (step 6), before it sends the two
+certificates to the desktop and before it records the desktop (both step 7).
+The first reading is made through `daysToIssueFor`, which also gives the number
+of days both certificates are valid, or null when a server is configured: one
+reading decides whether the phone issues and for how long. The two later ones
+are made through `xkmsServerConfigured`. If a server is configured, the ceremony
+ends with
 `XkmsServerConfiguredException`: neither the enrollment list nor the paired
 record gets an entry. At the first point nothing has been issued; at the second
 the certificates are issued but not sent. Settings that cannot be read end the

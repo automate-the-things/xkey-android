@@ -268,6 +268,12 @@ class SettingsActivity : AppCompatActivity() {
     private var editTextCACountry: EditText? = null
     private var editTextCACN: EditText? = null
 
+    /** The subject the store holds: the one last loaded or stored. Null before the load. */
+    private var caSubjectStored: CASubject? = null
+
+    /** The subject last given to the store, whose write may still be under way; [caSubjectStored] once it failed. */
+    private var caSubjectEntered: CASubject? = null
+
     // How long the certificates of a desktop's TPM keys are valid
     private var editTextTpmCertificateDays: EditText? = null
     private var tpmCertificateDaysError: TextView? = null
@@ -2905,19 +2911,26 @@ class SettingsActivity : AppCompatActivity() {
      * written, [failed] runs there instead and the user is told.
      *
      * The write outlives this screen, so an entry made just before the user
-     * leaves it is kept. Entries are stored in the order they were made:
+     * leaves it is kept. Once the screen is destroyed neither [stored] nor
+     * [failed] runs, but the user is still told of a failure.
+     *
+     * Entries are stored in the order they were made:
      * [CoroutineStart.UNDISPATCHED] queues this one before the call returns.
+     * The next one is written only after the result of this one was handed
+     * over, so the results arrive in that order too.
      */
     private fun <T> storeEntry(write: suspend () -> T, stored: (T) -> Unit = {}, failed: () -> Unit = {}) {
         enteredWrites.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                val result = enteredInOrder.withLock { write() }
-                withContext(Dispatchers.Main) { stored(result) }
-            } catch (e: IOException) {
-                Log.e(TAG, "A setting the user entered could not be stored", e)
-                withContext(Dispatchers.Main) {
-                    failed()
-                    showNotSaved()
+            enteredInOrder.withLock {
+                try {
+                    val result = write()
+                    withContext(Dispatchers.Main) { if (!isDestroyed) stored(result) }
+                } catch (e: IOException) {
+                    Log.e(TAG, "A setting the user entered could not be stored", e)
+                    withContext(Dispatchers.Main) {
+                        if (!isDestroyed) failed()
+                        showNotSaved()
+                    }
                 }
             }
         }
@@ -2936,21 +2949,26 @@ class SettingsActivity : AppCompatActivity() {
     /**
      * Stores the entry of a field that still has the focus: leaving the screen
      * does not take the focus away, so the field's own listener stays silent.
+     * A subject that could not be written is tried again here.
      * Before the load ends there is no entry, only fields not yet filled.
      */
     override fun onPause() {
         super.onPause()
         if (!oneShotSettingsLoaded) return
         saveTpmCertificateDays()
-        val subjectFields = listOf(
-            editTextCAOrg, editTextCAOU, editTextCALocality, editTextCAProvince, editTextCACountry, editTextCACN
-        )
-        if (subjectFields.any { it?.hasFocus() == true }) saveCurrentCASubjectConfig()
+        saveCurrentCASubjectConfig()
     }
 
+    /**
+     * Stores the subject in the fields when it differs from the one last given
+     * to the store. One that could not be written counts as not given, so it
+     * is written again the next time the user leaves a field or the screen.
+     */
     private fun saveCurrentCASubjectConfig() {
         val repository = trustedComputingSettingsRepository
         val subject = buildCASubjectFromFields()
+        if (subject == caSubjectEntered) return
+        caSubjectEntered = subject
         storeEntry(
             write = {
                 repository.updateCASubject(
@@ -2961,7 +2979,10 @@ class SettingsActivity : AppCompatActivity() {
                     country = subject.country,
                     cn = subject.cn
                 )
-            }
+            },
+            stored = { caSubjectStored = subject },
+            // Not for a later entry, even an equal one: that has a write of its own.
+            failed = { if (caSubjectEntered === subject) caSubjectEntered = caSubjectStored }
         )
     }
 
@@ -3270,6 +3291,9 @@ class SettingsActivity : AppCompatActivity() {
         editTextCAProvince?.setText(tcSettings.caSubjectProvince)
         editTextCACountry?.setText(tcSettings.caSubjectCountry)
         editTextCACN?.setText(tcSettings.caSubjectCommonName)
+        // As the fields give it back, so that fields nobody changed are no entry.
+        caSubjectStored = buildCASubjectFromFields()
+        caSubjectEntered = caSubjectStored
 
         // Load CA status
         updateCAStatus()
@@ -3525,10 +3549,17 @@ class SettingsActivity : AppCompatActivity() {
         /** Outlives every screen: an entry the user made is stored after its screen is gone. */
         private val enteredWrites = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-        /** Held while an entry is stored; it serves those who wait in the order they came. */
+        /**
+         * Held while an entry is stored and its result is handed to the
+         * screen; it serves those who wait in the order they came.
+         */
         private val enteredInOrder = Mutex()
 
-        /** Returns once every entry made so far is stored, or has failed to be. */
+        /**
+         * Returns once every entry made so far is stored, or has failed to be,
+         * and its screen has the result. That needs the main thread: never
+         * block it to wait here.
+         */
         suspend fun awaitEnteredWrites() = enteredInOrder.withLock { }
     }
 }
