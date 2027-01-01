@@ -2,8 +2,9 @@
 # v1.6 (2027-01-01): java-kotlin runs with the CodeQL bundle that
 # scripts/tool-pins.sh names by release tag and SHA-256, a nightly build of the
 # CodeQL project: no CodeQL release reads the app's Kotlin version yet.
-# scripts/ci-codeql-bundle.sh checks the sum before the bundle is used. The
-# other languages keep the release the action takes by default.
+# scripts/ci-codeql-bundle.sh checks the sum before the bundle is used, and
+# the build step moves the bundle's Kotlin version limit past 2.5.0. The other
+# languages keep the release the action takes by default.
 # v1.5 (2026-12-31): c-cpp joins the matrix with a manual build of the app's
 # native code. Both manual builds take the Android SDK, the NDK and CMake from
 # the published toolchain image, or from archives checked against
@@ -137,6 +138,11 @@ jobs:
       # CodeQL must see every compiler call, so nothing comes from a cache.
       - name: Build (Kotlin and Java)
         if: matrix.language == 'java-kotlin'
+        env:
+          # The pinned bundle has the extractor for Kotlin 2.5.0, but its version
+          # check still stops below 2.4.30. This moves the check to below 2.5.10;
+          # a later Kotlin still fails the build. It goes with the pinned bundle.
+          CODEQL_EXTRACTOR_KOTLIN_OVERRIDE_MAXIMUM_VERSION_LIMIT: '2.5.10'
         run: ./gradlew --no-daemon --no-build-cache --no-configuration-cache --rerun-tasks :app:compileDebugKotlin :app:compileDebugJavaWithJavac
 
       # v1.5: every C file for every ABI, and no Kotlin or Java.
