@@ -77,7 +77,7 @@ FOR ORGANISATIONS
 
 xKey needs Android 12 or later.
 
-xKey is open source under the GNU AGPL v3, with a commercial licence
+xKey is open source under the GNU AGPL, version 3 only, with a commercial licence
 available.
 
 This is a pre-release for testing. Features and data formats may change
