@@ -160,7 +160,25 @@ android {
             enableUnitTestCoverage = true
             enableAndroidTestCoverage = true
         }
+        // The release's code and resource shrinking, optimisation and rules, in a
+        // build a phone can take beside an installed app: signed with the debug key
+        // and with an application id of its own. `make argon2-timing` measures in it,
+        // and nothing publishes it.
+        create("minified") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".minified"
+            versionNameSuffix = "-minified"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
+            // What the instrumented test calls, kept in this build type only.
+            proguardFile("proguard-minified-test.pro")
+            testProguardFile("proguard-minified-test.pro")
+        }
     }
+
+    // The build type the instrumented tests run on: debug, unless
+    // -Pxkey.testBuildType=minified asks for the shrunk one.
+    testBuildType = providers.gradleProperty("xkey.testBuildType").getOrElse("debug")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
