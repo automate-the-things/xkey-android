@@ -146,11 +146,21 @@ data class PhonePolicy(
     val vaultFactorRule: String? = null,
     /** `phone_vault_factor_roots`: the makers whose keys can show that they are used with a PIN. */
     val phoneVaultFactorRoots: List<X509Certificate>? = null,
+    /**
+     * `phone_tpm_certificate_validity`: how long the certificates this phone
+     * issues for the keys of a desktop's TPM are valid. [from] takes whole days
+     * only; [phoneTpmCertificateDays] is their number.
+     */
+    val phoneTpmCertificateValidity: Duration? = null,
     /** Every `lock_*` key of the payload with its value; a key absent here is not set. */
     val locks: Map<String, Boolean> = emptyMap(),
 ) {
     /** `lock_phone_transport_policy`: locks the transport switches. */
     val lockPhoneTransportPolicy: Boolean? get() = locks[LOCK_PHONE_TRANSPORT_POLICY]
+
+    /** [phoneTpmCertificateValidity] as the number of days the app works with. */
+    val phoneTpmCertificateDays: Int?
+        get() = phoneTpmCertificateValidity?.let { wholeDays(it, TPM_CERTIFICATE_VALIDITY) }
 
     companion object {
         const val LOCK_PREFIX = "lock_"
@@ -165,6 +175,7 @@ data class PhonePolicy(
         /** The most certificates `phone_vault_factor_roots` can hold. */
         private const val MAX_VAULT_FACTOR_ROOTS = 16
         private const val ON_REBOOT = "on_reboot"
+        private const val TPM_CERTIFICATE_VALIDITY = "phone_tpm_certificate_validity"
         private val BOOT_KEY = Regex("[0-9a-fA-F]{64}")
 
         /** The prefix of the phone's own keys: one it does not know is refused. */
@@ -192,6 +203,7 @@ data class PhonePolicy(
             "phone_allow_requests_while_locked",
             "phone_allow_unprompted_read",
             "phone_vault_factor_roots",
+            TPM_CERTIFICATE_VALIDITY,
         )
 
         internal fun from(fields: PayloadFields): PhonePolicy {
@@ -238,8 +250,25 @@ data class PhonePolicy(
             phoneAllowUnpromptedRead = fields.boolean("phone_allow_unprompted_read"),
             vaultFactorRule = vaultFactorRule(fields),
             phoneVaultFactorRoots = fields.authorityCertificates("phone_vault_factor_roots", MAX_VAULT_FACTOR_ROOTS),
+            phoneTpmCertificateValidity = fields.duration(TPM_CERTIFICATE_VALIDITY)
+                ?.also { wholeDays(it, TPM_CERTIFICATE_VALIDITY) },
             locks = fields.locks(),
         )
+
+        /**
+         * The number of days in [duration], the value of the field [key].
+         * Anything but a whole number of days from one to [Int.MAX_VALUE] is
+         * refused: rounding it would put another value in force than the policy
+         * names.
+         */
+        internal fun wholeDays(duration: Duration, key: String): Int {
+            val days = duration.toDays()
+            if (days < 1 || Duration.ofDays(days) != duration) {
+                throw PolicyFormatException("$key is not a whole number of days, such as 24h or 8760h")
+            }
+            if (days > Int.MAX_VALUE) throw PolicyFormatException("$key is more than ${Int.MAX_VALUE} days")
+            return days.toInt()
+        }
 
         private fun bootKey(text: String): String {
             if (!BOOT_KEY.matches(text)) {

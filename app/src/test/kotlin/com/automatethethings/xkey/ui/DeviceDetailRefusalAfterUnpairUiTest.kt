@@ -141,6 +141,7 @@ class DeviceDetailRefusalAfterUnpairUiTest {
             idevidVerifier = mockk(),
             isCurrent = { true },
             xkmsServerConfigured = { false },
+            tpmCertificateDays = { error("nothing is issued here") },
             onboardingRequired = true
         )
         try {

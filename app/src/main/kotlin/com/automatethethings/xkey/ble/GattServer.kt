@@ -2119,9 +2119,10 @@ class GattServer(
             pairedRepo = pairedDeviceRepository,
             idevidVerifier = idevidVerifier,
             isCurrent = { isCurrent(session) },
-            // Read anew at each call: the authority can change while the
+            // Read anew at each call: the settings can change while the
             // ceremony waits for the desktop.
             xkmsServerConfigured = { settingsRepo.getSettings().xkmsServerConfigured },
+            tpmCertificateDays = { settingsRepo.getSettings().tpmCertificateDays },
             onboardingRequired = onboardingRequired
         ).run(publicKeyHex, deviceName)
     }

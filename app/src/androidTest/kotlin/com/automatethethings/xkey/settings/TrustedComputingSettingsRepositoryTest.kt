@@ -106,7 +106,8 @@ class TrustedComputingSettingsRepositoryTest {
             caSubjectProvince = "Texas",
             caSubjectCountry = "US",
             caSubjectCommonName = "xKey Test CA",
-            platformCAAlias = "xkey_root_ca"
+            platformCAAlias = "xkey_root_ca",
+            tpmCertificateDays = 90
         )
 
         repository.updateSettings(written)
