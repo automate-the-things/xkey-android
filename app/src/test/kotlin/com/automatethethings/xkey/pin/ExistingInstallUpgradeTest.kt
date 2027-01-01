@@ -54,9 +54,10 @@ import java.util.Base64
  * An install made while xKey hashed with Signal's Argon2 library, opened by
  * this build: its PIN settings file is written here with the key names and
  * Base64 those releases used, holding hashes that library produced
- * ([Argon2KatVectors]). The production store, [PinManager] and the real hasher
- * then read it, with no migration. The one vault for every desktop of those
- * releases, its factor file and its counter, is removed at start-up.
+ * ([Argon2KatVectors]). Those releases stored no record of the derivation, so
+ * [PinManager] refuses both PINs, and nothing that is stored changes. The one
+ * vault for every desktop of those releases, its factor file and its counter,
+ * is removed at start-up.
  *
  * The names are spelled out rather than taken from the stores, so a rename
  * there fails here as it would on an upgraded phone.
@@ -69,41 +70,34 @@ class ExistingInstallUpgradeTest {
     val tmp = TemporaryFolder()
 
     @Test
-    fun `the stored PINs verify and a wrong PIN is still refused`() {
+    fun `the stored PINs have no record, so the right and a wrong one are refused and not counted`() {
         withInstall { settings, _ ->
             val manager = PinManager(PinSettingsRepository(settings, FakeLockoutClock()), { false })
 
             assertTrue(manager.isInitialized())
-            assertTrue(manager.verifySOPIN(checkNotNull(soPin.input)))
-            assertTrue(manager.verifyUserPIN(checkNotNull(userPin.input)))
-            try {
-                manager.verifyUserPIN("000000")
-                fail("a wrong User PIN verified")
-            } catch (expected: PinIncorrectException) {
-                // Refused, as before the upgrade.
-            }
+            assertRefused(PinType.SO_PIN) { manager.verifySOPIN(checkNotNull(soPin.input)) }
+            assertRefused(PinType.USER_PIN) { manager.verifyUserPIN(checkNotNull(userPin.input)) }
+            assertRefused(PinType.USER_PIN) { manager.verifyUserPIN("000000") }
 
             val after = PinSettingsRepository(settings, FakeLockoutClock()).getSettings()
             assertStoredPinsUnchanged(after)
-            assertEquals(1, after.failedUserPinAttempts)
+            assertEquals(0, after.failedSoPinAttempts)
+            assertEquals(0, after.failedUserPinAttempts)
         }
     }
 
     @Test
-    fun `a wrong SO PIN is refused and counted, and the stored PINs stay as they were`() {
+    fun `a wrong SO PIN is refused for its missing record, uncounted, and the stored PINs stay as they were`() {
         withInstall { settings, _ ->
             val manager = PinManager(PinSettingsRepository(settings, FakeLockoutClock()), { false })
+            val before = settings.data.first().asMap()
 
-            try {
-                manager.verifySOPIN("000000")
-                fail("a wrong SO PIN verified")
-            } catch (expected: PinIncorrectException) {
-                // Refused, as before the upgrade.
-            }
+            assertRefused(PinType.SO_PIN) { manager.verifySOPIN("000000") }
 
+            assertEquals("the refusal changed a setting", before, settings.data.first().asMap())
             val after = PinSettingsRepository(settings, FakeLockoutClock()).getSettings()
-            assertEquals(1, after.failedSoPinAttempts)
-            assertEquals("the failure was counted against the User PIN", 0, after.failedUserPinAttempts)
+            assertEquals(0, after.failedSoPinAttempts)
+            assertEquals("a failure was counted against the User PIN", 0, after.failedUserPinAttempts)
             assertStoredPinsUnchanged(after)
         }
     }
@@ -126,7 +120,9 @@ class ExistingInstallUpgradeTest {
             assertEquals("only the vault's counter leaves the PIN settings", pins, settings.data.first().asMap())
             val repository = PinSettingsRepository(settings, FakeLockoutClock())
             assertStoredPinsUnchanged(repository.getSettings())
-            assertTrue(PinManager(repository, { false }).verifyUserPIN(checkNotNull(userPin.input)))
+            assertRefused(PinType.USER_PIN) {
+                PinManager(repository, { false }).verifyUserPIN(checkNotNull(userPin.input))
+            }
             assertEquals(1, VaultKeyring(vaultDir, "xkey", SUBJECT).list().size)
             assertEquals(2, attempts.read(SUBJECT).failedAttempts)
 
@@ -268,7 +264,9 @@ class ExistingInstallPinFileTest {
         assertTrue("the SO PIN is no longer set", stored.soPinSet)
         assertTrue("the User PIN is no longer set", stored.userPinSet)
         assertStoredPinsUnchanged(stored)
-        assertTrue(PinManager(repository, { false }).verifyUserPIN(checkNotNull(userPin.input)))
+        assertRefused(PinType.USER_PIN) {
+            PinManager(repository, { false }).verifyUserPIN(checkNotNull(userPin.input))
+        }
     }
 }
 
@@ -285,6 +283,17 @@ private suspend fun writeEarlierPins(settings: DataStore<Preferences>) {
         it[stringPreferencesKey("user_pin_hash_base64")] = base64(userPin.tag)
         it[stringPreferencesKey("user_pin_salt_base64")] = base64(userPin.salt)
     }
+}
+
+/** Runs [verify], which has to refuse the PIN of [pinType] because its hash has no record. */
+private suspend fun assertRefused(pinType: PinType, verify: suspend () -> Boolean) {
+    try {
+        verify()
+    } catch (refusal: PinWithoutRecordException) {
+        assertEquals(pinType, refusal.pinType)
+        return
+    }
+    fail("a $pinType without a record verified")
 }
 
 private fun assertStoredPinsUnchanged(after: PinSettingsData) {

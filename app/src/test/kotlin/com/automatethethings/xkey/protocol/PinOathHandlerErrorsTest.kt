@@ -29,6 +29,7 @@ import com.automatethethings.xkey.pin.ApprovedPbkdf2
 import com.automatethethings.xkey.pin.LockoutStatus
 import com.automatethethings.xkey.pin.PinHasher
 import com.automatethethings.xkey.pin.PinLockedException
+import com.automatethethings.xkey.pin.PinLockout
 import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
@@ -370,8 +371,9 @@ class PinOathHandlerErrorsTest {
     fun `a wrong PIN still returns PIN_INCORRECT and counts a failed attempt`() = runTest {
         useRealPinManager(
             PinSettingsData(
-                soPinSet = true, soPinHashBase64 = HASH, soPinSaltBase64 = SALT,
-                userPinSet = true, userPinHashBase64 = HASH, userPinSaltBase64 = SALT
+                soPinSet = true, soPinHashBase64 = HASH, soPinSaltBase64 = SALT, soPinDerivation = VERSION_1_RECORD,
+                userPinSet = true, userPinHashBase64 = HASH, userPinSaltBase64 = SALT,
+                userPinDerivation = VERSION_1_RECORD
             )
         )
 
@@ -408,6 +410,50 @@ class PinOathHandlerErrorsTest {
         for (response in responses) assertEquals(ErrorCodes.INTERNAL_ERROR, errorCode(response))
         assertEquals(before, pinSettings)
         verify(exactly = 0) { PinHasher.verifyPin(any(), any(), any()) }
+    }
+
+    /** Both PINs as an earlier version of the app stored them, with no record. */
+    private val withoutRecord = PinSettingsData(
+        soPinSet = true, soPinHashBase64 = HASH, soPinSaltBase64 = SALT,
+        userPinSet = true, userPinHashBase64 = HASH, userPinSaltBase64 = SALT,
+        failedSoPinAttempts = 1, failedUserPinAttempts = 2
+    )
+
+    @Test
+    fun `a PIN without a record returns INTERNAL_ERROR and counts nothing`() = runTest {
+        useRealPinManager(withoutRecord)
+
+        for (pin in listOf("correct-pin", "wrong-pin")) {
+            val responses = listOf(
+                call(MethodNames.LOCAL_PIN_VERIFY, """{"pin":"$pin","pinType":"USER_PIN"}"""),
+                call(MethodNames.LOCAL_PIN_VERIFY, """{"pin":"$pin","pinType":"SO_PIN"}"""),
+                call(MethodNames.LOCAL_PIN_CHANGE, """{"pinType":"USER_PIN","currentPin":"$pin","newPin":"654321"}"""),
+                call(MethodNames.LOCAL_PIN_CHANGE, """{"pinType":"SO_PIN","currentPin":"$pin","newPin":"654321"}"""),
+                call(MethodNames.LOCAL_PIN_SET, """{"pinType":"SO_PIN","currentPin":"$pin","newPin":"654321"}"""),
+                call(MethodNames.LOCAL_PIN_SET, """{"pinType":"USER_PIN","soPin":"$pin","newPin":"654321"}"""),
+                call(MethodNames.LOCAL_PIN_RESET_LOCKOUT, """{"soPin":"$pin"}""")
+            )
+
+            for (response in responses) assertEquals(pin, ErrorCodes.INTERNAL_ERROR, errorCode(response))
+        }
+        assertEquals(withoutRecord, pinSettings)
+        verify(exactly = 0) { PinHasher.verifyPin(any(), any(), any()) }
+    }
+
+    @Test
+    fun `a locked PIN without a record answers as a locked PIN`() = runTest {
+        useRealPinManager(
+            withoutRecord.copy(
+                failedSoPinAttempts = PinLockout.PERMANENT_BLOCK_ATTEMPTS,
+                failedUserPinAttempts = PinLockout.PERMANENT_BLOCK_ATTEMPTS
+            )
+        )
+
+        for (pinType in listOf("USER_PIN", "SO_PIN")) {
+            val response = call(MethodNames.LOCAL_PIN_VERIFY, """{"pin":"correct-pin","pinType":"$pinType"}""")
+
+            assertEquals(pinType, ErrorCodes.PIN_LOCKED, errorCode(response))
+        }
     }
 
     // -----------------------------------------------------------------
@@ -469,5 +515,9 @@ class PinOathHandlerErrorsTest {
         const val HASH = "AAAA"
         const val SALT = "AAAA"
         const val PEER = "aa01"
+
+        /** A version 1 record with the salt of 16 zero bytes. */
+        const val VERSION_1_RECORD = """{"version":1,"algorithm":"Argon2id","salt":"AAAAAAAAAAAAAAAAAAAAAA==",""" +
+            """"time":3,"memory_kib":65536,"threads":4,"key_length":32}"""
     }
 }

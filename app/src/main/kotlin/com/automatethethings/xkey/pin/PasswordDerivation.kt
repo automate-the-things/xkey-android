@@ -173,7 +173,7 @@ internal class PasswordKeyParams(
          */
         fun create(version: Int): PasswordKeyParams = ofVersion(version, PinHasher.generateSalt())
 
-        /** The version 1 record with [salt]: the derivation of a PIN hash stored without a record. */
+        /** The version 1 record with [salt]. The app makes its own records with [create]. */
         fun version1(salt: ByteArray): PasswordKeyParams = ofVersion(ARGON2ID_VERSION, salt)
 
         /**
