@@ -44,23 +44,37 @@ internal class DnsMessage private constructor(
     /**
      * The response code; 0 is "no error" and [RCODE_NAME_ERROR] an unknown name.
      * The header holds its lower four bits and the OPT record the upper eight
-     * (RFC 6891 Section 6.1.3), so all records of the message are read for it.
+     * (RFC 6891 Section 6.1.3), so all records of the message are read for it,
+     * once. A malformed message fails each time this is read.
      */
-    val rcode: Int get() = (extendedRcode() shl 4) or (flags and 0x000F)
+    val rcode: Int by lazy(LazyThreadSafetyMode.NONE) { (extendedRcode() shl 4) or (flags and 0x000F) }
+
+    private val sections: Sections by lazy(LazyThreadSafetyMode.NONE) { readSections() }
 
     /** Whether the server states that it validated the answer with DNSSEC. */
     val isAuthenticated: Boolean get() = (flags and FLAG_AD) != 0
 
     val isTruncated: Boolean get() = (flags and FLAG_TC) != 0
 
-    /** A resource record located in a DNS message, with its RDATA left in place. */
+    /**
+     * A resource record located in a DNS message, with its RDATA left in place.
+     * [cnameTarget] is the name a CNAME points at, null for any other type.
+     */
     private data class ResourceRecord(
         val owner: String,
         val type: Int,
         val rrClass: Int,
         val ttlStart: Int,
         val rdataStart: Int,
-        val rdLength: Int
+        val rdLength: Int,
+        val cnameTarget: String?
+    )
+
+    /** The records of a DNS message by section. */
+    private class Sections(
+        val answers: List<ResourceRecord>,
+        val authority: List<ResourceRecord>,
+        val additional: List<ResourceRecord>
     )
 
     /** The question section of a DNS message. */
@@ -88,7 +102,7 @@ internal class DnsMessage private constructor(
      */
     fun records(type: DnsRecordType): List<ByteArray> {
         checkQuestion()
-        val answers = readAnswers()
+        val answers = sections.answers
         val owners = resolveOwnerNames(answers, readQuestion(query).qname)
         return answers.filter { it.type == type.code }.map { answer ->
             if (answer.rrClass != CLASS_IN) {
@@ -101,7 +115,12 @@ internal class DnsMessage private constructor(
         }
     }
 
-    private fun readAnswers(): List<ResourceRecord> = readRecords(answersStart(), readU16(response, 6)).first
+    private fun readSections(): Sections {
+        val (answers, authorityStart) = readRecords(answersStart(), readU16(response, 6))
+        val (authority, additionalStart) = readRecords(authorityStart, readU16(response, 8))
+        val (additional, _) = readRecords(additionalStart, readU16(response, 10))
+        return Sections(answers, authority, additional)
+    }
 
     private fun answersStart(): Int {
         var offset = HEADER_SIZE
@@ -120,16 +139,30 @@ internal class DnsMessage private constructor(
                 throw DnsMessageException("truncated DNS answer record")
             }
             offset = rdataStart + rdLength
+            val type = readU16(response, afterName)
             ResourceRecord(
                 owner = owner,
-                type = readU16(response, afterName),
+                type = type,
                 rrClass = readU16(response, afterName + 2),
                 ttlStart = afterName + 4,
                 rdataStart = rdataStart,
-                rdLength = rdLength
+                rdLength = rdLength,
+                cnameTarget = if (type == TYPE_CNAME) readCnameTarget(rdataStart, rdLength) else null
             )
         }
         return Pair(records, offset)
+    }
+
+    /**
+     * Reads the name a CNAME points at. It must fill the record's data: a longer
+     * name would take its rest from what follows the record.
+     */
+    private fun readCnameTarget(rdataStart: Int, rdLength: Int): String {
+        val (target, end) = readName(response, rdataStart)
+        if (end != rdataStart + rdLength) {
+            throw DnsMessageException("CNAME does not end with its record data")
+        }
+        return target
     }
 
     /**
@@ -140,13 +173,10 @@ internal class DnsMessage private constructor(
     private fun extendedRcode(): Int {
         // An error can come without the question; an answer cannot.
         if ((flags and 0x000F) == 0) checkQuestionCount()
-        val sectionsBefore = readU16(response, 6) + readU16(response, 8)
-        val (before, additionalStart) = readRecords(answersStart(), sectionsBefore)
-        val (additional, _) = readRecords(additionalStart, readU16(response, 10))
-        if (before.any { it.type == TYPE_OPT }) {
+        if ((sections.answers + sections.authority).any { it.type == TYPE_OPT }) {
             throw DnsMessageException("OPT record outside of the additional section")
         }
-        val options = additional.filter { it.type == TYPE_OPT }
+        val options = sections.additional.filter { it.type == TYPE_OPT }
         if (options.size > 1) throw DnsMessageException("more than one OPT record")
         val opt = options.singleOrNull() ?: return 0
         if (opt.owner.isNotEmpty()) throw DnsMessageException("OPT record with a name")
@@ -157,24 +187,17 @@ internal class DnsMessage private constructor(
      * Returns the owner names a record of the answer may legitimately carry:
      * the queried name plus any canonical name reachable from it through CNAMEs
      * in the same answer section (RFC 1034 Section 3.6.2). The chain is
-     * depth-limited. Every CNAME is read, and its name must fill the record's
-     * data: a longer name would take its rest from the record that follows.
+     * depth-limited.
      */
     private fun resolveOwnerNames(answers: List<ResourceRecord>, qname: String): Set<String> {
-        val targets = answers.filter { it.type == TYPE_CNAME }.associateWith { cname ->
-            val (target, end) = readName(response, cname.rdataStart)
-            if (end != cname.rdataStart + cname.rdLength) {
-                throw DnsMessageException("CNAME does not end with its record data")
-            }
-            target
-        }
         val owners = linkedSetOf(qname)
         var depth = 0
         var extended = true
         while (extended && depth++ < MAX_CNAME_DEPTH) {
             extended = false
-            for ((cname, target) in targets) {
-                if (cname.rrClass != CLASS_IN || cname.owner !in owners) continue
+            for (answer in answers) {
+                val target = answer.cnameTarget ?: continue
+                if (answer.rrClass != CLASS_IN || answer.owner !in owners) continue
                 if (owners.add(target)) extended = true
             }
         }

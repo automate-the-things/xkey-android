@@ -18,6 +18,7 @@ import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.math.BigInteger
 import java.net.InetAddress
@@ -463,6 +464,103 @@ class EncryptedDnsTest {
         cases.forEach { (case, respond) -> assertCannotBeUsed(case, respond) }
     }
 
+    private enum class Section { ANSWER, AUTHORITY, ADDITIONAL }
+
+    /** A reply with the address of [owner] in the answer, [cname] in [section] and an OPT record at the end. */
+    private fun replyWithCname(query: ByteArray, section: Section, cname: DnsAnswer, owner: String): ByteArray {
+        val type = DnsWire.queriedType(query)
+        val address = DnsAnswer("$owner.", type, ByteArray(if (type == DnsWire.TYPE_A) 4 else 16) { 9 })
+        if (section == Section.ANSWER) {
+            return DnsWire.replyTo(query, listOf(cname, address), additional = listOf(DnsWire.opt()))
+        }
+        val record = ByteArrayOutputStream().apply {
+            write(DnsWire.encodeName(cname.owner))
+            writeU16(cname.type)
+            writeU16(cname.rrClass)
+            repeat(2) { writeU16(0) } // TTL
+            writeU16(cname.rdata.size)
+            write(cname.rdata)
+        }.toByteArray()
+        val reply = DnsWire.replyTo(query, listOf(address), additional = listOf(record, DnsWire.opt()))
+        if (section == Section.AUTHORITY) {
+            reply[AUTHORITY_COUNT] = 1
+            reply[ADDITIONAL_COUNT] = 1
+        }
+        return reply
+    }
+
+    /** The answer has the address of the queried name itself, so the CNAME alone is wrong. */
+    private fun assertCnameHasToFillItsRecord(section: Section) {
+        val name = DnsWire.encodeName("alias.example.test")
+        mapOf(
+            "two bytes after the name" to name + byteArrayOf(0, 0),
+            "one byte after the name" to name + byteArrayOf(0),
+            "a name cut short" to name.copyOf(name.size - 1),
+            "no name" to ByteArray(0)
+        ).forEach { (case, rdata) ->
+            assertCannotBeUsed("$section: $case") { query ->
+                replyWithCname(query, section, DnsAnswer("other.example.test.", DnsWire.TYPE_CNAME, rdata), HOST)
+            }
+        }
+        val server = stub { query ->
+            replyWithCname(query, section, DnsAnswer("other.example.test.", DnsWire.TYPE_CNAME, name), HOST)
+        }
+        assertEquals("$section: a CNAME that fits", 2, dns(entry(server.port)).lookup(HOST).size)
+    }
+
+    @Test
+    fun aCnameOfTheAnswerSectionHasToFillItsRecord() = assertCnameHasToFillItsRecord(Section.ANSWER)
+
+    @Test
+    fun aCnameOfTheAuthoritySectionHasToFillItsRecord() = assertCnameHasToFillItsRecord(Section.AUTHORITY)
+
+    @Test
+    fun aCnameOfTheAdditionalSectionHasToFillItsRecord() = assertCnameHasToFillItsRecord(Section.ADDITIONAL)
+
+    @Test
+    fun onlyACnameOfTheAnswerSectionGivesAnotherOwner() {
+        val alias = "alias.example.test"
+        fun reply(query: ByteArray, section: Section) = replyWithCname(
+            query, section, DnsAnswer("$HOST.", DnsWire.TYPE_CNAME, DnsWire.encodeName(alias)), owner = alias
+        )
+        val server = stub { query -> reply(query, Section.ANSWER) }
+        assertEquals(2, dns(entry(server.port)).lookup(HOST).size)
+        listOf(Section.AUTHORITY, Section.ADDITIONAL).forEach { section ->
+            assertCannotBeUsed("$section") { query -> reply(query, section) }
+        }
+    }
+
+    // ------------------------------------------------------ the response code
+
+    /** The bytes change after the first reading, so a second look at the records would show. */
+    @Test
+    fun theRecordsAreReadOnceForTheResponseCode() {
+        val query = DnsMessage.query(HOST, DnsRecordType.A, dnssecOk = false, hideClientSubnet = true)
+        val address = DnsAnswer("$HOST.", DnsWire.TYPE_A, ByteArray(4) { 9 })
+        mapOf(0 to 0, 1 to 16).forEach { (extended, code) ->
+            val response = DnsWire.replyTo(query, listOf(address), additional = listOf(DnsWire.opt(extended)))
+            val message = DnsMessage.open(response, query)
+            assertEquals(code, message.rcode)
+            response.fill(0xFF.toByte(), fromIndex = DnsMessage.HEADER_SIZE)
+            repeat(3) { assertEquals(code, message.rcode) }
+        }
+    }
+
+    @Test
+    fun aMalformedMessageFailsWhenItsResponseCodeIsRead() {
+        val query = DnsMessage.query(HOST, DnsRecordType.A, dnssecOk = false, hideClientSubnet = true)
+        val address = DnsAnswer("$HOST.", DnsWire.TYPE_A, ByteArray(4) { 9 })
+        listOf(
+            DnsWire.replyTo(query, listOf(address), answerCount = 2),
+            DnsWire.replyTo(query, listOf(address), questionCount = 0),
+            DnsWire.replyTo(query, listOf(address), additional = listOf(DnsWire.opt(), DnsWire.opt()))
+        ).forEach { response ->
+            val message = DnsMessage.open(response, query)
+            assertFalse(message.isTruncated)
+            repeat(2) { assertThrows(DnsMessageException::class.java) { message.rcode } }
+        }
+    }
+
     @Test
     fun aCnameWithoutAnAddressIsAnUnknownName() {
         val server = stub { query ->
@@ -727,5 +825,9 @@ class EncryptedDnsTest {
         const val HOST = "kms.example.test"
         const val SEED = 860L
         const val CHANGED_ANSWERS = 150
+
+        /** The low bytes of NSCOUNT and ARCOUNT in the header. */
+        const val AUTHORITY_COUNT = 9
+        const val ADDITIONAL_COUNT = 11
     }
 }
