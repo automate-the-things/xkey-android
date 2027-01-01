@@ -1,4 +1,7 @@
-# codeql-template: v1.6 — CodeQL on main, in the merge queue and weekly, never on a pull request.
+# codeql-template: v1.7 — CodeQL on main, in the merge queue and weekly, never on a pull request.
+# v1.7 (2027-01-01): the c-cpp job fails when its database does not hold every
+# C file of the app, or when a file was not compiled for every ABI
+# (scripts/codeql-sources.sh, after Analyze). The other languages are unchanged.
 # v1.6 (2027-01-01): github/codeql-action v3.38.3 -> v3.39.7.
 # v1.5 (2026-12-31): c-cpp joins the matrix with a manual build of the app's
 # native code. Both manual builds take the Android SDK, the NDK and CMake from
@@ -132,9 +135,18 @@ jobs:
         run: ./gradlew --no-daemon --no-build-cache --no-configuration-cache --rerun-tasks :app:externalNativeBuildDebug
 
       - name: Analyze
+        id: analyze   # v1.7: its db-locations names the database
         uses: github/codeql-action/analyze@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
         with:
           category: /language:${{ matrix.language }}
+
+      # CUSTOMIZE (per repository), v1.7: a build that succeeds does not show
+      # that CodeQL saw each compiler call.
+      - name: Check that the database holds every C file
+        if: matrix.language == 'c-cpp'
+        env:
+          DATABASE: ${{ fromJSON(steps.analyze.outputs.db-locations).cpp }}
+        run: scripts/codeql-sources.sh "$DATABASE" app/build/cxx
 
   # v1.1 (ci-template v1.81): the workflow's ONE failure issue, opened or
   # updated by a failed weekly run and closed by a green one; never on a
