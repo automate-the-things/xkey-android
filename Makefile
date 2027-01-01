@@ -49,6 +49,13 @@ GOXKEY_DIR ?= $(CURDIR)/../go-xkey
 ifeq ($(origin GOXKEY_DIR),command line)
 override GOXKEY_DIR := $(value GOXKEY_DIR)
 endif
+# The same for the go-xkms checkout of webauthn-test. Without one on the
+# command line, scripts/webauthn-backend.sh reads the environment's or takes its
+# own default.
+ifeq ($(origin GOXKMS_DIR),command line)
+override GOXKMS_DIR := $(value GOXKMS_DIR)
+export GOXKMS_DIR
+endif
 # Recipes read the checkout path as $$GOXKEY_DIR, a quoted shell variable, never as
 # $(GOXKEY_DIR) pasted into recipe text: see goxkey-layout.
 export GOXKEY_DIR
@@ -304,7 +311,7 @@ codeql-sources-test: ## Test that scripts/codeql-sources.sh refuses a CodeQL dat
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
 	./scripts/fetch-test.sh
 
-e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both, running each against the go-xkey checkout next to the repository and a GOXKEY_DIR override, the setup targets against a stubbed Gradle and adb under -j, with a GOXKEY_DIR holding shell syntax, and without a checkout, webauthn-backend.sh's go-xkms checkout, and that make help lists every described target (bash, offline)
+e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both, running each against the go-xkey checkout next to the repository and a GOXKEY_DIR override, the setup targets against a stubbed Gradle and adb under -j, with a GOXKEY_DIR holding shell syntax, and without a checkout, webauthn-backend.sh's go-xkms checkout, also through webauthn-test, and that make help lists every described target (bash, offline)
 	./scripts/e2eprobe-args-test.sh
 
 apt-retry-test: ## Test that every Dockerfile stage running apt-get has build/docker/devcontainer/apt-retries.conf, and that apt-get update with it recovers from HTTP 500s of a loopback stub mirror and still fails on one that always fails (bash, apt-get, java; offline, unprivileged)

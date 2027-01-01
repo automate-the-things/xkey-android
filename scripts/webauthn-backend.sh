@@ -5,14 +5,16 @@
 # Runs the go-xkms WebAuthn RP for E2E tests, reachable on the device via adb reverse at http://localhost. Usage: scripts/webauthn-backend.sh start|stop|status|provider
 set -euo pipefail
 
-APP_DIR="$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The x keeps a line feed at the end of the folder's name, which $(...) drops.
+APP_DIR="$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P && printf x)"
+APP_DIR="${APP_DIR%?x}"
 # The default is the checkout next to this repository, wherever the caller is.
 GOXKMS_DIR="${GOXKMS_DIR:-$APP_DIR/../go-xkms}"
 # A relative path starts at the caller's directory: anchored there, a cd into
 # it reads no leading '-' as an option and looks nothing up in CDPATH.
 case $GOXKMS_DIR in
     /*) ;;
-    *)  GOXKMS_DIR="$PWD/$GOXKMS_DIR" ;;
+    *)  caller_dir="$(pwd -P && printf x)" && GOXKMS_DIR="${caller_dir%?x}/$GOXKMS_DIR" ;;
 esac
 PORT="${WEBAUTHN_PORT:-18443}"
 ADB="${ADB:-$HOME/Android/Sdk/platform-tools/adb}"
