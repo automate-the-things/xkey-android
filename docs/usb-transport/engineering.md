@@ -106,7 +106,7 @@ record any difference in the results.
    make e2e-device-usb
    ```
    It needs no desktop checkout (`make e2e-setup-usb` does the same after
-   checking a go-xkey checkout at `GOXKMS`). It builds and installs both APKs
+   checking a go-xkey checkout at `GOXKEY_DIR`). It builds and installs both APKs
    and runs `NativeUsbSettingEnabler`, which turns on Native USB Mode through
    `UsbHsmSettingsRepository.setNativeUsbEnabled` (an audited write) and, for
    the run, sets the user verification policy to `DISABLED` and the attestation
