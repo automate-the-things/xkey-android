@@ -96,6 +96,12 @@ class XKeyTestRunner : AndroidJUnitRunner() {
         super.onCreate(arguments)
     }
 
+    /** In its onCreate the app decides about its seal, by the settings it had before the run. */
+    override fun callApplicationOnCreate(app: Application) {
+        super.callApplicationOnCreate(app)
+        appContext.started()
+    }
+
     override fun onStart() {
         runCatching { prepareDevice() }
             .onFailure { Log.w(TAG, "could not prepare the device; tests run as it is", it) }
