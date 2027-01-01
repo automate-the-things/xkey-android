@@ -381,8 +381,10 @@ class GattServerTrustedComputingTest {
             call("performPostPairingEnrollment", keyHex, NAME, getField<NoiseSession>("noiseSession"))
         }
         try {
-            answerUpToTheQuote(desktop, { reassemble(fragments) }) { settings.set(atStart.copy(tpmCertificateDays = 30)) }
-            ThreadWait.until("both certificates are issued") { profiles.size == 2 }
+            val asked = answerUpToTheQuote(desktop, { reassemble(fragments) }) {
+                settings.set(atStart.copy(tpmCertificateDays = 30))
+            }
+            ThreadWait.until("the certificates are sent to the desktop") { reassemble(fragments).size > asked }
         } finally {
             enrollment.cancelAndJoin()
         }

@@ -1146,7 +1146,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         // Connection status
         updateConnectionStatus()
 
-        // IDevID certificate status
+        // Status of the device identity certificate (LDevID) this phone issued
         updateIdentityCard(d)
 
         // Attestation status
