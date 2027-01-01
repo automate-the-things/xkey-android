@@ -502,6 +502,28 @@ class EnterprisePolicyStoreTest {
     }
 
     @Test
+    fun `stores with different prefixes keep to their own keys`() {
+        val otherPrefix = "xkey_other_policy_store."
+        val otherFile = File(temp.newFolder("other"), EnterprisePolicyStore.FILE_NAME)
+        fun otherStore() = EnterprisePolicyStore(otherFile, clock, sink, otherPrefix)
+        fun otherKeys() = FakeAndroidKeyStore.keys.keys.filter { it.startsWith(otherPrefix) }.toSet()
+
+        store().applyNow(sign(payload(3), soKey))
+        assertEquals(EffectivePolicy.None, otherStore().effectivePolicy.value)
+
+        otherStore().applyNow(sign(payload(7), soKey))
+        otherStore().applyNow(sign(payload(8), soKey))
+        assertEquals(setOf(alias(1)), storeKeys())
+        assertEquals(setOf(otherPrefix + 2), otherKeys())
+        assertEquals(3L, store().serialInForce())
+
+        store().applyNow(sign(payload(4), soKey))
+        assertEquals(setOf(alias(2)), storeKeys())
+        assertEquals(setOf(otherPrefix + 2), otherKeys())
+        assertEquals(8L, otherStore().serialInForce())
+    }
+
+    @Test
     fun `an older sealed copy written back after a later apply is refused`() {
         val store = store()
         store.applyNow(sign(payload(3), soKey))

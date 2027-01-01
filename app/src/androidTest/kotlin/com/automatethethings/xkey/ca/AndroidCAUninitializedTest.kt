@@ -124,7 +124,7 @@ class AndroidCAUninitializedTest {
     @Test
     fun aRootKeyWithoutAStoredCertificateStillCountsAsNotGenerated() = runBlocking {
         val generated = ca.generateRootCA(CASubject(cn = "xKey Reset Probe Root"))
-        CaTestSupport.assumeCaGenerated(generated, "Root CA generation")
+        CaTestSupport.requireCaGenerated(generated, "Root CA generation")
         assertTrue(ca.isRootCAGenerated())
 
         // reset() drops both the Keystore entries and the stored certificates.

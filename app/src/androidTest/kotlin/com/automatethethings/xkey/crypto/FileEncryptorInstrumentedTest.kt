@@ -46,9 +46,10 @@ import java.security.SecureRandom
  * paths a trust boundary needs: an unknown recipient key, a foreign key, a bad
  * version byte and a truncated header.
  *
- * All keys use a per-run id and are deleted in `@After`, including any ephemeral
- * `xkey_key_ephemeral_*` alias a failed run leaves behind (the production code
- * must leave none: [encryptForRecipientDeletesItsEphemeralKey]).
+ * All keys use a per-run id and are deleted in `@After`. So is an ephemeral key
+ * an encryption of this test left behind (the production code must leave none:
+ * [encryptForRecipientDeletesItsEphemeralKey]); it is known by its public key,
+ * which the header of the encrypted output holds.
  */
 @RunWith(AndroidJUnit4::class)
 class FileEncryptorInstrumentedTest {
@@ -61,8 +62,8 @@ class FileEncryptorInstrumentedTest {
     private lateinit var encryptor: FileEncryptor
     private lateinit var recipientPublicKeyDer: ByteArray
 
-    /** Ephemeral aliases that already existed, so teardown only removes ours. */
-    private lateinit var preExistingEphemerals: Set<String>
+    /** The ephemeral public keys (DER) of the encryptions this test ran. */
+    private val ownEphemeralKeys = mutableListOf<ByteArray>()
 
     private val versionSize = 1
     private val lengthPrefixSize = 2
@@ -80,7 +81,6 @@ class FileEncryptorInstrumentedTest {
                 keystoreManager
             )
         )
-        preExistingEphemerals = ephemeralAliases()
 
         keystoreManager.generateKeyForAlgorithm(
             keyId = recipientKeyId,
@@ -98,7 +98,7 @@ class FileEncryptorInstrumentedTest {
         keystoreManager.deleteGeneralKey(recipientKeyId)
         keystoreManager.deleteGeneralKey(foreignKeyId)
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ephemeralAliases() - preExistingEphemerals).forEach { keyStore.deleteEntry(it) }
+        ownEphemeralAliases().forEach { keyStore.deleteEntry(it) }
 
         // KeystoreManager audit-logs key creation/deletion; drop those rows too.
         val dao = XKeyDatabase.getInstance(
@@ -109,16 +109,31 @@ class FileEncryptorInstrumentedTest {
         Unit
     }
 
-    private fun ephemeralAliases(): Set<String> =
-        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            .aliases().toList()
-            .filter { it.startsWith("xkey_key_ephemeral_") }
-            .toSet()
+    /** The Keystore aliases that hold an ephemeral key of this test's own encryptions. */
+    private fun ownEphemeralAliases(): Set<String> {
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        return keyStore.aliases().toList().filter { alias ->
+            val publicKey = keyStore.getCertificate(alias)?.publicKey?.encoded
+            ownEphemeralKeys.any { it.contentEquals(publicKey) }
+        }.toSet()
+    }
 
     private fun encrypt(plaintext: ByteArray): ByteArray = runBlocking {
         val out = ByteArrayOutputStream()
-        encryptor.encryptForRecipient(recipientPublicKeyDer, ByteArrayInputStream(plaintext), out)
+        try {
+            encryptor.encryptForRecipient(recipientPublicKeyDer, ByteArrayInputStream(plaintext), out)
+        } finally {
+            ephemeralKeyIn(out.toByteArray())?.let(ownEphemeralKeys::add)
+        }
         out.toByteArray()
+    }
+
+    /** The ephemeral public key in the header of [encrypted], or null when the header is not complete. */
+    private fun ephemeralKeyIn(encrypted: ByteArray): ByteArray? {
+        val start = versionSize + lengthPrefixSize
+        if (encrypted.size < start) return null
+        val length = ((encrypted[1].toInt() and 0xFF) shl 8) or (encrypted[2].toInt() and 0xFF)
+        return if (encrypted.size < start + length) null else encrypted.copyOfRange(start, start + length)
     }
 
     private fun decrypt(keyId: String, ciphertext: ByteArray): ByteArray = runBlocking {
@@ -257,10 +272,9 @@ class FileEncryptorInstrumentedTest {
     /** Encryption deletes the ephemeral agreement key it generated: no `xkey_key_ephemeral_*` alias is left behind. */
     @Test
     fun encryptForRecipientDeletesItsEphemeralKey() {
-        val before = ephemeralAliases()
-
         encrypt("payload".toByteArray())
 
-        assertEquals("no ephemeral key may survive encryption", before, ephemeralAliases())
+        assertEquals("the header must hold the ephemeral key", 1, ownEphemeralKeys.size)
+        assertEquals("no ephemeral key may survive encryption", emptySet<String>(), ownEphemeralAliases())
     }
 }
