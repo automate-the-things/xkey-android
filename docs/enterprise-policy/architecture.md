@@ -131,7 +131,10 @@ wizard run per machine.
   checked when the policy was accepted and the seal protects the record since.
 - **Unreadable store.** A stored policy that cannot be read counts as in force
   with the strictest values, not as absent. New policies are refused
-  `STORE_UNREADABLE`.
+  `STORE_UNREADABLE`. The store is read again at each later use until a read
+  succeeds, so a Keystore that failed once does not lock a phone, with or
+  without a policy, until the app restarts. A damaged record fails every read
+  and stays refused.
 - **Removal.** Only by wiping the app (clear data or uninstall), which also
   destroys every Keystore key the app holds. A user cannot drop to personal
   mode and keep the keys, which is stronger than the desktop, where deleting

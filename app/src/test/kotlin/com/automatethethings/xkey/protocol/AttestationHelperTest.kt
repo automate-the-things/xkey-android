@@ -23,8 +23,13 @@ import com.automatethethings.xkey.ble.EnrolledDesktop
 import com.automatethethings.xkey.ble.EnrolledDesktop.Companion.EARLIER_CHECK
 import com.automatethethings.xkey.ble.EnrollmentRequester
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.enterprise.ApplyResult
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
+import com.automatethethings.xkey.enterprise.PolicySourceKind
+import com.automatethethings.xkey.enterprise.PolicyTestSigner
 import com.automatethethings.xkey.enterprise.appliedPolicy
 import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.enterprise.noEnterprisePolicy
@@ -47,6 +52,7 @@ import io.mockk.spyk
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import org.json.JSONObject
@@ -61,6 +67,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLog
+import java.io.File
 import java.io.IOException
 import java.util.Base64
 
@@ -696,6 +703,75 @@ class AttestationHelperTest {
             assertBankAccepted("no policy", desktop, "sha256", helper)
         } finally {
             FakeAndroidKeyStore.clear()
+        }
+    }
+
+    /**
+     * Runs [test] with the check the app builds, over the policy store the app
+     * opens, for a desktop of each SHA-2 bank. Nothing is stubbed.
+     */
+    private fun withTheAppsOwnCheck(test: (context: Context, desktopOf: (String) -> EnrolledDesktop) -> Unit) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        FakeAndroidKeyStore.install()
+        FakeAndroidKeyStore.clear()
+        EnterprisePolicyStoreHolder.resetForTest()
+        try {
+            test(context) { bank ->
+                EnrolledDesktop(
+                    PEER,
+                    tpm = EnrolledDesktop.tpmQuoting(bank),
+                    paired = PairedDeviceRepository(context),
+                    enrolled = EnrolledDeviceRepository(context)
+                ).apply {
+                    enroll()
+                    recordCheck()
+                }
+            }
+        } finally {
+            EnterprisePolicyStoreHolder.resetForTest()
+            FakeAndroidKeyStore.clear()
+        }
+    }
+
+    @Test
+    fun `on a phone that never stored a policy the app's own check accepts each SHA-2 bank`() {
+        withTheAppsOwnCheck { context, desktopOf ->
+            assertEquals(EffectivePolicy.None, runBlocking { enterprisePolicyFlow(context).first() })
+
+            listOf("sha256", "sha384", "sha512").forEach { bank ->
+                assertBankAccepted(bank, desktopOf(bank), bank, AttestationHelper(context))
+            }
+        }
+    }
+
+    @Test
+    fun `with a stored policy that does not open the app's own check accepts no bank`() {
+        withTheAppsOwnCheck { context, desktopOf ->
+            val key = PolicyTestSigner.p256()
+            val payload = PolicyTestSigner.payload(serial = 1, expires = "2099-01-01T00:00:00Z")
+            val applied = runBlocking {
+                EnterprisePolicyStoreHolder.get(context).applyPolicy(
+                    PolicyTestSigner.sign(payload, key),
+                    PolicySourceKind.USER_IMPORT,
+                    managedPin = null,
+                    offeredKey = PolicyTestSigner.spki(key)
+                )
+            }
+            assertTrue("$applied", applied is ApplyResult.Applied)
+            assertBankAccepted("the policy opens", desktopOf("sha256"), "sha256", AttestationHelper(context))
+
+            val record = File(context.filesDir, EnterprisePolicyStore.FILE_NAME)
+            record.writeBytes(record.readBytes().also { it[it.size - 1] = (it[it.size - 1] + 1).toByte() })
+            EnterprisePolicyStoreHolder.resetForTest()
+
+            listOf("sha256", "sha384", "sha512").forEach { bank ->
+                assertBankRefused(
+                    bank,
+                    desktopOf(bank),
+                    "quote bank $bank is not allowed: the policy cannot be read, so no bank is",
+                    AttestationHelper(context)
+                )
+            }
         }
     }
 

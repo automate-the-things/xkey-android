@@ -718,7 +718,7 @@ class EnterprisePolicyStoreTest {
     }
 
     /** An AndroidKeyStore whose every call, or only its load when [failOnLoad], throws a [ProviderException]. */
-    private class ThrowingKeystoreProvider(failOnLoad: Boolean) : Provider("AndroidKeyStore", 1.0, "throws") {
+    internal class ThrowingKeystoreProvider(failOnLoad: Boolean) : Provider("AndroidKeyStore", 1.0, "throws") {
         init {
             val provider = this
             putService(

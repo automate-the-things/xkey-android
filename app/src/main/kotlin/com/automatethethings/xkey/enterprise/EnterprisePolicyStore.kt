@@ -149,8 +149,12 @@ class EnterprisePolicyStore internal constructor(
 
     /** Shared by every store on this file, so one apply at a time reads and writes it. */
     private val mutex = lockOf(file)
+    private var openedKeyStore: KeyStore? = null
+
     /** Opened on first use, inside [load], so a Keystore that fails reads as unreadable. */
-    private val keyStore: KeyStore by lazy { KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) } }
+    private val keyStore: KeyStore
+        get() = openedKeyStore
+            ?: KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }.also { openedKeyStore = it }
 
     private var loaded: Loaded = load()
 
@@ -163,6 +167,25 @@ class EnterprisePolicyStore internal constructor(
      * stays in force after it expires.
      */
     val effectivePolicy: StateFlow<EffectivePolicy> = state.asStateFlow()
+
+    /**
+     * Reads the record again, with the Keystore opened anew, if the last read
+     * failed: a Keystore that failed once must not leave the policy unreadable
+     * for the life of the process. A damaged record fails again and stays
+     * [EffectivePolicy.Unreadable]. Does nothing while an apply holds the
+     * lock, since an apply reads the record itself.
+     */
+    internal fun readAgainIfUnreadable() {
+        if (!mutex.tryLock()) return
+        try {
+            if (loaded != Loaded.Broken) return
+            openedKeyStore = null
+            loaded = load()
+            state.value = effectiveOf(loaded)
+        } finally {
+            mutex.unlock()
+        }
+    }
 
     /**
      * Verifies [bytes] against the stored pin and serial at the clock's now
