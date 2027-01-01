@@ -152,6 +152,11 @@ data class PhonePolicy(
      * only; [phoneTpmCertificateDays] is their number.
      */
     val phoneTpmCertificateValidity: Duration? = null,
+    /**
+     * `allowed_pcr_banks`: the PCR banks a desktop's quote may use, one or more
+     * of [PCR_BANKS]. Not set, it restricts nothing.
+     */
+    val allowedPcrBanks: Set<String>? = null,
     /** Every `lock_*` key of the payload with its value; a key absent here is not set. */
     val locks: Map<String, Boolean> = emptyMap(),
 ) {
@@ -171,6 +176,9 @@ data class PhonePolicy(
 
         /** The `vault_factor_rule` that lets only a key used with its PIN open a vault. */
         const val VAULT_FACTOR_KEY_WITH_PIN = "key_with_pin"
+
+        /** The names `allowed_pcr_banks` can hold. The SHA-1 bank has none: no policy can allow it. */
+        val PCR_BANKS: Set<String> = setOf("sha256", "sha384", "sha512")
 
         /** The most certificates `phone_vault_factor_roots` can hold. */
         private const val MAX_VAULT_FACTOR_ROOTS = 16
@@ -252,6 +260,7 @@ data class PhonePolicy(
             phoneVaultFactorRoots = fields.authorityCertificates("phone_vault_factor_roots", MAX_VAULT_FACTOR_ROOTS),
             phoneTpmCertificateValidity = fields.duration(TPM_CERTIFICATE_VALIDITY)
                 ?.also { wholeDays(it, TPM_CERTIFICATE_VALIDITY) },
+            allowedPcrBanks = allowedPcrBanks(fields),
             locks = fields.locks(),
         )
 
@@ -286,6 +295,21 @@ data class PhonePolicy(
                     throw PolicyFormatException("$key $text is not enforced by this version of the app")
                 else -> throw PolicyFormatException("$key is not $VAULT_FACTOR_ANY or $VAULT_FACTOR_KEY_WITH_PIN")
             }
+        }
+
+        /**
+         * The banks are compared as they are written. An empty list is refused:
+         * it would refuse every desktop, which is not what a list of allowed
+         * banks is for.
+         */
+        private fun allowedPcrBanks(fields: PayloadFields): Set<String>? {
+            val key = "allowed_pcr_banks"
+            val banks = fields.stringList(key) ?: return null
+            if (banks.isEmpty()) throw PolicyFormatException("$key is empty")
+            if (!PCR_BANKS.containsAll(banks)) {
+                throw PolicyFormatException("$key entry is not sha256, sha384 or sha512")
+            }
+            return banks.toSet()
         }
 
         private fun sealTimeout(fields: PayloadFields): SealTimeout? {
