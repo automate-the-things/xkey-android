@@ -11,7 +11,7 @@
  * - argon2_ctx() returns at the first thread that cannot be joined, without
  *   waiting for the others, which still use that memory and its stack. The
  *   functions between it and its threads below let it return only when every
- *   thread has ended.
+ *   thread has ended and is joined, or detached where it cannot be joined.
  */
 #include <jni.h>
 #include <pthread.h>
@@ -95,6 +95,26 @@ static void *run_worker(void *args) {
     return NULL;
 }
 
+/* The threads that the argon2_ctx() of this thread has started and not joined
+ * yet: at most XKEY_THREADS at once. argon2_ctx() starts and joins on the
+ * thread that called it, so each caller has its own list and never settles a
+ * thread of another one. */
+static __thread argon2_thread_handle_t unjoined[XKEY_THREADS];
+static __thread unsigned unjoined_count;
+
+/* Takes a handle out of the list. Answers 0 when it is not there. */
+static int take_out(argon2_thread_handle_t handle) {
+    unsigned i;
+
+    for (i = 0; i < unjoined_count; i++) {
+        if (pthread_equal(unjoined[i], handle)) {
+            unjoined[i] = unjoined[--unjoined_count];
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* The linker (--wrap, CMakeLists.txt) leads the library's calls of
  * argon2_thread_create() and argon2_thread_join() to the __wrap_ functions, and
  * the __real_ names to the functions of thread.c. Without that option the
@@ -110,6 +130,9 @@ int __wrap_argon2_thread_create(argon2_thread_handle_t *handle,
                                 argon2_thread_func_t func, void *args) {
     int result;
 
+    if (unjoined_count == XKEY_THREADS) {
+        return -1;
+    }
     pthread_mutex_lock(&workers_lock);
     worker_function = func;
     workers++;
@@ -117,6 +140,8 @@ int __wrap_argon2_thread_create(argon2_thread_handle_t *handle,
     result = __real_argon2_thread_create(handle, run_worker, args);
     if (result != 0) {
         worker_has_ended(NULL);
+    } else {
+        unjoined[unjoined_count++] = *handle;
     }
     return result;
 }
@@ -124,16 +149,37 @@ int __wrap_argon2_thread_create(argon2_thread_handle_t *handle,
 /* After an error argon2_ctx() frees what its threads use and returns, so the
  * error is reported only when none of them computes any more. This wait has no
  * time limit: a thread only computes, so it ends, and to return before it has
- * is what must not happen. */
+ * is what must not happen.
+ *
+ * argon2_ctx() then forgets the threads it has not joined, and each would keep
+ * its stack until the process ends. So they are joined here, with the one whose
+ * join failed, and detached where that fails as well. No handle is used after a
+ * join or a detach of it has succeeded: when a thread cannot be started,
+ * argon2_ctx() joins all the earlier ones whatever the answers are, also those
+ * settled here. A handle that is not in the list is one of them. */
 int __wrap_argon2_thread_join(argon2_thread_handle_t handle) {
-    int result = __real_argon2_thread_join(handle);
+    int result;
 
+    if (!take_out(handle)) {
+        return 0;
+    }
+    result = __real_argon2_thread_join(handle);
     if (result != 0) {
         pthread_mutex_lock(&workers_lock);
         while (workers != 0) {
             pthread_cond_wait(&workers_ended, &workers_lock);
         }
         pthread_mutex_unlock(&workers_lock);
+
+        for (;;) {
+            if (__real_argon2_thread_join(handle) != 0) {
+                pthread_detach(handle);
+            }
+            if (unjoined_count == 0) {
+                break;
+            }
+            handle = unjoined[--unjoined_count];
+        }
     }
     return result;
 }
