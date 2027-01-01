@@ -22,6 +22,11 @@
 # Material Components
 -keep class com.google.android.material.** { *; }
 
+# argon2_jni.c names its function after this class and method
+-keep class com.automatethethings.xkey.pin.NativeArgon2 {
+    native <methods>;
+}
+
 # Keep generic signature for type safety
 -keepattributes Signature
 
