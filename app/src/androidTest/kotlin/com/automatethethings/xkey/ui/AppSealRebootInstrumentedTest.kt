@@ -18,19 +18,18 @@ package com.automatethethings.xkey.ui
 import android.app.KeyguardManager
 import android.content.Context
 import android.os.UserManager
-import android.provider.Settings
 import android.util.Log
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
-import com.automatethethings.xkey.XKeyApplication
 import com.automatethethings.xkey.XKeyTestRunner
-import com.automatethethings.xkey.crypto.AppSealKeyring
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.AppSeal
+import com.automatethethings.xkey.lock.RunAppSeal
 import com.automatethethings.xkey.lock.SealReason
 import com.automatethethings.xkey.settings.AppLockSettingsRepository
+import com.automatethethings.xkey.settings.SettingsOwner
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -39,7 +38,6 @@ import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 
 /**
  * Seal on reboot, on an Android emulator only, in two runs with a reboot
@@ -70,10 +68,13 @@ import java.io.File
  * a run has settings of its own. Between the runs the device is unlocked with that PIN
  * ([AppSealInstrumentedTest.PIN]): the app is not direct-boot aware, so it
  * never starts before the first unlock. The second run checks the app started
- * sealed for the reboot, unseals with the PIN, then turns the setting off and
- * removes the PIN. When the unseal fails, it resets the keyring
- * ([AppSealInstrumentedTest.resetIfStillSealed]) before removing the PIN, so a
- * later run does not find the app sealed for good.
+ * sealed for the reboot, unseals with the PIN, then turns the setting off,
+ * deletes the keyring and removes the PIN.
+ *
+ * Each phase first looks whether it may run at all, and fails before it changes
+ * anything: without `settings app`; the first when the app holds a keyring, a
+ * sealed record or the setting already; the second when the keyring is not the one
+ * the first made, as its mark says ([RunAppSeal]).
  */
 @RunWith(AndroidJUnit4::class)
 class AppSealRebootInstrumentedTest {
@@ -82,34 +83,45 @@ class AppSealRebootInstrumentedTest {
     private val context: Context = instrumentation.targetContext
     private val keyguard = context.getSystemService(KeyguardManager::class.java)
     private val phase: String? = InstrumentationRegistry.getArguments().getString(PHASE_ARGUMENT)
+    private val settings by lazy { AppLockSettingsRepository(context) }
+    private val seal = RunAppSeal(context, "AppSealRebootInstrumentedTest $PHASE_BEFORE")
 
     @Test
     fun beforeRebootTurnsSealOnRebootOn() {
         assumeTrue("runs only as the before phase", phase == PHASE_BEFORE)
+        requireSettingsOfTheApp()
         assumeTrue("runs on an emulator only", AppSealInstrumentedTest.isEmulator())
         assumeFalse("a screen lock is already set; it is never replaced", keyguard?.isDeviceSecure == true)
-        shell("locksettings set-pin ${AppSealInstrumentedTest.PIN}")
-        awaitCondition("the test PIN was not set") { keyguard?.isDeviceSecure == true }
-
-        if (AppSealKeyring.installed() == null) {
-            val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
-            val dir = File(context.noBackupFilesDir, XKeyApplication.APP_SEAL_DIR)
-            AppSeal.createAtLaunch(AppSealKeyring(dir, bootCount = { bootCount }))
+        seal.requireNothingHeld()
+        check(!runBlocking { settings.getSettings() }.sealOnReboot) {
+            "The app already starts sealed. This test would turn that off, so it changed nothing"
         }
-        assertTrue("the app has no keyring", AppSealKeyring.installed() != null)
-        runBlocking { AppLockSettingsRepository(context).updateSealOnReboot(true) }
-        awaitCondition("the app did not take the setting") { AppSeal.sealOnReboot }
+        shell("locksettings set-pin ${AppSealInstrumentedTest.PIN}")
+        try {
+            awaitCondition("the test PIN was not set") { keyguard?.isDeviceSecure == true }
+            seal.create()
+            runBlocking { settings.updateSealOnReboot(true) }
+            awaitCondition("the app did not take the setting") { AppSeal.sealOnReboot }
+        } catch (e: Throwable) {
+            putBack()
+            throw e
+        }
     }
 
     @Test
     fun afterRebootTheAppStartsSealed() {
         assumeTrue("runs only as the after phase", phase == PHASE_AFTER)
+        requireSettingsOfTheApp()
         assumeTrue("runs on an emulator only", AppSealInstrumentedTest.isEmulator())
         assumeTrue(
             "the user is still locked after the reboot: unlock the device with the test PIN " +
                 "(${AppSealInstrumentedTest.PIN}) before this phase, as the procedure above says",
             context.getSystemService(UserManager::class.java)?.isUserUnlocked == true,
         )
+        check(seal.isOwn()) {
+            "The app has no keyring that the $PHASE_BEFORE phase made, so this phase changed nothing. " +
+                "Run the $PHASE_BEFORE phase first, as the procedure above says"
+        }
         XKeyTestRunner.keepAppUnlocked = false
         try {
             assertTrue("the app did not start sealed", AppSeal.isSealed)
@@ -127,16 +139,30 @@ class AppSealRebootInstrumentedTest {
                 awaitCondition("the PIN did not unseal the app", PROMPT_TIMEOUT_MS) { !AppSeal.isSealed }
             }
         } finally {
-            // Each step runs even when an earlier one fails, so the device and
-            // the app are put back as far as they can be.
-            runCatching { runBlocking { AppLockSettingsRepository(context).updateSealOnReboot(false) } }
-                .onFailure { Log.w(TAG, "could not turn seal on reboot off", it) }
             XKeyTestRunner.keepAppUnlocked = true
             runCatching { AppLock.machine.unlocked() }
-            runCatching { AppSealInstrumentedTest.resetIfStillSealed(context) }
-                .onFailure { Log.w(TAG, "could not reset the app seal", it) }
-            if (keyguard?.isDeviceSecure == true) shell("locksettings clear --old ${AppSealInstrumentedTest.PIN}")
+            putBack()
         }
+    }
+
+    private fun requireSettingsOfTheApp() {
+        val owner = InstrumentationRegistry.getArguments().getString(SettingsOwner.ARGUMENT)
+        check(SettingsOwner.of(owner) == SettingsOwner.APP) {
+            "Seal on reboot has to outlast this run, so both phases need the instrumentation argument " +
+                "-e ${SettingsOwner.ARGUMENT} app. Nothing was changed"
+        }
+    }
+
+    /**
+     * Undoes what the before phase did. Each step runs even when an earlier one
+     * fails, so the device and the app are put back as far as they can be.
+     */
+    private fun putBack() {
+        runCatching { runBlocking { settings.updateSealOnReboot(false) } }
+            .onFailure { Log.w(TAG, "could not turn seal on reboot off", it) }
+        runCatching { seal.remove() }
+            .onFailure { Log.w(TAG, "could not delete the keyring of the test", it) }
+        if (keyguard?.isDeviceSecure == true) shell("locksettings clear --old ${AppSealInstrumentedTest.PIN}")
     }
 
     private fun shell(command: String) {
