@@ -198,6 +198,14 @@ class BrowserAllowlistMatchTest {
             "fun a(info: CallingAppInfo) =\n    sp~yk(info)",
             "fun a() { b { info: CallingAppInfo -> sp~yk(info) } }",
             "fun a() { when (val info = request.callingAppInfo) { else -> sp~yk(info) } }",
+            // A return type or a header over several lines.
+            "fun a(info: CallingAppInfo): Pair<\n    CallingAppInfo,\n    Int\n> {\n return sp~yk(info) to 1\n}",
+            "fun a(info: CallingAppInfo): Pair<CallingAppInfo,\n    Int> =\n    sp~yk(info) to 1",
+            "fun a(info: CallingAppInfo):\n    Map<String, List<Int?>>? { sp~yk(info) }",
+            "fun a(info: CallingAppInfo): suspend (\n    Int\n) -> Map<*,\n    (Int) -> Unit> = { sp~yk(info) }",
+            "fun <T> a(info: CallingAppInfo): List<T>\n    where T : Any,\n          T : Comparable<T> { sp~yk(info) }",
+            "fun <T> a(info: CallingAppInfo)\n    where T : Any = sp~yk(info)",
+            "val info = SigningInfo()\nclass A(info: CallingAppInfo) :\n    B(info),\n    C by c { val spied = sp~yk(info) }",
             "class A { fun a() { val real = 1\n sp~yk(real()) }\n fun real(): CallingAppInfo = make() }",
             // Members, which count outside their block too.
             "class A { fun a() { sp~yk(real) }\n val real = Callers.listed(ORIGIN) }",
@@ -220,6 +228,10 @@ class BrowserAllowlistMatchTest {
                 "class B { val info = SigningInfo()\n fun b() { sp~yk(info) } }",
             "fun a() { val info = request.callingAppInfo\n run { val info = SigningInfo()\n" +
                 " val second = info\n sp~yk(second) } }",
+            // A function without a body ends at its own declaration.
+            "val info = SigningInfo()\ninterface A { fun a(info: CallingAppInfo): Pair<CallingAppInfo,\n    Int>\n" +
+                " fun b() { sp~yk(info) } }",
+            "val info = SigningInfo()\nabstract class A { abstract fun a(info: CallingAppInfo)\n fun b() = sp~yk(info) }",
         )
 
         val found = (forbidden + allowed).filter { guard.refuses(it.replace("~", "")) }
@@ -379,14 +391,65 @@ class BrowserAllowlistMatchTest {
 
         /** The end of the block or the expression that follows the parameters closed at [close]. */
         private fun bodyEnd(close: Int): Int {
-            val body = Regex("""\s*(?::\s*[^={}\n]*)?\s*([{=])""").matchAt(code, minOf(close + 1, code.length))
-            val start = body?.range?.last ?: return close
+            val start = endOf(BODY, headerEnd(after(close)))?.minus(1) ?: return close
             return if (code[start] == '{') closing(start) else expressionEnd(start + 1)
         }
 
+        /**
+         * The end of what stands between the parameters that end before [from]
+         * and the body: the return type or the supertypes, and a `where`
+         * clause. Without them it is [from].
+         */
+        private fun headerEnd(from: Int): Int {
+            var end = from
+            var next = endOf(HEADER, from)
+            while (next != null) {
+                end = typeEnd(next) ?: return end
+                end = endOf(DELEGATE, end) ?: end
+                end = endOf(CALL, end)?.let { after(closing(it - 1)) } ?: end
+                next = endOf(HEADER_GOES_ON, end)
+            }
+            return end
+        }
+
+        /** The end of the type that starts at [from], over line ends too, or null if no type stands there. */
+        private fun typeEnd(from: Int): Int? {
+            var next: Int? = from
+            var end = from
+            while (next != null) {
+                val start = endOf(TYPE_PREFIX, next) ?: next
+                end = if (code.getOrNull(start) == '(') {
+                    after(closing(start))
+                } else {
+                    val name = endOf(TYPE_NAME, start) ?: return null
+                    typeArgumentsEnd(name) ?: name
+                }
+                if (code.getOrNull(end) == '?') end++
+                next = endOf(TYPE_GOES_ON, end)
+            }
+            return end
+        }
+
+        /** The end of the type arguments that start at [from], or null if none stand there. */
+        private fun typeArgumentsEnd(from: Int): Int? {
+            var index = endOf(ARGUMENTS, from) ?: return null
+            while (true) {
+                endOf(ARGUMENTS_END, index)?.let { return it }
+                index = endOf(ANY_TYPE, index) ?: typeEnd(index) ?: return null
+                index = endOf(COMMA, index) ?: return endOf(ARGUMENTS_END, index)
+            }
+        }
+
+        /** The place after what [pattern] matches at [from], or null if it does not match there. */
+        private fun endOf(pattern: Regex, from: Int): Int? = pattern.matchAt(code, from)?.let { it.range.last + 1 }
+
+        private fun after(index: Int): Int = minOf(index + 1, code.length)
+
         /** The end of the value given to the local whose name ends before [from]; in it the name is still an outer one. */
-        private fun initializerEnd(from: Int): Int =
-            Regex("""\s*(?::[^=\n;{}-]*)?\s*=(?!=)""").matchAt(code, from)?.let { expressionEnd(it.range.last + 1) } ?: from
+        private fun initializerEnd(from: Int): Int {
+            val typed = endOf(COLON, from)?.let(::typeEnd) ?: from
+            return endOf(VALUE_FOLLOWS, typed)?.let(::expressionEnd) ?: from
+        }
 
         private fun expressionEnd(from: Int): Int {
             val seen = StringBuilder()
@@ -417,6 +480,22 @@ class BrowserAllowlistMatchTest {
             val WHEN = Regex("""\bwhen\s*$""")
             val UNFINISHED = Regex("""(?:[=+\-*/%&|.:<]|\b(?:else|in|is|as|to|return|throw))\s*$""")
             val CONTINUED = Regex("""\s*(?:\?\.|\.|\?:|&&|\|\||else\b)""")
+
+            // What stands between parameters and a body, and in a type.
+            val BODY = Regex("""\s*[{=]""")
+            val HEADER = Regex("""\s*(?::|where\s+\w+\s*:)""")
+            val HEADER_GOES_ON = Regex("""\s*(?:,|where\b)(?:\s*\w+\s*:)?""")
+            val DELEGATE = Regex("""\s*\bby\s+(?:\w+\s*\.\s*)*\w+""")
+            val CALL = Regex("""\s*\(""")
+            val TYPE_PREFIX = Regex("""\s*(?:@[\w.]+(?:\([^()]*\))?\s+|(?:suspend|in|out)\b\s*)*""")
+            val TYPE_NAME = Regex("""\w+|`[^`\n]+`""")
+            val TYPE_GOES_ON = Regex("""\s*(?:->|\.|&(?!&))""")
+            val ARGUMENTS = Regex("""\s*<""")
+            val ARGUMENTS_END = Regex("""\s*>""")
+            val ANY_TYPE = Regex("""\s*\*""")
+            val COMMA = Regex("""\s*,""")
+            val COLON = Regex("""\s*:""")
+            val VALUE_FOLLOWS = Regex("""\s*(?:=(?!=)|\bby\b)""")
         }
     }
 
