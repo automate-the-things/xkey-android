@@ -1,6 +1,8 @@
 # File operations architecture
 
-> **Status: REFERENCE** · Scope: the sign, verify, encrypt and decrypt flows for shared files · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: the sign, verify, encrypt and decrypt flows for shared files · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+>
 > How xKey signs, verifies, encrypts and decrypts a file shared to it from another app.
 
 All four operations start in `FileOperationActivity` (`ui/`), which other apps

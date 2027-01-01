@@ -1,6 +1,7 @@
 # Storage architecture
 
-> **Status: REFERENCE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files, the ordinary preference files and the app's own files · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files, the ordinary preference files and the app's own files · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
 
 The app keeps its data in a Room database, in Jetpack DataStore files for
 settings, in EncryptedSharedPreferences files, in ordinary

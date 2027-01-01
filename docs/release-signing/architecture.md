@@ -1,6 +1,8 @@
 # Release signing architecture
 
-> **Status: REFERENCE** · Scope: signing of release builds, the APK and the App Bundle, and the release version · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: signing of release builds, the APK and the App Bundle, and the release version · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > As-built description of how `assembleRelease` and `bundleRelease` are signed from credentials kept outside version control, and how the release workflow supplies them.
 
 ## Summary

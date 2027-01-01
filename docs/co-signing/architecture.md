@@ -1,6 +1,8 @@
 # Co-signing architecture
 
-> **Status: REFERENCE** · Scope: how a second signature is added to a signed photo · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: how a second signature is added to a signed photo · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > How xKey adds a second signature to a signed photo: the QR exchange in `CoSignActivity` and the `cosign.request` handler that answers a paired peer.
 
 Co-signing adds an `ATTESTOR` entry to the signature data of a JPEG that xKey

@@ -1,6 +1,8 @@
 # PIV architecture
 
-> **Status: REFERENCE** · Scope: the phone's PIV slots, their keys, wire methods and storage · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: the phone's PIV slots, their keys, wire methods and storage · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > As-built description of the phone's PIV slots: the `local.piv*` wire family, the Keystore keys behind each slot, the `piv_slots` table, and the `remote.piv*` calls that show the paired desktop's slots.
 
 ## Summary
