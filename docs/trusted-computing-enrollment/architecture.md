@@ -288,9 +288,9 @@ of these hold:
   (`TrustedComputingSettingsData.xkmsServerConfigured`);
 - the desktop completed a ceremony in its current pairing, and the IAK's public
   area is stored with it. The ceremony is complete when the paired record is at
-  trust level `full-attestation` and holds the same IDevID certificate as the
+  trust level `full-attestation` and holds the same LDevID certificate as the
   enrolled record: the ceremony writes the paired record last;
-- that public area parses, and its key is the one in the stored IAK certificate.
+- that public area parses, and its key is the one in the stored LAK certificate.
 
 Otherwise the desktop is asked nothing, the recorded check stays as it is and
 the screen shows which of them does not hold. These are the phone's own records,
@@ -312,7 +312,7 @@ outcomes:
 | `Failure` | The desktop answers an error or does not answer, the connection is lost, or a store of this phone cannot be read or written. An answer that names no request counts as no answer. | Nothing changes, except that a rejection whose write failed still ends the earlier check while the app runs. |
 
 A result is stored only for the enrollment it was made under. While the check is
-written, the stored public area, the stored IAK certificate and the pairing
+written, the stored public area, the stored LAK certificate and the pairing
 number are compared with those the desktop was asked under. A new ceremony
 issues a new certificate, so it is noticed also when the desktop enrolls the
 same key again. If the desktop was unpaired, paired again or
@@ -503,7 +503,7 @@ unparseable reply there (including a missing or non-boolean `stored`) is a
 fault, not an answer: it is refused with `ActivationUnsupported`, and nothing
 is enrolled. A well-formed reply carrying `stored = false` is refused the same
 way: the desktop has not provisioned the certificates, so it is not enrolled
-and its paired record gets no IDevID.
+and its paired record gets no LDevID certificate.
 
 ### What escapes unrecorded
 
