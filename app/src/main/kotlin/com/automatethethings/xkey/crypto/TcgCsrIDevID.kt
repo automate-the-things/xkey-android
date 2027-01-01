@@ -168,6 +168,15 @@ class TcgCsrIDevID private constructor(
         private const val SIZE_FIELD_COUNT = 16
 
         /**
+         * TCG_CSR_IDEVID.structVer of version 1.0 (TCG "TPM 2.0 Keys for
+         * Device Identity and Attestation" Version 1.1, Section 13.1).
+         */
+        private const val CSR_STRUCT_VER = 0x01000100
+
+        /** TCG_IDEVID_CONTENT.structVer of version 1.0 (same section). */
+        private const val CONTENT_STRUCT_VER = 0x00000100
+
+        /**
          * Guards against a size field that would have us allocate the heap. No
          * enrollment field is anywhere near this large; an event log is the
          * biggest and runs to tens of kilobytes.
@@ -177,20 +186,24 @@ class TcgCsrIDevID private constructor(
         /**
          * Parses a packed TCG-CSR-IDEVID.
          *
-         * @throws TcgCsrException if the structure is truncated, or a declared
-         *   size does not fit the bytes that follow it.
+         * Each of the two versions is checked before any field behind it is
+         * read: another version may lay those fields out differently.
+         *
+         * @throws TcgCsrException if the structure is truncated, either version
+         *   is not the one this parser reads, or a declared size does not fit
+         *   the bytes that follow it.
          */
         fun parse(packed: ByteArray): TcgCsrIDevID {
             if (packed.size < HEADER_SIZE + SIZE_FIELD_COUNT * 4) {
                 throw TcgCsrException("CSR is ${packed.size} bytes, too short to hold its own header")
             }
             val buf = ByteBuffer.wrap(packed).order(ByteOrder.BIG_ENDIAN)
-            val structVer = buf.int
+            val structVer = version(buf.int, CSR_STRUCT_VER, "CSR")
             buf.int // contents type; unused by the CA
             val sigSize = size(buf.int, "signature")
 
             val contentsStart = buf.position()
-            val contentsVersion = buf.int
+            val contentsVersion = version(buf.int, CONTENT_STRUCT_VER, "CSR content")
             val hashAlgId = buf.int
             buf.int // hash size; the algorithm id already fixes it
 
@@ -254,6 +267,15 @@ class TcgCsrIDevID private constructor(
             } catch (e: Exception) {
                 throw TcgCsrException("certificate does not parse as X.509: ${e.message}", e)
             }
+        }
+
+        private fun version(value: Int, expected: Int, structure: String): Int {
+            if (value != expected) {
+                throw TcgCsrException(
+                    "$structure structure version is 0x%08x, expected 0x%08x".format(value, expected)
+                )
+            }
+            return value
         }
 
         private fun size(value: Int, field: String): Int {
