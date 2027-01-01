@@ -1,6 +1,6 @@
 # Implemented standards
 
-> **Status: REFERENCE** · Scope: industry standards the app's code implements or encodes · Last verified: 2026-12-31
+> **Status: REFERENCE** · Scope: industry standards the app's code implements or encodes · Last verified: 2027-01-01
 
 This page lists each industry standard that the app implements, encodes, or uses
 through a library, and the code that does so. A standard that only a document
@@ -73,13 +73,14 @@ publishers have withdrawn, superseded or updated.
 | RFC 6698 | The DNS-Based Authentication of Named Entities (DANE) Transport Layer Security (TLS) Protocol: TLSA | RFC 6698 | TLSA records and matching a server certificate to them | `bootstrap.TlsaRecord`, `bootstrap.DnsTlsaResolver`, `bootstrap.DaneVerifier` |
 | RFC 7671 | The DNS-Based Authentication of Named Entities (DANE) Protocol: Updates and Operational Guidance | RFC 7671 | Name checks for each certificate usage | `bootstrap.DaneVerifier` |
 | RFC 9525 | Service Identity in TLS | RFC 9525 | Host name check against a certificate's DNS names | `bootstrap.DaneVerifier` |
-| RFC 1034 | Domain names - concepts and facilities | RFC 1034 | Following CNAME chains | `bootstrap.DnsTlsaResolver` |
-| RFC 1035 | Domain names - implementation and specification | RFC 1035 | DNS messages, name compression and TCP framing | `bootstrap.DnsTlsaResolver` |
-| RFC 6891 | Extension Mechanisms for DNS (EDNS(0)) | RFC 6891 | The OPT record in TLSA queries | `bootstrap.DnsTlsaResolver` |
+| RFC 1034 | Domain names - concepts and facilities | RFC 1034 | Following CNAME chains to TLSA and address records | `bootstrap.DnsMessage`, for `bootstrap.DnsTlsaResolver` and `bootstrap.EncryptedDns` |
+| RFC 1035 | Domain names - implementation and specification | RFC 1035 | DNS messages, A records, name compression and TCP framing | `bootstrap.DnsMessage`, `bootstrap.DnsTlsConnection`, `bootstrap.DnsTlsaResolver`, `bootstrap.EncryptedDns` |
+| RFC 6891 | Extension Mechanisms for DNS (EDNS(0)) | RFC 6891 | The OPT record in TLSA and address queries | `bootstrap.DnsMessage`, for `bootstrap.DnsTlsaResolver` and `bootstrap.EncryptedDns` |
+| RFC 7871 | Client Subnet in DNS Queries | RFC 7871 | Asking the DNS server to pass on no part of the client's address (source prefix length 0) | `bootstrap.DnsMessage`, for `bootstrap.EncryptedDns` |
 | RFC 4035 | Protocol Modifications for the DNS Security Extensions | RFC 4035 | The DO bit in queries and the Authenticated Data flag in answers; the DNS server validates the signatures | `bootstrap.DnsTlsaResolver` |
-| RFC 7858 | Specification for DNS over Transport Layer Security (TLS) | RFC 7858 | TLSA queries on port 853 | `bootstrap.DnsTlsaResolver` |
-| RFC 8310 | Usage Profiles for DNS over TLS and DNS over DTLS | RFC 8310 | Checking the DNS server's name in its certificate | `bootstrap.DnsTlsaResolver` |
-| RFC 6066 | Transport Layer Security (TLS) Extensions: Extension Definitions | RFC 6066 | No server name indication for a literal address | `bootstrap.DnsTlsaResolver` |
+| RFC 7858 | Specification for DNS over Transport Layer Security (TLS) | RFC 7858 | TLSA and address queries on port 853 | `bootstrap.DnsTlsConnection`, for `bootstrap.DnsTlsaResolver` and `bootstrap.EncryptedDns` |
+| RFC 8310 | Usage Profiles for DNS over TLS and DNS over DTLS | RFC 8310 | Checking the DNS server's name in its certificate, with no fallback to another lookup | `bootstrap.DnsTlsConnection`, for `bootstrap.DnsTlsaResolver` and `bootstrap.EncryptedDns` |
+| RFC 6066 | Transport Layer Security (TLS) Extensions: Extension Definitions | RFC 6066 | No server name indication for a DNS server given by its address only | `bootstrap.DnsTlsConnection`, for `bootstrap.DnsTlsaResolver` and `bootstrap.EncryptedDns` |
 | RFC 9449 | OAuth 2.0 Demonstrating Proof of Possession (DPoP) | RFC 9449 | Checking a DPoP proof's signing input before a DPoP key signs it | `protocol.DpopProofInput` |
 | RFC 7515 | JSON Web Signature (JWS) | RFC 7515 | The compact signing input of a DPoP proof | `protocol.DpopProofInput` |
 | RFC 7517 | JSON Web Key (JWK) | RFC 7517 | The `jwk` header member of a DPoP proof | `protocol.DpopProofInput` |
