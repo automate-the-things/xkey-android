@@ -30,7 +30,7 @@ Keystore.
 graph TB
     subgraph Hardware["Android Keystore (TEE / StrongBox)"]
         FIDO[FIDO2 Keys<br/>PURPOSE_SIGN<br/>EC P-256]
-        SIGN[EC keys<br/>PURPOSE_SIGN + PURPOSE_AGREE_KEY on API 31+<br/>P-256/384/521]
+        SIGN[EC keys<br/>PURPOSE_SIGN + PURPOSE_AGREE_KEY<br/>P-256/384/521]
         RSA[RSA keys<br/>PURPOSE_SIGN + PURPOSE_DECRYPT<br/>2048/3072/4096]
         AES[Symmetric Keys<br/>PURPOSE_ENCRYPT/DECRYPT<br/>AES-128/192/256-GCM]
         HMAC[HMAC Keys<br/>PURPOSE_SIGN/VERIFY<br/>HMAC-SHA256/384/512]
@@ -96,11 +96,9 @@ ML-DSA keys and their two backings are described in
 | ECDH | EC P-256, P-384, P-521 | `PURPOSE_AGREE_KEY` |
 
 Android Keystore has `PURPOSE_AGREE_KEY` from API 31 (Android 12), which is the
-app's minimum, so ECDH is there on every phone the app installs on.
-`KeystoreCapabilities` checks the level: below API 31 `local.getCapabilities`
-would answer `supportsECDH: false` and `local.ecdh` would refuse with
-`ECDH_FAILED` without calling `KeyAgreement`. An EC key generated
-before the device was upgraded to API 31 has no agree purpose either;
+app's minimum, so ECDH is there on every phone the app installs on and
+`local.getCapabilities` always answers `supportsECDH: true`. An EC key generated
+before the device was upgraded to API 31 has no agree purpose;
 `local.ecdh` on it answers `ECDH_FAILED` saying the key was not generated
 with `PURPOSE_AGREE_KEY`. From API 33 `local.getCapabilities` names `EdDSA`
 in its algorithms (`KeystoreCapabilities.supportedAlgorithms`), and
@@ -217,7 +215,7 @@ sequenceDiagram
 | Key type | Purpose flags | Used for |
 |----------|---------------|----------|
 | FIDO2 credential | `PURPOSE_SIGN` | WebAuthn registration and authentication |
-| EC general key | `PURPOSE_SIGN`, plus `PURPOSE_AGREE_KEY` on API 31+ | Signing (files, media, co-signing), ECDH, decrypting `.xkeyenc` files |
+| EC general key | `PURPOSE_SIGN` and `PURPOSE_AGREE_KEY` | Signing (files, media, co-signing), ECDH, decrypting `.xkeyenc` files |
 | Ephemeral file key | `PURPOSE_AGREE_KEY` | One ECDH for one file encryption, deleted afterwards |
 | RSA general key | `PURPOSE_SIGN \| PURPOSE_DECRYPT` | PKCS#1 signing and RSA-OAEP decryption |
 | AES key | `PURPOSE_ENCRYPT \| PURPOSE_DECRYPT` | AES-GCM encryption |
@@ -268,16 +266,16 @@ discarded and nothing is reported or stored as `software`. A key generated
 with `preferStrongBox = false`, a StrongBox request that fell back to the TEE,
 and every AES or HMAC key therefore report `tee` on a StrongBox device.
 
-| API | KeyInfo | Reported |
-|-----|---------|----------|
-| 31+ | `securityLevel` STRONGBOX | `strongbox` |
-| 31+ | `securityLevel` TRUSTED_ENVIRONMENT or UNKNOWN_SECURE | `tee` |
-| 31+ | `securityLevel` SOFTWARE | `software` |
-| 28-30 | `isInsideSecureHardware` and the StrongBox spec succeeded | `strongbox` |
-| 28-30 | `isInsideSecureHardware` only | `tee` |
-| 28-30 | not inside secure hardware | `software` |
+| KeyInfo | Reported |
+|---------|----------|
+| `securityLevel` STRONGBOX | `strongbox` |
+| `securityLevel` TRUSTED_ENVIRONMENT or UNKNOWN_SECURE | `tee` |
+| `securityLevel` SOFTWARE | `software` |
+| no such level, `isInsideSecureHardware` and the StrongBox spec succeeded | `strongbox` |
+| no such level, `isInsideSecureHardware` only | `tee` |
+| no such level, not inside secure hardware | `software` |
 
-Before API 31 `KeyInfo` cannot tell StrongBox from the TEE, so the key
+A `KeyInfo` that names no level cannot tell StrongBox from the TEE, so the key
 generators record, per process, each alias whose StrongBox spec succeeded
 (`markStrongBoxSpec`). After a restart such a key reads `tee`: an
 under-claim, never an over-claim. A Keystore Ed25519 key (API 33+) reports
@@ -367,7 +365,7 @@ A paired desktop drives these keys over the Noise session with the methods in
 | `local.decrypt` | RSA-OAEP decryption |
 | `local.symmetricEncrypt`, `local.symmetricDecrypt` | AES-GCM with an AES key |
 | `local.hmac` | HMAC-SHA256, HMAC-SHA384 or HMAC-SHA512, by the key's algorithm |
-| `local.ecdh` | ECDH with an EC key (API 31+) |
+| `local.ecdh` | ECDH with an EC key |
 | `local.getPublicKey` | Public key as DER, PEM, SSH or COSE (ML-DSA: DER or PEM only) |
 | `local.listKeys`, `local.getKeyInfo` | Key metadata |
 | `local.deleteKey` | Deletes the key and its row |

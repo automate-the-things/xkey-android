@@ -21,38 +21,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * API floors of [KeystoreCapabilities]: Keystore key agreement
- * (`PURPOSE_AGREE_KEY`) exists only from API 31, Ed25519 is not advertised
- * until the protocol can create it, and minSdk is 28.
+ * API floors of [KeystoreCapabilities]: Ed25519 is not advertised until the
+ * protocol can create it, and minSdk is 31.
  */
 class KeystoreCapabilitiesTest {
-
-    @Test
-    fun `ECDH is unsupported below API 31`() {
-        for (sdk in 28..30) {
-            assertFalse("API $sdk has no PURPOSE_AGREE_KEY", KeystoreCapabilities.supportsEcdh(sdk))
-        }
-    }
-
-    @Test
-    fun `ECDH is supported from API 31`() {
-        for (sdk in 31..37) {
-            assertTrue("API $sdk supports Keystore ECDH", KeystoreCapabilities.supportsEcdh(sdk))
-        }
-    }
-
-    @Test
-    fun `the ECDH refusal names Android 12 and API 31`() {
-        val reason = KeystoreCapabilities.ecdhUnsupportedReason(30)
-        assertTrue(reason, reason.contains("requires Android 12 (API 31)"))
-        assertTrue("the refusal names the device's level: $reason", reason.contains("API 30"))
-    }
 
     @Test
     fun `Ed25519 is never advertised`() {
         // local.generateKey parses names through CoseAlgorithms.fromName,
         // which has no Ed25519, so no release can create one over the protocol.
-        for (sdk in 28..37) {
+        for (sdk in 31..37) {
             assertFalse(
                 "API $sdk must not advertise Ed25519",
                 KeystoreCapabilities.supportedAlgorithms(sdk).contains("Ed25519")
@@ -62,7 +40,7 @@ class KeystoreCapabilitiesTest {
 
     @Test
     fun `every release lists P-521, AES-192, HMAC-SHA384 and every RSA hash`() {
-        for (sdk in 28..37) {
+        for (sdk in 31..37) {
             val algorithms = KeystoreCapabilities.supportedAlgorithms(sdk)
             for (name in listOf("ES512", "AES192", "HMAC-SHA384", "RS256", "RS384", "RS512")) {
                 assertTrue("API $sdk lists $name", algorithms.contains(name))
@@ -79,14 +57,14 @@ class KeystoreCapabilitiesTest {
 
     @Test
     fun `every release lists the Keystore algorithms available since minSdk`() {
-        for (sdk in 28..37) {
+        for (sdk in 31..37) {
             val algorithms = KeystoreCapabilities.supportedAlgorithms(sdk)
             assertTrue(
                 "API $sdk lists every base algorithm",
                 algorithms.containsAll(KeystoreCapabilities.BASE_ALGORITHMS)
             )
         }
-        for (sdk in 28..32) {
+        for (sdk in 31..32) {
             assertEquals(KeystoreCapabilities.BASE_ALGORITHMS, KeystoreCapabilities.supportedAlgorithms(sdk))
         }
         for (sdk in 33..37) {
@@ -96,7 +74,7 @@ class KeystoreCapabilitiesTest {
 
     @Test
     fun `every release lists the three ML-DSA parameter sets`() {
-        for (sdk in 28..37) {
+        for (sdk in 31..37) {
             val algorithms = KeystoreCapabilities.supportedAlgorithms(sdk)
             for (name in listOf("ML-DSA-44", "ML-DSA-65", "ML-DSA-87")) {
                 assertTrue("API $sdk lists $name", algorithms.contains(name))

@@ -457,10 +457,9 @@ class PivKeyManager(
         }.recoverCatching {
             KeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").getKeySpec(key, KeyInfo::class.java)
         }.getOrNull() ?: return null
-        val keyInfoLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) info.securityLevel else -1
         @Suppress("DEPRECATION")
         val insideSecureHardware = info.isInsideSecureHardware
-        return KeystoreManager.securityLevelOf(Build.VERSION.SDK_INT, keyInfoLevel, insideSecureHardware, false)
+        return KeystoreManager.securityLevelOf(info.securityLevel, insideSecureHardware, false)
     }
 
     /**

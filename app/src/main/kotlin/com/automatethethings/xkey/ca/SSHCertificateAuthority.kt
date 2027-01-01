@@ -16,7 +16,6 @@ package com.automatethethings.xkey.ca
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
@@ -359,7 +358,7 @@ private class KeystoreSigners(
      * refused, and a level that cannot be read is an error.
      *
      * @param strongBoxSpec Whether the key was just made by the StrongBox attempt, which
-     *   is all that tells StrongBox from the TEE before API 31.
+     *   tells StrongBox from the TEE where the key's `KeyInfo` names no level.
      */
     private fun hardwareLevel(alias: String, key: KeyPair, strongBoxSpec: Boolean): KeySecurityLevel {
         val info = try {
@@ -368,20 +367,13 @@ private class KeystoreSigners(
         } catch (e: Exception) {
             throw KeyInfoUnavailableException(alias, e)
         }
-        val keyInfoLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // The platform's own "unknown" does not say hardware.
-            if (info.securityLevel == KeyProperties.SECURITY_LEVEL_UNKNOWN) {
-                throw KeyInfoUnavailableException(alias, null)
-            }
-            info.securityLevel
-        } else {
-            NO_KEY_INFO_LEVEL
+        // The platform's own "unknown" does not say hardware.
+        if (info.securityLevel == KeyProperties.SECURITY_LEVEL_UNKNOWN) {
+            throw KeyInfoUnavailableException(alias, null)
         }
         @Suppress("DEPRECATION")
         val insideSecureHardware = info.isInsideSecureHardware
-        val level = KeystoreManager.securityLevelOf(
-            Build.VERSION.SDK_INT, keyInfoLevel, insideSecureHardware, strongBoxSpec
-        )
+        val level = KeystoreManager.securityLevelOf(info.securityLevel, insideSecureHardware, strongBoxSpec)
         check(level != KeySecurityLevel.SOFTWARE) { "The CA key is not in hardware for alias: $alias" }
         return level
     }
@@ -427,9 +419,6 @@ private class KeystoreSigners(
 
         /** The key's algorithm as the enterprise policy names it. */
         const val KEY_ALGORITHM = "ES256"
-
-        /** Passed for the level of `KeyInfo` where the platform has none, before API 31. */
-        const val NO_KEY_INFO_LEVEL = -1
     }
 }
 

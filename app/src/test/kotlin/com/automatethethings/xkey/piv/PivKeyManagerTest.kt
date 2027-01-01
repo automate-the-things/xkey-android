@@ -522,7 +522,7 @@ class PivKeyManagerTest {
     fun `generateKey ES256 below Android 13 still runs`() = runTest {
         val newKey = PivTestCertificates.ecKeyPair()
 
-        val info = manager(sdkInt = 28, level = null, generates = newKey).generateKey(PivSlot.AUTHENTICATION, PivAlgorithm.ES256)
+        val info = manager(sdkInt = 31, level = null, generates = newKey).generateKey(PivSlot.AUTHENTICATION, PivAlgorithm.ES256)
 
         assertEquals(PivAlgorithm.ES256, info.algorithm)
         assertTrue(keystore.live === newKey)

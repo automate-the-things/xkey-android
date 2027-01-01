@@ -375,13 +375,11 @@ class DeviceIdentity internal constructor(
                 .setAttestationChallenge(challenge)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                return generate(alias, spec().setIsStrongBoxBacked(true).build())
-            } catch (e: Exception) {
-                Log.w(TAG, "StrongBox unavailable for the device identity key, falling back to TEE", e)
-                if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
-            }
+        try {
+            return generate(alias, spec().setIsStrongBoxBacked(true).build())
+        } catch (e: Exception) {
+            Log.w(TAG, "StrongBox unavailable for the device identity key, falling back to TEE", e)
+            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
         }
         return generate(alias, spec().build())
     }

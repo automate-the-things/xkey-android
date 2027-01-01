@@ -15,7 +15,7 @@ class KeystoreCapabilitiesEd25519Test {
     @Test
     fun `EdDSA is not named before API 33`() {
         assertFalse(KeystoreCapabilities.supportedAlgorithms(32).contains("EdDSA"))
-        assertFalse(KeystoreCapabilities.supportedAlgorithms(26).contains("EdDSA"))
+        assertFalse(KeystoreCapabilities.supportedAlgorithms(31).contains("EdDSA"))
     }
 
     @Test

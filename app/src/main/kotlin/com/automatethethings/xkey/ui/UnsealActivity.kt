@@ -14,9 +14,7 @@
  */
 package com.automatethethings.xkey.ui
 
-import android.app.Activity
 import android.app.KeyguardManager
-import android.os.Build
 import android.os.Bundle
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.util.Log
@@ -26,7 +24,6 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.addCallback
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.StringRes
 import androidx.annotation.VisibleForTesting
 import androidx.biometric.BiometricManager.Authenticators
@@ -38,7 +35,6 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.crypto.UserCancelledException
 import com.automatethethings.xkey.lock.AppSeal
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -75,12 +71,6 @@ class UnsealActivity : FragmentActivity() {
         private set
 
     private var unsealing: Job? = null
-    private var legacyConfirm: CompletableDeferred<Boolean>? = null
-
-    private val confirmCredential =
-        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            legacyConfirm?.complete(result.resultCode == Activity.RESULT_OK)
-        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -127,26 +117,7 @@ class UnsealActivity : FragmentActivity() {
 
     private suspend fun authorizedCipher(): Cipher {
         val ring = checkNotNull(AppSeal.keyring) { "No app seal keyring" }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R && credentialPrompt === defaultPromptRef) {
-            // Before API 30 the credential-only prompt takes no crypto object;
-            // the key opens for a few seconds after the screen lock is confirmed.
-            confirmLegacy()
-            return ring.unsealCipher()
-        }
         return credentialPrompt(this, promptInfo(), BiometricPrompt.CryptoObject(ring.unsealCipher()))
-    }
-
-    private suspend fun confirmLegacy() {
-        val keyguard = checkNotNull(getSystemService(KeyguardManager::class.java))
-        @Suppress("DEPRECATION")
-        val intent = keyguard.createConfirmDeviceCredentialIntent(
-            getString(R.string.app_seal_prompt_title),
-            getString(R.string.app_seal_prompt_subtitle),
-        ) ?: throw IllegalStateException("No screen lock")
-        val done = CompletableDeferred<Boolean>()
-        legacyConfirm = done
-        confirmCredential.launch(intent)
-        if (!done.await()) throw UserCancelledException()
     }
 
     private fun promptInfo(): BiometricPrompt.PromptInfo =

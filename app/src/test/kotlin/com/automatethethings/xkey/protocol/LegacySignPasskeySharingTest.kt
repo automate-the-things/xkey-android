@@ -226,6 +226,17 @@ class LegacySignPasskeySharingTest {
     }
 
     @Test
+    fun `the capability answer says attestation and key agreement are supported`() = runTest {
+        mockkStatic(BiometricManager::class)
+        every { BiometricManager.from(any()) } returns mockk(relaxed = true)
+        val response = call(MethodNames.LOCAL_GET_CAPABILITIES, JSONObject())
+        assertNull(response.error)
+
+        assertEquals(true, response.result!!.get("supportsAttestation"))
+        assertEquals(true, response.result!!.get("supportsECDH"))
+    }
+
+    @Test
     fun `local listKeys lists no passkey this peer may not use`() = runTest {
         val listed = localListKeys()
 

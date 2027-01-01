@@ -6,10 +6,8 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
-import android.os.Build
 import android.provider.Settings
 import android.util.Log
-import androidx.annotation.RequiresApi
 import com.automatethethings.xkey.applock.AppLockState
 import com.automatethethings.xkey.applock.LockWipeRegistry
 import com.automatethethings.xkey.audit.AuditLogger
@@ -87,7 +85,7 @@ class XKeyApplication : Application() {
         registerActivityLifecycleCallbacks(ClipboardFocusRetry)
         // Keep every screen clear of the system bars, the cutout and the keyboard.
         registerActivityLifecycleCallbacks(SystemBarInsets)
-        // Media signatures the app may not write into the file (API 30+).
+        // Media signatures the app may not write into the file.
         com.automatethethings.xkey.media.XmpMetadataHelper.usePrivateStore(this)
         replayOwedKeyDeletions()
         removeRetiredVault()
@@ -286,29 +284,26 @@ class XKeyApplication : Application() {
 
     /**
      * Creates notification channels for the app.
-     * Required for Android 8.0 (API 26) and above.
      *
      * Two channels are created:
      * - Low-priority channel for the foreground service status
      * - High-priority channel for biometric authentication requests
      */
     private fun createNotificationChannels() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val notificationManager = getSystemService(NotificationManager::class.java)
+        val notificationManager = getSystemService(NotificationManager::class.java)
 
-            // Foreground service channel (low priority)
-            val serviceChannel = NotificationChannel(
-                NOTIFICATION_CHANNEL_ID,
-                getString(R.string.notification_channel_name),
-                NotificationManager.IMPORTANCE_LOW
-            ).apply {
-                description = getString(R.string.notification_channel_description)
-                setShowBadge(false)
-            }
-            notificationManager.createNotificationChannel(serviceChannel)
-
-            notificationManager.createNotificationChannel(biometricChannel(this))
+        // Foreground service channel (low priority)
+        val serviceChannel = NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            getString(R.string.notification_channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.notification_channel_description)
+            setShowBadge(false)
         }
+        notificationManager.createNotificationChannel(serviceChannel)
+
+        notificationManager.createNotificationChannel(biometricChannel(this))
     }
 
     companion object {
@@ -331,7 +326,6 @@ class XKeyApplication : Application() {
          * phone, and private, so the lock screen shows each notification's
          * public version, which names no relying party.
          */
-        @RequiresApi(Build.VERSION_CODES.O)
         internal fun biometricChannel(context: Context): NotificationChannel = NotificationChannel(
             BIOMETRIC_CHANNEL_ID,
             context.getString(R.string.biometric_channel_name),

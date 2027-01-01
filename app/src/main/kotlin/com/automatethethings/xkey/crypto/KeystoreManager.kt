@@ -291,19 +291,14 @@ class KeystoreManager(
      *
      * StrongBox is a hardware-backed keystore backed by a dedicated
      * secure element, providing the highest level of key protection.
-     * Available on devices running Android 9 (API 28) and above with
-     * appropriate hardware.
+     * Available on devices with appropriate hardware.
      *
      * @return true if StrongBox is available.
      */
     fun isStrongBoxAvailable(): Boolean {
-        return if (sdkInt >= Build.VERSION_CODES.P) {
-            context.packageManager.hasSystemFeature(
-                PackageManager.FEATURE_STRONGBOX_KEYSTORE
-            )
-        } else {
-            false
-        }
+        return context.packageManager.hasSystemFeature(
+            PackageManager.FEATURE_STRONGBOX_KEYSTORE
+        )
     }
 
     /**
@@ -341,7 +336,7 @@ class KeystoreManager(
             withAliasGate(alias) { keyStore.deleteEntry(alias) }
         }
 
-        val strongBoxSpec = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isStrongBoxAvailable()
+        val strongBoxSpec = isStrongBoxAvailable()
         // Only making the key falls back to the TEE. Once a key exists, a
         // later failure propagates and the key is never generated a second time.
         val keyPair = try {
@@ -353,28 +348,21 @@ class KeystoreManager(
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .setUserAuthenticationRequired(requireBiometric)
 
-            // Configure authentication parameters for API 30+
+            // Configure authentication parameters
             if (requireBiometric) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    specBuilder.setUserAuthenticationParameters(
-                        AUTH_TIMEOUT_SECONDS,
-                        KeyProperties.AUTH_BIOMETRIC_STRONG
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    specBuilder.setUserAuthenticationValidityDurationSeconds(AUTH_TIMEOUT_SECONDS)
-                }
+                specBuilder.setUserAuthenticationParameters(
+                    AUTH_TIMEOUT_SECONDS,
+                    KeyProperties.AUTH_BIOMETRIC_STRONG
+                )
             }
 
             // Try to use StrongBox if available
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isStrongBoxAvailable()) {
+            if (isStrongBoxAvailable()) {
                 specBuilder.setIsStrongBoxBacked(true)
             }
 
-            // Enable key attestation if supported
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                specBuilder.setAttestationChallenge(generateAttestationChallenge())
-            }
+            // Enable key attestation
+            specBuilder.setAttestationChallenge(generateAttestationChallenge())
 
             val keyPairGenerator = KeyPairGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_EC,
@@ -446,7 +434,7 @@ class KeystoreManager(
             withAliasGate(alias) { keyStore.deleteEntry(alias) }
         }
 
-        val strongBoxSpec = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isStrongBoxAvailable()
+        val strongBoxSpec = isStrongBoxAvailable()
         // Only making the key falls back to the TEE. Once a key exists, a
         // later failure propagates and the key is never generated a second time.
         val keyPair = try {
@@ -466,45 +454,32 @@ class KeystoreManager(
                 authDurationSeconds == 0 -> {
                     // Require authentication for every use (PER_OPERATION)
                     specBuilder.setUserAuthenticationRequired(true)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        specBuilder.setUserAuthenticationParameters(
-                            0, // 0 = require auth for every use
-                            // Device credential counts as user verification, so
-                            // passkeys still work on devices with only a PIN.
-                            KeyProperties.AUTH_BIOMETRIC_STRONG or
-                                KeyProperties.AUTH_DEVICE_CREDENTIAL
-                        )
-                    } else {
-                        // On older APIs, -1 means require auth for every cryptographic operation
-                        @Suppress("DEPRECATION")
-                        specBuilder.setUserAuthenticationValidityDurationSeconds(-1)
-                    }
+                    specBuilder.setUserAuthenticationParameters(
+                        0, // 0 = require auth for every use
+                        // Device credential counts as user verification, so
+                        // passkeys still work on devices with only a PIN.
+                        KeyProperties.AUTH_BIOMETRIC_STRONG or
+                            KeyProperties.AUTH_DEVICE_CREDENTIAL
+                    )
                 }
                 else -> {
                     // Authentication valid for N seconds
                     specBuilder.setUserAuthenticationRequired(true)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        specBuilder.setUserAuthenticationParameters(
-                            authDurationSeconds,
-                            KeyProperties.AUTH_BIOMETRIC_STRONG or
-                                KeyProperties.AUTH_DEVICE_CREDENTIAL
-                        )
-                    } else {
-                        @Suppress("DEPRECATION")
-                        specBuilder.setUserAuthenticationValidityDurationSeconds(authDurationSeconds)
-                    }
+                    specBuilder.setUserAuthenticationParameters(
+                        authDurationSeconds,
+                        KeyProperties.AUTH_BIOMETRIC_STRONG or
+                            KeyProperties.AUTH_DEVICE_CREDENTIAL
+                    )
                 }
             }
 
             // Try to use StrongBox if available
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isStrongBoxAvailable()) {
+            if (isStrongBoxAvailable()) {
                 specBuilder.setIsStrongBoxBacked(true)
             }
 
-            // Enable key attestation if supported
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                specBuilder.setAttestationChallenge(generateAttestationChallenge())
-            }
+            // Enable key attestation
+            specBuilder.setAttestationChallenge(generateAttestationChallenge())
 
             val keyPairGenerator = KeyPairGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_EC,
@@ -550,37 +525,25 @@ class KeystoreManager(
                 }
                 authDurationSeconds == 0 -> {
                     specBuilder.setUserAuthenticationRequired(true)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        specBuilder.setUserAuthenticationParameters(
-                            0,
-                            // Same policy as the StrongBox path: a device with
-                            // only a PIN can still use the passkey.
-                            KeyProperties.AUTH_BIOMETRIC_STRONG or
-                                KeyProperties.AUTH_DEVICE_CREDENTIAL
-                        )
-                    } else {
-                        @Suppress("DEPRECATION")
-                        specBuilder.setUserAuthenticationValidityDurationSeconds(-1)
-                    }
+                    specBuilder.setUserAuthenticationParameters(
+                        0,
+                        // Same policy as the StrongBox path: a device with
+                        // only a PIN can still use the passkey.
+                        KeyProperties.AUTH_BIOMETRIC_STRONG or
+                            KeyProperties.AUTH_DEVICE_CREDENTIAL
+                    )
                 }
                 else -> {
                     specBuilder.setUserAuthenticationRequired(true)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        specBuilder.setUserAuthenticationParameters(
-                            authDurationSeconds,
-                            KeyProperties.AUTH_BIOMETRIC_STRONG or
-                                KeyProperties.AUTH_DEVICE_CREDENTIAL
-                        )
-                    } else {
-                        @Suppress("DEPRECATION")
-                        specBuilder.setUserAuthenticationValidityDurationSeconds(authDurationSeconds)
-                    }
+                    specBuilder.setUserAuthenticationParameters(
+                        authDurationSeconds,
+                        KeyProperties.AUTH_BIOMETRIC_STRONG or
+                            KeyProperties.AUTH_DEVICE_CREDENTIAL
+                    )
                 }
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                specBuilder.setAttestationChallenge(generateAttestationChallenge())
-            }
+            specBuilder.setAttestationChallenge(generateAttestationChallenge())
 
             val keyPairGenerator = KeyPairGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_EC,
@@ -612,20 +575,13 @@ class KeystoreManager(
                 .setUserAuthenticationRequired(requireBiometric)
 
             if (requireBiometric) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    specBuilder.setUserAuthenticationParameters(
-                        AUTH_TIMEOUT_SECONDS,
-                        KeyProperties.AUTH_BIOMETRIC_STRONG
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    specBuilder.setUserAuthenticationValidityDurationSeconds(AUTH_TIMEOUT_SECONDS)
-                }
+                specBuilder.setUserAuthenticationParameters(
+                    AUTH_TIMEOUT_SECONDS,
+                    KeyProperties.AUTH_BIOMETRIC_STRONG
+                )
             }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                specBuilder.setAttestationChallenge(generateAttestationChallenge())
-            }
+            specBuilder.setAttestationChallenge(generateAttestationChallenge())
 
             val keyPairGenerator = KeyPairGenerator.getInstance(
                 KeyProperties.KEY_ALGORITHM_EC,
@@ -798,19 +754,14 @@ class KeystoreManager(
     /**
      * True when the screen lock authorizes the key under [alias]. Keystore
      * accepts only the authenticators the key was made with, so a prompt
-     * offers the screen lock for no other key. Android reports them from API
-     * 30; below it, or with an unreadable [KeyInfo], this is false.
+     * offers the screen lock for no other key. With an unreadable [KeyInfo]
+     * this is false.
      */
     private fun allowsScreenLock(alias: String, key: Key): Boolean = try {
-        hasKeyAuthenticationTypes() &&
-            keyInfoReader(alias, key).userAuthenticationType and KeyProperties.AUTH_DEVICE_CREDENTIAL != 0
+        keyInfoReader(alias, key).userAuthenticationType and KeyProperties.AUTH_DEVICE_CREDENTIAL != 0
     } catch (e: Exception) {
         false
     }
-
-    /** True from API 30, where [KeyInfo] names the authenticators its key accepts. */
-    @ChecksSdkIntAtLeast(api = Build.VERSION_CODES.R)
-    private fun hasKeyAuthenticationTypes(): Boolean = sdkInt >= Build.VERSION_CODES.R
 
     /**
      * True when the key under [alias] authenticates for a time window
@@ -1102,16 +1053,10 @@ class KeystoreManager(
             throw KeyInfoUnavailableException(alias, e)
         }
 
-        val keyInfoLevel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            info.securityLevel
-        } else {
-            KEY_INFO_LEVEL_UNKNOWN
-        }
         @Suppress("DEPRECATION")
         val insideSecureHardware = info.isInsideSecureHardware
         return securityLevelOf(
-            Build.VERSION.SDK_INT,
-            keyInfoLevel,
+            info.securityLevel,
             insideSecureHardware,
             alias in strongBoxSpecAliases
         )
@@ -1222,10 +1167,9 @@ class KeystoreManager(
         val preferStrongBox = preferStrongBoxForCurve && curve == EC_CURVE_P256
         val digest = getDigestProperty(algorithm)
 
-        // PURPOSE_AGREE_KEY (API 31+) is required for local.ecdh; Keystore
+        // PURPOSE_AGREE_KEY is required for local.ecdh; Keystore
         // rejects KeyAgreement on keys generated without it.
-        val ecPurposes = KeyProperties.PURPOSE_SIGN or
-            (if (android.os.Build.VERSION.SDK_INT >= 31) KeyProperties.PURPOSE_AGREE_KEY else 0)
+        val ecPurposes = KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_AGREE_KEY
 
         val specBuilder = KeyGenParameterSpec.Builder(
             alias,
@@ -2478,15 +2422,12 @@ class KeystoreManager(
      * @param keyId Key identifier (used to namespace the temporary alias).
      * @param challenge Nonce bytes from the requesting party, embedded in the
      *                  attestation extension of the leaf certificate.
-     * @return Certificate chain (leaf -> intermediate -> root), or null if
-     *         attestation is not supported (API < 24).
+     * @return Certificate chain (leaf -> intermediate -> root).
      */
     fun getKeyAttestationWithChallenge(
         keyId: String,
         challenge: ByteArray
     ): List<Certificate>? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return null
-
         val tempAlias = "xkey_attest_${keyId}_${System.nanoTime()}"
         try {
             val specBuilder = KeyGenParameterSpec.Builder(
@@ -2497,7 +2438,7 @@ class KeystoreManager(
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .setAttestationChallenge(challenge)
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isStrongBoxAvailable()) {
+            if (isStrongBoxAvailable()) {
                 specBuilder.setIsStrongBoxBacked(true)
             }
 
@@ -2505,7 +2446,7 @@ class KeystoreManager(
                 generateAttestationKeyPair(tempAlias, specBuilder)
             } catch (e: Exception) {
                 // StrongBox fallback: retry without StrongBox backing
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && isStrongBoxAvailable()) {
+                if (isStrongBoxAvailable()) {
                     val fallbackBuilder = KeyGenParameterSpec.Builder(
                         tempAlias,
                         KeyProperties.PURPOSE_SIGN
@@ -3175,27 +3116,17 @@ class KeystoreManager(
             }
             authDurationSeconds == 0 -> {
                 specBuilder.setUserAuthenticationRequired(true)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    specBuilder.setUserAuthenticationParameters(
-                        0,
-                        KeyProperties.AUTH_BIOMETRIC_STRONG
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    specBuilder.setUserAuthenticationValidityDurationSeconds(-1)
-                }
+                specBuilder.setUserAuthenticationParameters(
+                    0,
+                    KeyProperties.AUTH_BIOMETRIC_STRONG
+                )
             }
             else -> {
                 specBuilder.setUserAuthenticationRequired(true)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    specBuilder.setUserAuthenticationParameters(
-                        authDurationSeconds,
-                        KeyProperties.AUTH_BIOMETRIC_STRONG
-                    )
-                } else {
-                    @Suppress("DEPRECATION")
-                    specBuilder.setUserAuthenticationValidityDurationSeconds(authDurationSeconds)
-                }
+                specBuilder.setUserAuthenticationParameters(
+                    authDurationSeconds,
+                    KeyProperties.AUTH_BIOMETRIC_STRONG
+                )
             }
         }
     }
@@ -3209,10 +3140,7 @@ class KeystoreManager(
         specBuilder: KeyGenParameterSpec.Builder,
         preferStrongBox: Boolean
     ): Boolean {
-        if (preferStrongBox &&
-            sdkInt >= Build.VERSION_CODES.P &&
-            isStrongBoxAvailable()
-        ) {
+        if (preferStrongBox && isStrongBoxAvailable()) {
             specBuilder.setIsStrongBoxBacked(true)
             return true
         }
@@ -3220,15 +3148,13 @@ class KeystoreManager(
     }
 
     /**
-     * Apply attestation challenge to a key spec builder if supported.
+     * Apply attestation challenge to a key spec builder.
      */
     private fun applyAttestationChallenge(
         specBuilder: KeyGenParameterSpec.Builder,
         challenge: ByteArray = generateAttestationChallenge()
     ) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            specBuilder.setAttestationChallenge(challenge)
-        }
+        specBuilder.setAttestationChallenge(challenge)
     }
 
     // -------------------------------------------------------------------------
@@ -3798,18 +3724,17 @@ class KeystoreManager(
          */
         private const val AUTH_TIMEOUT_SECONDS = 5
 
-        /** `KeyProperties.SECURITY_LEVEL_*` values (API 31), inlined for API 28-30. */
+        /** `KeyProperties.SECURITY_LEVEL_*` values, inlined. */
         private const val KEY_INFO_LEVEL_UNKNOWN_SECURE = -2
-        private const val KEY_INFO_LEVEL_UNKNOWN = -1
         private const val KEY_INFO_LEVEL_SOFTWARE = 0
         private const val KEY_INFO_LEVEL_TRUSTED_ENVIRONMENT = 1
         private const val KEY_INFO_LEVEL_STRONGBOX = 2
 
         /**
          * Aliases whose generating spec asked for StrongBox and succeeded.
-         * KeyInfo cannot tell StrongBox from the TEE before API 31, so this is
-         * the API 28-30 signal; it is per process, so after a restart such a
-         * key reads as the TEE, an under-claim and never an over-claim.
+         * It decides only for a key in secure hardware whose KeyInfo names no
+         * level; it is per process, so after a restart such a key reads as
+         * the TEE, an under-claim and never an over-claim.
          */
         private val strongBoxSpecAliases: MutableSet<String> =
             java.util.concurrent.ConcurrentHashMap.newKeySet()
@@ -3817,26 +3742,22 @@ class KeystoreManager(
         /**
          * Maps a key's [KeyInfo] to its [KeySecurityLevel].
          *
-         * @param sdkInt The platform API level.
-         * @param keyInfoLevel `KeyInfo.securityLevel` on API 31+, else
-         *                     `SECURITY_LEVEL_UNKNOWN` (-1).
-         * @param insideSecureHardware `KeyInfo.isInsideSecureHardware`.
+         * @param keyInfoLevel `KeyInfo.securityLevel`.
+         * @param insideSecureHardware `KeyInfo.isInsideSecureHardware`; it
+         *                             decides where [keyInfoLevel] names no level.
          * @param strongBoxSpec Whether the spec that generated the key asked
          *                      for StrongBox and succeeded.
          */
         fun securityLevelOf(
-            sdkInt: Int,
             keyInfoLevel: Int,
             insideSecureHardware: Boolean,
             strongBoxSpec: Boolean
         ): KeySecurityLevel {
-            if (sdkInt >= Build.VERSION_CODES.S) {
-                when (keyInfoLevel) {
-                    KEY_INFO_LEVEL_STRONGBOX -> return KeySecurityLevel.STRONGBOX
-                    KEY_INFO_LEVEL_TRUSTED_ENVIRONMENT,
-                    KEY_INFO_LEVEL_UNKNOWN_SECURE -> return KeySecurityLevel.TEE
-                    KEY_INFO_LEVEL_SOFTWARE -> return KeySecurityLevel.SOFTWARE
-                }
+            when (keyInfoLevel) {
+                KEY_INFO_LEVEL_STRONGBOX -> return KeySecurityLevel.STRONGBOX
+                KEY_INFO_LEVEL_TRUSTED_ENVIRONMENT,
+                KEY_INFO_LEVEL_UNKNOWN_SECURE -> return KeySecurityLevel.TEE
+                KEY_INFO_LEVEL_SOFTWARE -> return KeySecurityLevel.SOFTWARE
             }
             return when {
                 !insideSecureHardware -> KeySecurityLevel.SOFTWARE

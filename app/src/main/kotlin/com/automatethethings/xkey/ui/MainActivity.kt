@@ -130,20 +130,13 @@ class MainActivity : AppCompatActivity() {
     /** Whether Recent Activity shows what was read. */
     private var recentActivityShown = false
 
-    // Required Bluetooth permissions based on SDK version
+    // Required Bluetooth permissions
     private val requiredPermissions: Array<String>
-        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            arrayOf(
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.BLUETOOTH_ADVERTISE,
-                Manifest.permission.BLUETOOTH_SCAN
-            )
-        } else {
-            arrayOf(
-                Manifest.permission.BLUETOOTH,
-                Manifest.permission.BLUETOOTH_ADMIN
-            )
-        }
+        get() = arrayOf(
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_SCAN
+        )
 
     // Permission launcher
     private val permissionLauncher = registerForActivityResult(
@@ -623,11 +616,7 @@ class MainActivity : AppCompatActivity() {
         binding.textAndroidVersion.text = androidVersion
 
         // Security Patch Level
-        val securityPatch = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            Build.VERSION.SECURITY_PATCH
-        } else {
-            getString(R.string.device_info_not_available)
-        }
+        val securityPatch = Build.VERSION.SECURITY_PATCH
         binding.textSecurityPatch.text = securityPatch
 
         // BLE Device Name (what peers see during pairing)
@@ -635,15 +624,11 @@ class MainActivity : AppCompatActivity() {
         val deviceName = try { btAdapter?.name } catch (_: SecurityException) { null } ?: Build.MODEL
         binding.textDeviceName.text = deviceName
 
-        // BLE MAC Address - Android 6.0+ returns fake 02:00:00:00:00:00 due to MAC randomization
+        // BLE MAC Address - Android returns fake 02:00:00:00:00:00 due to MAC randomization
         binding.textBleAddress.text = getString(R.string.device_info_ble_address_randomized)
 
         // Check StrongBox availability
-        val hasStrongBox = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
-        } else {
-            false
-        }
+        val hasStrongBox = packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
         updateCapabilityRow(
             binding.iconStrongBoxInfo,
             binding.textStrongBoxInfo,
@@ -657,7 +642,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         // Check TEE availability (all modern Android devices have TEE)
-        val hasTee = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+        val hasTee = true
         updateCapabilityRow(
             binding.iconTeeInfo,
             binding.textTeeInfo,
@@ -890,11 +875,7 @@ class MainActivity : AppCompatActivity() {
             action = XKeyGattService.ACTION_START_ADVERTISING
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
+        startForegroundService(intent)
 
         bindRequested = true
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)

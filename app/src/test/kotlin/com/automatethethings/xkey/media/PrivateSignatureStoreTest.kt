@@ -42,7 +42,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * On API 30+ the app may not write to a camera's files, so the automatic
+ * The app may not write to a camera's files, so the automatic
  * signer's in-file write is refused (EACCES). The signature must then be
  * kept where verification still finds it, never dropped with a log line.
  */

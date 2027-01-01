@@ -18,13 +18,13 @@ package com.automatethethings.xkey.crypto
 /**
  * Which Keystore operations the running Android release can perform.
  *
- * Every function takes the SDK level explicitly so JVM tests can cover both
- * sides of each API floor; callers pass `Build.VERSION.SDK_INT`.
+ * [supportedAlgorithms] takes the SDK level explicitly so JVM tests can cover
+ * both sides of its API floor; callers pass `Build.VERSION.SDK_INT`.
  */
 object KeystoreCapabilities {
 
     /**
-     * Algorithms every supported release (minSdk 28) can generate. Each RS*
+     * Algorithms every supported release can generate. Each RS*
      * name takes any modulus of 2048, 3072 or 4096 bits through
      * local.generateKey's keySizeBits; ES512, RS3072/4096, AES192 and
      * HMAC-SHA384 are TEE keys (StrongBox guarantees none of them).
@@ -45,20 +45,10 @@ object KeystoreCapabilities {
         return MlDsaParameterSet.entries.filter { it in supported }.map { it.wireName }
     }
 
-    /** Keystore key agreement (`KeyProperties.PURPOSE_AGREE_KEY`) is API 31. */
-    const val ECDH_MIN_SDK = 31
-
-    /** True when local.ecdh can run on [sdk]. */
-    fun supportsEcdh(sdk: Int): Boolean = sdk >= ECDH_MIN_SDK
-
     /** Keystore Ed25519 keys (`ECGenParameterSpec("ed25519")`) are API 33. */
     const val ED25519_MIN_SDK = 33
 
     /** Algorithms local.generateKey can create on [sdk]; EdDSA is a Keystore Ed25519 key from API 33. */
     fun supportedAlgorithms(sdk: Int): List<String> =
         if (sdk >= ED25519_MIN_SDK) BASE_ALGORITHMS + "EdDSA" else BASE_ALGORITHMS
-
-    /** Why local.ecdh is refused on [sdk]. */
-    fun ecdhUnsupportedReason(sdk: Int): String =
-        "local.ecdh requires Android 12 (API $ECDH_MIN_SDK); this device runs API $sdk"
 }

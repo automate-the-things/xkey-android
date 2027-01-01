@@ -80,7 +80,7 @@ import javax.net.ssl.X509TrustManager
 /**
  * Every TLS client in the app speaks TLS 1.3 and nothing else: a server that
  * offers only TLS 1.2 is refused, a TLS 1.3 server is accepted, and a socket
- * that cannot speak TLS 1.3 at all (Android 9) fails closed instead of falling
+ * that cannot speak TLS 1.3 at all fails closed instead of falling
  * back.
  */
 class Tls13OnlyTest {

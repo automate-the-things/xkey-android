@@ -263,9 +263,8 @@ class DnsTlsaResolver internal constructor(
      * [serverHost] — without it an SSLSocket validates the chain but not the
      * name, which leaves DoT open to any host holding a valid certificate
      * (RFC 8310 Section 8.1) — and restricts the connection to TLS 1.3 only
-     * ([TlsPolicy]). A socket that cannot speak TLS 1.3 (Android 9 has none in
-     * its platform provider) fails closed with a [DaneTlsaException] before any
-     * connection is made; there is no fallback to TLS 1.2.
+     * ([TlsPolicy]). A socket that cannot speak TLS 1.3 fails closed
+     * with a [DaneTlsaException] before any connection is made; there is no fallback to TLS 1.2.
      */
     private fun exchangeTls(query: ByteArray): ByteArray {
         val socket = tlsSocketFactory.createSocket() as SSLSocket

@@ -323,8 +323,8 @@ class BleClientCallbackTest {
 
     /**
      * Android 12 and below deliver notifications through the deprecated
-     * overload that reads `characteristic.value`. minSdk is 28, so that is the
-     * path most devices in the field take.
+     * overload that reads `characteristic.value`. minSdk is 31, so devices
+     * in the field still take that path.
      */
     @Suppress("DEPRECATION")
     @Test

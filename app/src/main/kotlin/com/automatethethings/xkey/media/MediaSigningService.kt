@@ -374,7 +374,7 @@ class MediaSigningService : Service() {
 
         /** The system refused a foreground start: from the background, or with the daily time used up. */
         private fun isRefusedStart(e: IllegalStateException): Boolean =
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException
+            e is ForegroundServiceStartNotAllowedException
 
         /**
          * Records the pause ([MediaSigningSettingsRepository.pause]) and
@@ -847,7 +847,7 @@ class MediaSigningService : Service() {
                 arrayOf(afterId.toString(), since, since, (onSince?.let(::firstSecondAfter) ?: 0L).toString())
             )
             putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "$id ASC")
-            // Honoured from API 30; reading only a page keeps the bound below it.
+            // Reading only a page keeps the bound where a provider ignores the limit.
             putInt(ContentResolver.QUERY_ARG_LIMIT, CATCH_UP_PAGE)
         }
         val cursor = contentResolver.query(collection, arrayOf(id), query, null)
