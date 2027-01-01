@@ -86,11 +86,15 @@ internal object TlsPolicy {
 
     /**
      * [message], with the reason added when [failure] or one of its causes is a
-     * missing or refused TLS 1.3: this Android version, or [server], lacks it.
-     * Any other failure returns [message] unchanged.
+     * failed lookup of an [EncryptedDns], or a missing or refused TLS 1.3: this
+     * Android version, or [server], lacks it. Any other failure returns [message]
+     * unchanged.
      */
     fun failureMessage(message: String, failure: Throwable, server: String = "the server"): String {
         return when {
+            // First, since a failure on the way to the DNS server would otherwise
+            // be told of [server].
+            lookupFailure(failure) != null -> lookupFailureMessage(message, failure)
             // A rejected certificate is no version problem, and its message can
             // quote names the peer chose, so nothing in it is matched.
             isCertificateFailure(failure) -> message
@@ -101,6 +105,13 @@ internal object TlsPolicy {
             else -> message
         }
     }
+
+    /** [message], with the reason added when [failure] comes from a failed lookup of an [EncryptedDns]. */
+    fun lookupFailureMessage(message: String, failure: Throwable): String =
+        lookupFailure(failure)?.let { "$message: ${it.message}" } ?: message
+
+    private fun lookupFailure(failure: Throwable): EncryptedDnsException? =
+        causes(failure).filterIsInstance<EncryptedDnsException>().firstOrNull()
 
     private fun isPlatformWithoutTls13(failure: Throwable): Boolean {
         val text = failure.message ?: return false

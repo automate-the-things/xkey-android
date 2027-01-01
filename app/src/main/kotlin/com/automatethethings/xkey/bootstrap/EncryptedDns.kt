@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 import javax.net.ssl.SSLSocketFactory
 import okhttp3.Dns
+import okhttp3.OkHttpClient
 
 /**
  * A lookup of [EncryptedDns] that failed. The message names the DNS server and
@@ -38,6 +39,13 @@ class EncryptedDnsException internal constructor(
         initCause(cause)
     }
 }
+
+/**
+ * This client with [dns] in place of its own `Dns`, for the host of a redirect
+ * too; the client itself without one.
+ */
+internal fun OkHttpClient.lookingUpThrough(dns: EncryptedDns?): OkHttpClient =
+    if (dns == null) this else newBuilder().dns(dns).build()
 
 /**
  * Looks names up over DNS over TLS (RFC 7858) and in no other way.

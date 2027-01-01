@@ -91,13 +91,17 @@ class DaneTlsaException(message: String, cause: Throwable? = null) : Exception(m
  *
  * DNS-over-TLS uses the platform's default socket factory; only code of this
  * module can supply another one.
+ *
+ * Given an [EncryptedDns], it sends the query to the servers of that lookup, over
+ * the same kind of connection, and uses no server and no time limit of its own.
  */
 class DnsTlsaResolver internal constructor(
     dnsServer: String,
     private val dnsOverTls: Boolean,
     private val requireDnssec: Boolean,
     private val timeoutMs: Int,
-    private val tlsSocketFactory: SSLSocketFactory
+    private val tlsSocketFactory: SSLSocketFactory,
+    private val encryptedDns: EncryptedDns? = null
 ) {
     constructor(
         dnsServer: String,
@@ -110,6 +114,16 @@ class DnsTlsaResolver internal constructor(
         requireDnssec,
         timeoutMs,
         SSLSocketFactory.getDefault() as SSLSocketFactory
+    )
+
+    /** A resolver that asks through [encryptedDns]. */
+    internal constructor(encryptedDns: EncryptedDns, requireDnssec: Boolean) : this(
+        dnsServer = "",
+        dnsOverTls = true,
+        requireDnssec = requireDnssec,
+        timeoutMs = 0,
+        tlsSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
+        encryptedDns = encryptedDns
     )
 
     private val serverHost: String
@@ -136,7 +150,8 @@ class DnsTlsaResolver internal constructor(
     /**
      * Looks up TLSA records for [hostname]:[port]. Throws [DaneTlsaException]
      * when the lookup fails, DNSSEC is required but the AD flag is absent, or
-     * no TLSA records exist.
+     * no TLSA records exist, and [EncryptedDnsException] when the [EncryptedDns]
+     * it was given gets no answer.
      */
     fun lookupTlsa(hostname: String, port: Int): List<TlsaRecord> {
         require(hostname.isNotBlank() && hostname.length <= 253) { "invalid hostname" }
@@ -145,7 +160,9 @@ class DnsTlsaResolver internal constructor(
         val qname = "_$port._tcp.${hostname.trimEnd('.')}."
         val query = buildQuery(qname)
 
-        val response = if (dnsOverTls) {
+        val response = if (encryptedDns != null) {
+            encryptedDns.exchange(query)
+        } else if (dnsOverTls) {
             exchangeTls(query)
         } else {
             val udpResponse = exchangeUdp(query)
@@ -157,7 +174,7 @@ class DnsTlsaResolver internal constructor(
     }
 
     internal fun buildQuery(qname: String): ByteArray =
-        DnsMessage.query(qname, DnsRecordType.TLSA, dnssecOk = true, hideClientSubnet = false)
+        DnsMessage.query(qname, DnsRecordType.TLSA, dnssecOk = true, hideClientSubnet = encryptedDns != null)
 
     /**
      * Sends [query] over UDP and returns the first datagram that actually came
