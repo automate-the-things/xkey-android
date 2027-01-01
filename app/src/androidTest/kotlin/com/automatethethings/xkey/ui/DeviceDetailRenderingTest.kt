@@ -145,7 +145,11 @@ class DeviceDetailRenderingTest {
     @Test
     fun anAttestationHoursOld_isReportedInHours() {
         mutateDevice {
-            it.copy(lastAttestationTime = System.currentTimeMillis() - 2 * HOUR_MS)
+            it.copy(
+                lastAttestationTime = System.currentTimeMillis() - 2 * HOUR_MS,
+                // A check without the rule it was recorded under is dropped on reading.
+                attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION
+            )
         }
 
         val scenario = launch()
@@ -174,6 +178,7 @@ class DeviceDetailRenderingTest {
         mutateDevice {
             it.copy(
                 lastAttestationTime = System.currentTimeMillis(),
+                attestationVersion = PairedDeviceData.CURRENT_ATTESTATION_VERSION,
                 attestationGracePeriodMinutes = 1
             )
         }

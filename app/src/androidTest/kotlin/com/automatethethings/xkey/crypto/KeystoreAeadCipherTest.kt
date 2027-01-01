@@ -14,20 +14,28 @@
  */
 package com.automatethethings.xkey.crypto
 
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.automatethethings.xkey.XKeyApplication
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.AEADBadTagException
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
  * Instrumented tests for [KeystoreAeadCipher], the shared AES-256-GCM at-rest
@@ -75,7 +83,70 @@ class KeystoreAeadCipherTest {
 
     /** Without a keyring the cipher writes the older format, which has no inner record. */
     private fun assertKeyringInstalled() =
-        assertNotNull("the app must have installed its keyring", AppSealKeyring.installed())
+        assertNotNull("a keyring must be installed", AppSealKeyring.installed())
+
+    /**
+     * Runs [block] with a keyring installed that holds its data key.
+     *
+     * The app makes its keyring only on a device with a screen lock. Where it
+     * has one, [block] uses it as it is: a sealed one fails the test, which
+     * never opens, replaces or deletes the app's keyring. Where it has none, a
+     * keyring of this test's own, with its files in the cache directory, is
+     * installed for the length of [block] and then taken away again. What the
+     * app itself encrypted in that time could not be read later, so [block]
+     * is to hold nothing but the encryption under test.
+     */
+    private fun withKeyring(block: () -> Unit) {
+        val held = AppSealKeyring.installed()
+        if (held != null) {
+            assertNotNull("the app's keyring is sealed, and this test does not open it", held.dataKey)
+            block()
+            return
+        }
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appDir = File(context.noBackupFilesDir, XKeyApplication.APP_SEAL_DIR)
+        assertFalse(
+            "the app has a keyring it did not load, and this test does not replace it",
+            File(appDir, AppSealKeyring.CREDENTIAL_FILE).exists()
+        )
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val hadResumeKey = keyStore.containsAlias(KeystoreAeadCipher.APP_SEAL_RESUME_ALIAS)
+        val dir = File(context.cacheDir, alias)
+        try {
+            val own = ownKeyring(dir)
+            assertSame("another keyring was installed meanwhile", own, AppSealKeyring.install(own))
+            try {
+                block()
+            } finally {
+                AppSealKeyring.uninstallForTest()
+            }
+        } finally {
+            dir.deleteRecursively()
+            // Made by the keyring for its resume copy, under the app's one alias.
+            if (!hadResumeKey && keyStore.containsAlias(KeystoreAeadCipher.APP_SEAL_RESUME_ALIAS)) {
+                keyStore.deleteEntry(KeystoreAeadCipher.APP_SEAL_RESUME_ALIAS)
+            }
+        }
+    }
+
+    /**
+     * An unsealed keyring with its files in [dir]. Its stored data key is
+     * wrapped under a key in memory: the credential key of the app needs a
+     * screen lock and a user who unlocks it.
+     */
+    private fun ownKeyring(dir: File): AppSealKeyring {
+        assertTrue("cannot make $dir", dir.mkdirs())
+        val wrappingKey = SecretKeySpec(randomBytes(AppDataKey.SIZE_BYTES), "AES")
+        val wrap = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, wrappingKey) }
+        val formatVersion = byteArrayOf(1)
+        File(dir, AppSealKeyring.CREDENTIAL_FILE)
+            .writeBytes(formatVersion + wrap.doFinal(randomBytes(AppDataKey.SIZE_BYTES)))
+        val unwrap = Cipher.getInstance("AES/GCM/NoPadding").apply {
+            init(Cipher.DECRYPT_MODE, wrappingKey, GCMParameterSpec(tagSize * 8, wrap.iv))
+        }
+        return AppSealKeyring(dir, bootCount = { 0 }, sealOnReboot = { false }).also { it.unsealWith(unwrap) }
+    }
 
     @Test
     fun encryptDecryptRoundTripsArbitraryBytes() {
@@ -87,7 +158,7 @@ class KeystoreAeadCipherTest {
     }
 
     @Test
-    fun emptyPlaintextRoundTripsToTheTwoLayersOverheadOnly() {
+    fun emptyPlaintextRoundTripsToTheTwoLayersOverheadOnly() = withKeyring {
         assertKeyringInstalled()
 
         val encrypted = cipher.encrypt(ByteArray(0))
@@ -97,7 +168,7 @@ class KeystoreAeadCipherTest {
     }
 
     @Test
-    fun ciphertextLayoutIsTheInnerRecordInsideTheKeystoreLayer() {
+    fun ciphertextLayoutIsTheInnerRecordInsideTheKeystoreLayer() = withKeyring {
         assertKeyringInstalled()
         val plaintext = randomBytes(37)
 

@@ -65,6 +65,13 @@ private const val AWAIT_TIMEOUT_MS = 10_000L
  */
 const val PROMPT_TIMEOUT_MS = 20_000L
 
+/**
+ * Budget for the trust store to show its list. Each time it opens it first
+ * reads every certificate the system trusts, and a read of a screen that is
+ * closed again runs on to its end, so the reads of earlier tests slow this one.
+ */
+const val TRUST_STORE_LIST_TIMEOUT_MS = 30_000L
+
 /** Poll interval for the polling helpers. */
 private const val AWAIT_POLL_MS = 50L
 

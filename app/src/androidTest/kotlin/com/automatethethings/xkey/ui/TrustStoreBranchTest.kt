@@ -284,6 +284,11 @@ class TrustStoreBranchTest {
         val expected = certificate.subjectX500Principal.name.take(SUBJECT_TRUNCATION)
 
         val scenario = launch()
+        // The list comes from a coroutine, and the scan below only counts the
+        // rows it finds: an empty list would be scanned once and given up.
+        awaitCondition("The list should hold the seeded certificate", TRUST_STORE_LIST_TIMEOUT_MS) {
+            recyclerItemCount(scenario) >= createdFingerprints.size
+        }
 
         assertShownTextInList(scenario, expected)
         RowFlowInteractions.longClickText(scenario, expected)
