@@ -141,12 +141,14 @@ echo "$CMDLINE_TOOLS_SHA256  $tools/clt.zip" | sha256sum -c
 unzip -q "$tools/clt.zip" -d "$tools"
 sdkmanager="$tools/cmdline-tools/bin/sdkmanager"
 "$sdkmanager" --sdk_root="$ANDROID_HOME" --licenses
-"$sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" platform-tools
+"$sdkmanager" --sdk_root="$ANDROID_HOME" "platforms;$ANDROID_PLATFORM" "build-tools;$ANDROID_BUILD_TOOLS" platform-tools \
+  "ndk;$ANDROID_NDK" "cmake;$ANDROID_CMAKE"
 make build
 make test
 ```
 
 Set `ANDROID_HOME` in every new shell, or set `sdk.dir` in `local.properties`.
+The NDK and CMake compile the Argon2 source in `app/src/main/cpp`.
 The first build downloads Gradle, a Java 21 runtime and the dependencies.
 
 Turn on USB debugging on the phone (Settings > Developer options), connect it

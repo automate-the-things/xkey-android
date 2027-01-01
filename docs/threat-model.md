@@ -1,6 +1,6 @@
 # xkey-android threat model
 
-> **Status: REFERENCE** · Scope: the assets, actors, entry points and threats of the phone app · Last verified: 2026-12-27
+> **Status: REFERENCE** · Scope: the assets, actors, entry points and threats of the phone app · Last verified: 2026-12-31
 
 xkey-android is a phone authenticator and companion for go-xkey. It:
 
@@ -45,6 +45,7 @@ This threat model describes the product design. The release notes for your versi
 | The DAK | The phone's identity. |
 | Keystore and StrongBox keys | They are non-exportable. |
 | Exportable symmetric keys | They are software-backed. |
+| PINs and vault passphrases | The app stores a hash or a wrapped key, never the PIN or passphrase. While one is entered it is in the app's memory. |
 | Software ML-DSA keys | They are non-exportable. The app signs with them in software and stores them sealed under Keystore keys. |
 | The pairing record | The fingerprint, held on both sides. |
 | Reach into go-xkms through `remote.*` | List keys, sign, verify, encrypt, decrypt, derive, generate, delete, attest, share keys, and list and sign with PIV slots. |
@@ -118,6 +119,7 @@ T11 is not in the table: the number was withdrawn and is not used again.
 | T17 | Tampering | A tampered or foreign backup is restored to the desktop. | The desktop refuses a wrong password or a damaged backup. The phone never decrypts a backup and applies none to its own data. The restore dialog says whether the desktop lists the chosen backup. | The phone cannot tell what a backup holds or whether it was changed. | Use a strong backup password. Read what the restore dialog says about the backup before you restore it. |
 | T18 | Spoofing | A desktop asks the phone to co-sign something other than what the user is shown. | Only a paired desktop can ask, and only for a `signing` key and a whole digest. Every request needs a biometric approval, and the approved key must be the one that signs. | The prompt names the first 8 hex characters of the hash, not the content. The user vouches for the hash that was sent. | Approve only a co-signing request that you started and expect. |
 | T19 | Elevation of privilege | A compromised paired desktop uses the phone's keys to sign or decrypt. | Non-exportable keys stay on the phone. FIDO2 assertions, user verification and co-signing ask the user every time. Opening a key to all desktops needs an approval. The audit log records signing and decryption requests. | While it is paired, the desktop can use a key that needs no approval without asking the user. | Require user authentication on high-value keys. Review the audit log, and unpair a desktop you no longer trust. |
+| T20 | Elevation of privilege | A memory error in the app's own C code, which hashes PINs and vault passphrases with Argon2id, runs in the app's process and gives access to its memory. | Little C code runs, on few inputs: one function with one caller, which takes the PIN or passphrase, the salt and room for the hash. The costs are fixed in the C code, and it refuses other lengths. The source is the published reference implementation, unchanged; every build compares it with a list of SHA-256 values. The app uses it only after a known answer in the same process, and overwrites its working memory after each hash. A test fails when other code of the app loads a library of the project's own or declares an external function. | An error in the reference implementation itself would be in the app. The PIN or passphrase is also in the app's managed memory while it is checked, where the app cannot erase every copy. | Keep the app up to date. |
 
 ## Out of scope
 
