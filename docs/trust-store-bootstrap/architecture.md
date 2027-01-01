@@ -124,7 +124,17 @@ the TLSA records at the DNS server of the DANE settings. With an `EncryptedDns`:
 - All lookups of one method share its time limit, which also ends a blocked
   connection to the DNS server.
 - A failed lookup ends the whole download: no other method is tried, and the
-  name is not looked up in another way. The message names the DNS server.
+  name is not looked up in another way. The message names the DNS server. If
+  enabled methods were left over, it says that the lookup failed and the
+  download stopped, not that all methods failed.
+- A TLSA answer without one record the app can use is a failed lookup. The app
+  can use the usages 2 and 3, the selectors 0 and 1 and the matching types 0, 1
+  and 2. Beside a usable record the others are passed over: they match no
+  certificate.
+- An answer with a CNAME whose name does not fill its record data is refused, in
+  whichever section the CNAME is. Only CNAMEs of the answer section decide which
+  other names the records may belong to. Both also hold for the TLSA lookup
+  without an `EncryptedDns`.
 
 A response body over `MAX_RESPONSE_SIZE` is refused. `parsePemBundle` refuses a
 bundle with more than `MAX_BUNDLE_CERTIFICATES` certificates; the Noise
