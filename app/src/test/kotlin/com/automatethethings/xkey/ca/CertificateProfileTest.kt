@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.ca
 
+import com.automatethethings.xkey.crypto.SoftwareTpm
 import org.bouncycastle.asn1.x509.KeyUsage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -69,6 +70,38 @@ class CertificateProfileTest {
         assertEquals(365, profile.validityDays)
         assertEquals("idevid", profile.profileName)
         assertNull(profile.extendedKeyUsageOIDs)
+        assertNull(profile.san)
+    }
+
+    // -------------------------------------------------------------------------
+    // The profiles of a desktop TPM's two keys
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `TcgIAK names its TPM and the policies of an attestation key`() {
+        val name = TcgDeviceIdentityName(SoftwareTpm().ekCertificate)
+        val profile = CertificateProfile.TcgIAK(name)
+
+        assertEquals(365, profile.validityDays)
+        assertEquals("idevid", profile.profileName)
+        assertEquals(KeyUsage.digitalSignature, profile.keyUsageBits)
+        assertNull(profile.extendedKeyUsageOIDs)
+        assertEquals(listOf("2.23.133.11.1.1", "2.23.133.11.1.3"), profile.certificatePolicyOIDs)
+        assertEquals(name, profile.tcgDeviceIdentityName)
+        assertNull(profile.san)
+    }
+
+    @Test
+    fun `TcgIDevID names its TPM, the policies of a device identity and client authentication`() {
+        val name = TcgDeviceIdentityName(SoftwareTpm().ekCertificate)
+        val profile = CertificateProfile.TcgIDevID(name)
+
+        assertEquals(365, profile.validityDays)
+        assertEquals("idevid", profile.profileName)
+        assertEquals(KeyUsage.digitalSignature, profile.keyUsageBits)
+        assertEquals(listOf("1.3.6.1.5.5.7.3.2"), profile.extendedKeyUsageOIDs)
+        assertEquals(listOf("2.23.133.11.1.1", "2.23.133.11.1.2"), profile.certificatePolicyOIDs)
+        assertEquals(name, profile.tcgDeviceIdentityName)
         assertNull(profile.san)
     }
 

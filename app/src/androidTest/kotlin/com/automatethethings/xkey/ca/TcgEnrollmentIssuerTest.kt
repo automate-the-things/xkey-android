@@ -20,8 +20,19 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.MediumTest
 import kotlinx.coroutines.runBlocking
+import org.bouncycastle.asn1.ASN1ObjectIdentifier
+import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x500.X500NameBuilder
 import org.bouncycastle.asn1.x500.style.BCStyle
+import org.bouncycastle.asn1.x509.CertificatePolicies
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -30,10 +41,12 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
+import java.math.BigInteger
 import java.security.KeyPairGenerator
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
+import java.util.Date
 import java.util.UUID
 
 /**
@@ -98,7 +111,7 @@ class TcgEnrollmentIssuerTest {
             addRDN(BCStyle.CN, "tcg-issuer-test")
         }.build()
 
-        val issued = ca.issueForPublicKey(deviceKey.public, subject, CertificateProfile.IDevID())
+        val issued = ca.issueForPublicKey(deviceKey.public, subject, CertificateProfile.TcgIDevID(tpmName))
 
         val certificate = parse(issued.certificate)
         assertEquals(
@@ -117,7 +130,7 @@ class TcgEnrollmentIssuerTest {
         val subject = X500NameBuilder(BCStyle.INSTANCE)
             .addRDN(BCStyle.CN, "tcg-issuer-chain").build()
 
-        val issued = ca.issueForPublicKey(deviceKey.public, subject, CertificateProfile.IDevID())
+        val issued = ca.issueForPublicKey(deviceKey.public, subject, CertificateProfile.TcgIAK(tpmName))
 
         val leaf = parse(issued.certificate)
         val intermediate = ca.getIntermediateCertificate()
@@ -150,7 +163,7 @@ class TcgEnrollmentIssuerTest {
             .addRDN(BCStyle.CN, "tcg-issuer-extensions").build()
 
         val certificate = parse(
-            ca.issueForPublicKey(deviceKey.public, subject, CertificateProfile.IDevID()).certificate
+            ca.issueForPublicKey(deviceKey.public, subject, CertificateProfile.TcgIDevID(tpmName)).certificate
         )
 
         assertEquals("an end-entity certificate must not be a CA", -1, certificate.basicConstraints)
@@ -165,6 +178,38 @@ class TcgEnrollmentIssuerTest {
             "an authority key identifier is required for path building",
             certificate.getExtensionValue("2.5.29.35")
         )
+        assertEquals(listOf("1.3.6.1.5.5.7.3.2"), certificate.extendedKeyUsage)
+        val extensions = JcaX509CertificateHolder(certificate).extensions
+        assertEquals(
+            "the certificate names the TPM",
+            tpmName.toGeneralNames(),
+            GeneralNames.fromExtensions(extensions, Extension.subjectAlternativeName).names.toList()
+        )
+        assertEquals(
+            listOf("2.23.133.11.1.1", "2.23.133.11.1.2"),
+            CertificatePolicies.fromExtensions(extensions).policyInformation.map { it.policyIdentifier.id }
+        )
+    }
+
+    /** The name of a TPM, from an EK certificate a made-up vendor signs here. */
+    private val tpmName: TcgDeviceIdentityName by lazy {
+        val vendorKeys = KeyPairGenerator.getInstance("EC").apply {
+            initialize(ECGenParameterSpec("secp256r1"))
+        }.generateKeyPair()
+        val vendor = X500NameBuilder(BCStyle.INSTANCE)
+            .addRDN(ASN1ObjectIdentifier("2.23.133.2.1"), "id:49465800").build()
+        val now = System.currentTimeMillis()
+        val holder = JcaX509v3CertificateBuilder(
+            X500Name("CN=TPM vendor"), BigInteger.valueOf(now), Date(now - 60_000), Date(now + 86_400_000),
+            X500Name("CN=TPM EK"), newEcKey()
+        )
+            .addExtension(Extension.subjectAlternativeName, false, GeneralNames(GeneralName(vendor)))
+            .addExtension(
+                Extension.authorityKeyIdentifier, false,
+                JcaX509ExtensionUtils().createAuthorityKeyIdentifier(vendorKeys.public)
+            )
+            .build(JcaContentSignerBuilder("SHA256withECDSA").build(vendorKeys.private))
+        TcgDeviceIdentityName(JcaX509CertificateConverter().getCertificate(holder))
     }
 
     private fun newEcKey() = KeyPairGenerator.getInstance("EC").apply {
