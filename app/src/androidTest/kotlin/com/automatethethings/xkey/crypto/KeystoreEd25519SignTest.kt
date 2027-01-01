@@ -19,6 +19,8 @@ import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
+import org.bouncycastle.crypto.signers.Ed25519Signer
+import org.bouncycastle.crypto.util.PublicKeyFactory
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,10 +30,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.security.KeyFactory
 import java.security.KeyStore
-import java.security.Signature
-import java.security.spec.X509EncodedKeySpec
 
 /** An EdDSA general key is made in the device's Android Keystore and signs through signWithAlgorithm. */
 @RunWith(AndroidJUnit4::class)
@@ -71,11 +70,11 @@ class KeystoreEd25519SignTest {
         val signature = runBlocking { keystoreManager.signWithAlgorithm(keyId, message, "EdDSA") }
 
         assertEquals(64, signature.size)
-        val publicKey = KeyFactory.getInstance("Ed25519").generatePublic(X509EncodedKeySpec(der))
-        val verifies = Signature.getInstance("Ed25519").run {
-            initVerify(publicKey)
-            update(message)
-            verify(signature)
+        // Bouncy Castle checks it: not every release has a platform provider that reads an Ed25519 public key.
+        val verifies = Ed25519Signer().run {
+            init(false, PublicKeyFactory.createKey(der))
+            update(message, 0, message.size)
+            verifySignature(signature)
         }
         assertTrue("the Keystore's Ed25519 signature verifies under the returned key", verifies)
     }
