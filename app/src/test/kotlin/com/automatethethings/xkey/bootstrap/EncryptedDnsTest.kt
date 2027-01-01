@@ -439,6 +439,29 @@ class EncryptedDnsTest {
     }
 
     @Test
+    fun aCnameThatDoesNotFillItsRecordIsRefused() {
+        val alias = "alias.example.test"
+        fun reply(query: ByteArray, cname: ByteArray, owner: String = HOST) = DnsWire.replyTo(
+            query,
+            listOf(
+                DnsAnswer("$owner.", DnsWire.TYPE_CNAME, cname),
+                DnsAnswer("$alias.", DnsWire.TYPE_A, ByteArray(4) { 9 }),
+                DnsAnswer("$HOST.", DnsWire.TYPE_A, ByteArray(4) { 8 })
+            ).filter { owner == HOST || it.owner != "$alias." }
+        )
+
+        val cases = mapOf<String, (ByteArray) -> ByteArray>(
+            "two bytes after the name" to { q -> reply(q, DnsWire.encodeName(alias) + byteArrayOf(0, 0)) },
+            // Without data of its own, the name is read from the record that follows.
+            "no name" to { q -> reply(q, ByteArray(0)) },
+            "a name of another owner" to { q ->
+                reply(q, DnsWire.encodeName(alias) + byteArrayOf(0), owner = "other.example.test")
+            }
+        )
+        cases.forEach { (case, respond) -> assertCannotBeUsed(case, respond) }
+    }
+
+    @Test
     fun aCnameWithoutAnAddressIsAnUnknownName() {
         val server = stub { query ->
             DnsWire.replyTo(

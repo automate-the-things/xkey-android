@@ -157,18 +157,25 @@ internal class DnsMessage private constructor(
      * Returns the owner names a record of the answer may legitimately carry:
      * the queried name plus any canonical name reachable from it through CNAMEs
      * in the same answer section (RFC 1034 Section 3.6.2). The chain is
-     * depth-limited.
+     * depth-limited. Every CNAME is read, and its name must fill the record's
+     * data: a longer name would take its rest from the record that follows.
      */
     private fun resolveOwnerNames(answers: List<ResourceRecord>, qname: String): Set<String> {
+        val targets = answers.filter { it.type == TYPE_CNAME }.associateWith { cname ->
+            val (target, end) = readName(response, cname.rdataStart)
+            if (end != cname.rdataStart + cname.rdLength) {
+                throw DnsMessageException("CNAME does not end with its record data")
+            }
+            target
+        }
         val owners = linkedSetOf(qname)
         var depth = 0
         var extended = true
         while (extended && depth++ < MAX_CNAME_DEPTH) {
             extended = false
-            for (answer in answers) {
-                if (answer.type != TYPE_CNAME || answer.rrClass != CLASS_IN) continue
-                if (answer.owner !in owners) continue
-                if (owners.add(readName(response, answer.rdataStart).first)) extended = true
+            for ((cname, target) in targets) {
+                if (cname.rrClass != CLASS_IN || cname.owner !in owners) continue
+                if (owners.add(target)) extended = true
             }
         }
         return owners
