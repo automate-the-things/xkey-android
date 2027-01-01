@@ -86,7 +86,7 @@ class TcgCsrIDevIDTest {
     @Test
     fun `refuses a CSR too short to hold its own header`() {
         try {
-            TcgCsrIDevID.parse(ByteArray(20))
+            TcgCsrIDevID.parse(buildPackage().packed.copyOf(20))
             fail("a truncated CSR must not parse")
         } catch (e: TcgCsrException) {
             assertTrue(e.message!!.contains("too short"))
@@ -169,6 +169,42 @@ class TcgCsrIDevIDTest {
         packed[0] = 2
 
         assertEquals("CSR structure version is 0x02000100, expected 0x01000100", parseRefusal(packed))
+    }
+
+    private fun tooShort(size: Int) = "CSR is $size bytes, too short to hold its own header"
+
+    @Test
+    fun `a short request of another version is refused by its version`() {
+        for (version in listOf(0x0100_0000, 0x0200_0100, 0, -1)) {
+            val packed = buildPackage(structVer = version).packed
+            val expected = "CSR structure version is 0x%08x, expected 0x01000100".format(version)
+
+            for (size in 0..3) assertEquals(tooShort(size), parseRefusal(packed.copyOf(size)))
+            for (size in 4..75) assertEquals("$size bytes", expected, parseRefusal(packed.copyOf(size)))
+        }
+    }
+
+    @Test
+    fun `a short request with a content of another version is refused by that version`() {
+        for (version in listOf(0x0100_0100, 0x0000_0200, 0, -1)) {
+            val packed = buildPackage(contentStructVer = version).packed
+            // The signature size ahead of the content is out of range: it is not read.
+            packed.fill(0xFF.toByte(), 8, 12)
+            val expected = "CSR content structure version is 0x%08x, expected 0x00000100".format(version)
+
+            for (size in 4..15) assertEquals(tooShort(size), parseRefusal(packed.copyOf(size)))
+            for (size in 16..75) assertEquals("$size bytes", expected, parseRefusal(packed.copyOf(size)))
+        }
+    }
+
+    @Test
+    fun `a request cut at any length is refused with a TcgCsrException`() {
+        val packed = buildPackage().packed
+
+        for (size in packed.indices) {
+            val refusal = parseRefusal(packed.copyOf(size))
+            if (size < 76) assertEquals(tooShort(size), refusal)
+        }
     }
 
     // ---------------------------------------------------------------
