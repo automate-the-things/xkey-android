@@ -21,13 +21,17 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
+import com.automatethethings.xkey.crypto.SyncCodec
 import com.automatethethings.xkey.pin.PinManager
+import com.automatethethings.xkey.pin.SystemLockoutClock
 import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.piv.PivSlot
+import com.automatethethings.xkey.piv.RunPivSlot
 import com.automatethethings.xkey.settings.AttestationBiometricPolicy
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PinSettingsRepository
+import com.automatethethings.xkey.settings.RunPreferences
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import kotlinx.coroutines.runBlocking
@@ -62,9 +66,11 @@ import java.util.concurrent.atomic.AtomicLong
  * wrong PIN locks the credential; the real five-attempt default would make the
  * test slow and its intent unclear.
  *
- * PIN state lives in a process-wide DataStore, so it is cleared in both
- * [setUp] and [tearDown]; every key, PIV slot, OATH credential and contact this
- * suite persists carries a per-run id and is removed in [tearDown].
+ * PIN state lives in a [RunPreferences] file of this run: the handler and the
+ * suite share one repository over it, so the app's own PINs are neither read nor
+ * changed. Every key, OATH credential and contact this suite persists is known
+ * by a per-run id or by its own key and is removed in [tearDown]; the PIV slot is
+ * used only when it is empty, as [RunPivSlot] checks.
  */
 @RunWith(AndroidJUnit4::class)
 class RequestHandlerPinAndDataFamilyTest {
@@ -72,6 +78,7 @@ class RequestHandlerPinAndDataFamilyTest {
     companion object {
         private lateinit var context: Context
         private lateinit var handler: RequestHandler
+        private lateinit var preferences: RunPreferences
         private lateinit var pinSettings: PinSettingsRepository
         private lateinit var pairedDevices: PairedDeviceRepository
 
@@ -90,21 +97,22 @@ class RequestHandlerPinAndDataFamilyTest {
          * asserts on its contents, so this suite must not touch it.
          */
         private val pivSlot = PivSlot.DIGITAL_SIGNATURE
+        private val ownPivSlot = RunPivSlot(pivSlot)
 
         private val nextRequestId = AtomicLong(1)
 
         private val createdKeyIds = mutableSetOf<String>()
         private val createdOathIds = mutableSetOf<String>()
-        private val createdContactLabels = mutableSetOf<String>()
+        private val createdContactFingerprints = mutableSetOf<String>()
 
         @JvmStatic
         @BeforeClass
         fun setUp() {
             context = ApplicationProvider.getApplicationContext()
-            pinSettings = PinSettingsRepository(context)
+            preferences = RunPreferences(context.cacheDir, "RequestHandlerPinAndDataFamilyTest")
+            // The lockout clock the app gives its own repository.
+            pinSettings = PinSettingsRepository(preferences.store, SystemLockoutClock(context.contentResolver))
             pairedDevices = PairedDeviceRepository(context)
-
-            runBlocking { pinSettings.clearSettings() }
 
             handler = RequestHandler(
                 context = context,
@@ -112,7 +120,7 @@ class RequestHandlerPinAndDataFamilyTest {
                 biometricLauncher = null,
                 sessionAuthManager = SessionAuthManager(),
                 pairedDeviceRepository = pairedDevices,
-                pinManager = PinManager(PinSettingsRepository(context), { false }),
+                pinManager = PinManager(pinSettings, { false }),
                 pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(context).pivSlotDao())
             )
             pairedDevices.addDevice(peerKeyHex, "PinAndDataFamilyTest Desktop $runId")
@@ -145,16 +153,16 @@ class RequestHandlerPinAndDataFamilyTest {
                     }
                 }
 
-                for (contact in db.contactDao().getAll()) {
-                    if (createdContactLabels.contains(contact.name)) {
-                        runCatching { db.contactDao().deleteById(contact.id) }
-                    }
+                for (fingerprint in createdContactFingerprints) {
+                    runCatching { db.contactDao().deleteByFingerprint(fingerprint) }
                 }
 
-                runCatching { PivKeyManager(db.pivSlotDao()).deleteKey(pivSlot) }
-                pinSettings.clearSettings()
+                if (ownPivSlot.holdsOwnKey()) {
+                    runCatching { PivKeyManager(db.pivSlotDao()).deleteKey(pivSlot) }
+                }
             }
             pairedDevices.removeDevice(peerKeyHex)
+            preferences.close()
         }
     }
 
@@ -372,7 +380,12 @@ class RequestHandlerPinAndDataFamilyTest {
     @Test
     fun pivListSlotsReportsALastUsedTimeOnceASlotHasSigned() {
         val slotId = pivSlot.hexId
-        call("local.pivGenerateKey", JSONObject().put("slot", slotId).put("algorithm", "ES256"))
+        runBlocking { ownPivSlot.claim(context) }
+        try {
+            call("local.pivGenerateKey", JSONObject().put("slot", slotId).put("algorithm", "ES256"))
+        } finally {
+            ownPivSlot.made()
+        }
 
         assertNull(
             "a freshly generated slot has never been used",
@@ -476,8 +489,6 @@ class RequestHandlerPinAndDataFamilyTest {
     @Test
     fun aSharedPublicKeyWithNoLabelFallsBackToTheKeyId() {
         val keyId = "shared-pub-$runId"
-        createdContactLabels.add(keyId)
-
         val result = call(
             "local.sharePublicKey",
             JSONObject().put("public_key_pem", freshPublicKeyPem()).put("key_id", keyId)
@@ -499,8 +510,6 @@ class RequestHandlerPinAndDataFamilyTest {
      */
     @Test
     fun aSharedPublicKeyWithNoLabelAndNoKeyIdIsNamedByConvention() {
-        createdContactLabels.add("shared-key")
-
         val result = call(
             "local.sharePublicKey",
             JSONObject().put("public_key_pem", freshPublicKeyPem())
@@ -512,14 +521,16 @@ class RequestHandlerPinAndDataFamilyTest {
             64,
             result.getString("import_id").length
         )
-        assertNotNull(storedContactNamed("shared-key"))
+        val contact = runBlocking {
+            XKeyDatabase.getInstance(context).contactDao().getByFingerprint(result.getString("import_id"))
+        }
+        assertEquals("shared-key", contact?.name)
     }
 
     /** A label wins over the key id when both are present. */
     @Test
     fun aSharedPublicKeyPrefersItsLabel() {
         val label = "Desktop Backup Key $runId"
-        createdContactLabels.add(label)
 
         call(
             "local.sharePublicKey",
@@ -733,11 +744,15 @@ class RequestHandlerPinAndDataFamilyTest {
             XKeyDatabase.getInstance(context).contactDao().getAll().firstOrNull { it.name == name }
         }
 
-    /** A PEM-encoded public key from a throwaway keypair, unique per call. */
+    /**
+     * A PEM-encoded public key from a throwaway keypair, unique per call. The
+     * contact a share makes of it is removed by the fingerprint of this key.
+     */
     private fun freshPublicKeyPem(): String {
         val generator = KeyPairGenerator.getInstance("EC")
         generator.initialize(ECGenParameterSpec("secp256r1"))
         val encoded = generator.generateKeyPair().public.encoded
+        createdContactFingerprints.add(SyncCodec.sha256Hex(encoded))
         return "-----BEGIN PUBLIC KEY-----\n" +
             Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(encoded) +
             "\n-----END PUBLIC KEY-----\n"
