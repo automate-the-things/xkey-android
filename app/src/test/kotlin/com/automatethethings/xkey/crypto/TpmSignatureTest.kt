@@ -259,6 +259,41 @@ class TpmSignatureTest {
     }
 
     @Test
+    fun `a bare signature of either RSA scheme verifies for an IDevID with no scheme of its own`() {
+        // The bare form declares no scheme, and neither does this key.
+        val keys = TpmTestStructures.generateRsaKeyPair()
+
+        pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it, 32) }.verifySelfSignature()
+        pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it, maxSalt(keys)) }.verifySelfSignature()
+        pssCsr(keys, scheme = TpmAlg.NULL) { sign("SHA256withRSA", keys.private, it) }.verifySelfSignature()
+    }
+
+    @Test
+    fun `a bare signature of another RSA scheme than the IDevID's own is refused`() {
+        val keys = TpmTestStructures.generateRsaKeyPair()
+
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.RSASSA) { pss(keys, it, 32) })
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.RSAPSS) { sign("SHA256withRSA", keys.private, it) })
+    }
+
+    @Test
+    fun `a bare signature by another key or over other bytes is refused for an IDevID with no scheme`() {
+        val keys = TpmTestStructures.generateRsaKeyPair()
+        val other = TpmTestStructures.generateRsaKeyPair()
+
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { pss(other, it, 32) })
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { sign("SHA256withRSA", other.private, it) })
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it + 0, 32) })
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it, 32 + 1) })
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { ByteArray(256) })
+    }
+
+    private fun assertDoesNotVerify(csr: TcgCsrIDevID) {
+        val error = assertThrows(TcgCsrException::class.java) { csr.verifySelfSignature() }
+        assertTrue(error.message!!, error.message!!.contains("does not verify"))
+    }
+
+    @Test
     fun `a CSR TPMT_SIGNATURE declaring another hash than the CSR's is refused`() {
         val keys = TpmTestStructures.generateRsaKeyPair()
         val idevid = TpmTestStructures.rsaPublicArea(

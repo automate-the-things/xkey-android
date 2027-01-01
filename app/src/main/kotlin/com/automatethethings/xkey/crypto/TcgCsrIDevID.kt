@@ -116,7 +116,8 @@ class TcgCsrIDevID private constructor(
         // in its bare form (see TpmSignature). A TPMT_SIGNATURE must declare
         // the CSR's hash and the scheme the IDevID signs with; only a key with
         // no scheme of its own (TPM_ALG_NULL, chosen at use time) takes the
-        // RSA scheme it declares.
+        // RSA scheme it declares. The bare form declares nothing, so for such a
+        // key it may be of either RSA scheme, and both are tried below.
         val declared = TpmSignature.readTpmt(idevidPub.publicKey, signature)
         val sigAlg = when {
             idevidPub.type == TpmAlg.ECC -> TpmAlg.ECDSA
@@ -133,6 +134,8 @@ class TcgCsrIDevID private constructor(
         }
 
         val jcaSignature = declared?.jcaSignature ?: signature
+        val eitherRsaScheme =
+            idevidPub.type == TpmAlg.RSA && idevidPub.scheme == TpmAlg.NULL && declared == null
         val verified = if (idevidPub.type == TpmAlg.RSA && sigAlg == TpmAlg.RSAPSS) {
             // Either salt length a TPM signs with (see TpmSignature.verifiesRsaPss).
             TpmSignature.verifiesRsaPss(idevidPub.publicKey, digestName, contents, jcaSignature)
@@ -140,9 +143,9 @@ class TcgCsrIDevID private constructor(
             val verifier = when (idevidPub.type) {
                 TpmAlg.ECC -> Signature.getInstance("${jcaHash}withECDSA")
 
-                // TPMT_RSA_SCHEME of RSASSA, or TPM_ALG_NULL where the signing
-                // scheme is chosen at use time; PKCS#1 v1.5 is the default the
-                // desktop signs with in either case.
+                // PKCS#1 v1.5: the key's scheme is RSASSA, or the signature
+                // declares it, or nothing names a scheme and RSA-PSS, which
+                // the desktop signs with, is tried after it.
                 TpmAlg.RSA -> Signature.getInstance("${jcaHash}withRSA")
 
                 else -> throw TcgCsrException("IDevID key type 0x%04x cannot sign".format(idevidPub.type))
@@ -153,7 +156,10 @@ class TcgCsrIDevID private constructor(
                 verifier.verify(jcaSignature)
             } catch (e: SignatureException) {
                 false
-            }
+            } || (
+                eitherRsaScheme &&
+                    TpmSignature.verifiesRsaPss(idevidPub.publicKey, digestName, contents, jcaSignature)
+                )
         }
         if (!verified) {
             throw TcgCsrException("CSR signature does not verify under the IDevID public key")
