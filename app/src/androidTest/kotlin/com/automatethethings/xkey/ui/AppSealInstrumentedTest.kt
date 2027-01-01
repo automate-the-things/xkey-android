@@ -103,16 +103,20 @@ class AppSealInstrumentedTest {
 
     @After
     fun tearDown() {
-        scenario?.close()
-        XKeyTestRunner.keepAppUnlocked = true
-        AppLock.machine.unlocked()
-        if (pinSet) {
-            // Removing the PIN destroys the key that opens a sealed keyring, so
-            // the keyring goes first.
-            try {
-                seal.remove()
-            } finally {
-                shell("locksettings clear --old $PIN")
+        // Closing the activity can fail, and then the keyring and the PIN still have to go.
+        try {
+            scenario?.close()
+        } finally {
+            XKeyTestRunner.keepAppUnlocked = true
+            AppLock.machine.unlocked()
+            if (pinSet) {
+                // Removing the PIN destroys the key that opens a sealed keyring, so
+                // the keyring goes first.
+                try {
+                    seal.remove()
+                } finally {
+                    shell("locksettings clear --old $PIN")
+                }
             }
         }
     }
