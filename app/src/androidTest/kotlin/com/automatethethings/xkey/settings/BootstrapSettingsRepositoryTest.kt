@@ -35,29 +35,26 @@ import org.junit.runner.RunWith
  * takes nullable arguments and must leave the untouched fields alone), the
  * method-order round trip through a comma-separated string, and the decode
  * fallback when that string names a method this build no longer has.
+ *
+ * Each test has a settings file of its own ([RunPreferences]), so it starts
+ * empty and the settings of the app stay as they are.
  */
 @RunWith(AndroidJUnit4::class)
 class BootstrapSettingsRepositoryTest {
 
     private lateinit var repository: BootstrapSettingsRepository
-    private lateinit var snapshot: BootstrapSettingsData
+    private lateinit var preferences: RunPreferences
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = BootstrapSettingsRepository(context)
-        runBlocking {
-            snapshot = repository.getSettings()
-            repository.clearSettings()
-        }
+        preferences = RunPreferences(context.cacheDir, "BootstrapSettingsRepositoryTest")
+        repository = BootstrapSettingsRepository(preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            repository.clearSettings()
-            repository.updateSettings(snapshot)
-        }
+        preferences.close()
     }
 
     @Test

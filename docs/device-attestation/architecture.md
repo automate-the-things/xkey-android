@@ -1,6 +1,8 @@
 # Device attestation architecture
 
-> **Status: REFERENCE** · Scope: device attestation protocol version 2 (`local.attestDevice`) · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: device attestation protocol version 2 (`local.attestDevice`) · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > This page describes device attestation protocol version 2: the phone proves to a paired desktop, through `local.attestDevice`, that it is the same hardware-backed handset and that it is present on this Noise session now.
 
 ## Overview

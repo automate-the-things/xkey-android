@@ -36,34 +36,27 @@ import org.junit.runner.RunWith
  * and a real `Context`, so none of this is reachable from a JVM unit test --
  * `BiometricSettingsDataTest` covers the data class, this covers persistence.
  *
- * The store is process-wide and shared with the running app, so the suite
- * snapshots whatever settings the device already had, works from a cleared
- * store, and restores the snapshot in teardown. Every assertion reads the value
- * back through [BiometricSettingsRepository.getSettings] rather than trusting
- * the write.
+ * Each test has a settings file of its own ([RunPreferences]), so it starts
+ * empty and the settings of the app stay as they are. Every assertion reads the
+ * value back through [BiometricSettingsRepository.getSettings] rather than
+ * trusting the write.
  */
 @RunWith(AndroidJUnit4::class)
 class BiometricSettingsRepositoryTest {
 
     private lateinit var repository: BiometricSettingsRepository
-    private lateinit var snapshot: BiometricSettingsData
+    private lateinit var preferences: RunPreferences
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = BiometricSettingsRepository(context)
-        runBlocking {
-            snapshot = repository.getSettings()
-            repository.clearSettings()
-        }
+        preferences = RunPreferences(context.cacheDir, "BiometricSettingsRepositoryTest")
+        repository = BiometricSettingsRepository(preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            repository.clearSettings()
-            repository.updateSettings(snapshot)
-        }
+        preferences.close()
     }
 
     @Test

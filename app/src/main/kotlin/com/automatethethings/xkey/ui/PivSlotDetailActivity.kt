@@ -116,6 +116,7 @@ class PivSlotDetailActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private lateinit var pivKeyManager: PivKeyManager
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private var currentSlotId: String? = null
@@ -472,11 +473,11 @@ class PivSlotDetailActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     copyToClipboard("PIV Public Key Fingerprint", fingerprint)
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         R.string.piv_fingerprint_copied,
                         Snackbar.LENGTH_SHORT
-                    ).show()
+                    ))
                 }
             }
             content.addView(fingerprintText)
@@ -755,11 +756,11 @@ class PivSlotDetailActivity : AppCompatActivity() {
         }
 
         if (algorithm == null) {
-            Snackbar.make(
+            messages.show(Snackbar.make(
                 rootLayout,
                 getString(R.string.piv_sign_test_error, "Unknown algorithm"),
                 Snackbar.LENGTH_LONG
-            ).show()
+            ))
             return
         }
 
@@ -771,20 +772,20 @@ class PivSlotDetailActivity : AppCompatActivity() {
                     pivKeyManager.sign(slot, testData, algorithm)
                 }
                 val durationMs = System.currentTimeMillis() - startTime
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_sign_test_success, durationMs),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
 
                 // Reload to show updated use count
                 currentSlotId?.let { loadSlotDetails(it) }
             } catch (e: Exception) {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_sign_test_error, e.message),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
             }
         }
     }
@@ -876,7 +877,7 @@ class PivSlotDetailActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val startTime = System.currentTimeMillis()
             when (val outcome = detail.actions.trySignTest(detail.slotId)) {
-                is DesktopSignTestOutcome.Signed -> Snackbar.make(
+                is DesktopSignTestOutcome.Signed -> messages.show(Snackbar.make(
                     rootLayout,
                     getString(
                         R.string.piv_desktop_sign_test_success,
@@ -884,12 +885,12 @@ class PivSlotDetailActivity : AppCompatActivity() {
                         System.currentTimeMillis() - startTime
                     ),
                     Snackbar.LENGTH_SHORT
-                ).show()
-                is DesktopSignTestOutcome.Failed -> Snackbar.make(
+                ))
+                is DesktopSignTestOutcome.Failed -> messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_sign_test_error, outcome.message),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
             }
         }
     }
@@ -910,17 +911,17 @@ class PivSlotDetailActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 pivKeyManager.deleteKey(slot)
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_deleted, slot.hexId),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
                 finish()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w("PivSlotDetail", "Slot delete did not finish: ${e.javaClass.simpleName}")
-                Snackbar.make(rootLayout, R.string.piv_delete_incomplete, Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(rootLayout, R.string.piv_delete_incomplete, Snackbar.LENGTH_LONG))
             }
         }
     }
@@ -928,21 +929,21 @@ class PivSlotDetailActivity : AppCompatActivity() {
     private fun exportPublicKey(entity: PivSlotEntity) {
         val publicKeyDer = entity.publicKeyDer ?: return
         copyToClipboard("PIV Public Key (DER, hex)", publicKeyDer.toHexString())
-        Snackbar.make(
+        messages.show(Snackbar.make(
             rootLayout,
             getString(R.string.piv_public_key_der_copied),
             Snackbar.LENGTH_SHORT
-        ).show()
+        ))
     }
 
     private fun exportCertificate(entity: PivSlotEntity) {
         val certDer = entity.certificateDer ?: return
         copyToClipboard("PIV Certificate (DER, hex)", certDer.toHexString())
-        Snackbar.make(
+        messages.show(Snackbar.make(
             rootLayout,
             getString(R.string.piv_certificate_der_copied),
             Snackbar.LENGTH_SHORT
-        ).show()
+        ))
     }
 
     // -------------------------------------------------------------------------

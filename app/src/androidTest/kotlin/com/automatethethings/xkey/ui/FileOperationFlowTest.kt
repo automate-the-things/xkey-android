@@ -33,8 +33,10 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogDao
 import com.automatethethings.xkey.audit.AuditOperationType
+import com.automatethethings.xkey.audit.RunAuditRows
 import com.automatethethings.xkey.crypto.FileEncryptor
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.oneTimePublicKeyOf
 import com.automatethethings.xkey.media.ContentAuthenticityData
 import com.automatethethings.xkey.media.JpegFillBytes
 import com.automatethethings.xkey.media.MediaHasher
@@ -87,9 +89,10 @@ import java.time.Instant
  * `ACTION_OPEN_DOCUMENT` with a URI for a file in the app's own cache, so the
  * document picker never opens and the test owns the result.
  *
- * Everything created here — Keystore aliases (including the ephemeral ones
- * [FileEncryptor] leaks), `keys`/`contacts` rows, `audit_logs` rows and cache
- * files — is removed in `@After`.
+ * Everything created here — the Keystore key, `keys`/`contacts` rows, `audit_logs`
+ * rows and cache files — is removed in `@After`, each by a name or an id of this
+ * run. [FileEncryptor] deletes its one-time key itself, which
+ * [assertOneTimeKeyIsGone] checks.
  */
 @RunWith(AndroidJUnit4::class)
 class FileOperationFlowTest {
@@ -105,12 +108,10 @@ class FileOperationFlowTest {
     private val contactName = "FileOp Flow Contact $suffix"
     private val contactFingerprint = "fileopflow$suffix"
 
-    /** Only audit rows written after this instant are cleaned up. */
-    private val startedAt = System.currentTimeMillis()
-
     private lateinit var keyDao: KeyDao
     private lateinit var contactDao: ContactDao
     private lateinit var auditLogDao: AuditLogDao
+    private lateinit var auditRows: RunAuditRows
     private lateinit var keystoreManager: KeystoreManager
 
     private lateinit var publicKeyDer: ByteArray
@@ -120,17 +121,14 @@ class FileOperationFlowTest {
     /** Files the tests create, deleted in teardown. */
     private val scratch = mutableListOf<File>()
 
-    /** Ephemeral aliases that already existed, so teardown only removes ours. */
-    private var preExistingEphemerals: Set<String> = emptySet()
-
     @Before
     fun setUp() {
         val db = XKeyDatabase.getInstance(context)
         keyDao = db.keyDao()
         contactDao = db.contactDao()
         auditLogDao = db.auditLogDao()
+        auditRows = RunAuditRows(db)
         keystoreManager = KeystoreManager(context)
-        preExistingEphemerals = ephemeralAliases()
 
         runBlocking {
             publicKeyDer = keystoreManager.generateKeyForAlgorithm(
@@ -175,11 +173,11 @@ class FileOperationFlowTest {
     fun tearDown() {
         Intents.release()
 
-        // Keystore first: deleting a key is itself audited, so the audit sweep
-        // below has to run after it.
+        // Keystore first: deleting a key is itself audited, so the audit rows
+        // below have to go after it.
+        auditRows.expect(AuditOperationType.KEY_DELETED, signingKeyId)
         keystoreManager.deleteGeneralKey(signingKeyId)
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        (ephemeralAliases() - preExistingEphemerals).forEach { keyStore.deleteEntry(it) }
+        auditRows.removeExpected()
 
         runBlocking {
             keyDao.deleteByKeyId(signingKeyId)
@@ -188,7 +186,6 @@ class FileOperationFlowTest {
             auditLogDao.deleteByKeyId(signingKeyId)
             auditLogDao.deleteByKeyId(orphanKeyId)
         }
-        sweepAuditRows()
 
         scratch.forEach { file ->
             File(XmpMetadataHelper.getSidecarPath(file.path)).delete()
@@ -210,7 +207,7 @@ class FileOperationFlowTest {
         val scenario = launch(jpegFile)
         selectSpinnerEntry(scenario, keyEntry)
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_SIGNED, signingKeyId)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_sign_success))
         val embedded = XmpMetadataHelper.readSignature(jpegFile.path)
@@ -269,7 +266,7 @@ class FileOperationFlowTest {
         val scenario = launch(jpegFile)
         selectSpinnerEntry(scenario, keyEntry)
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_SIGNED, signingKeyId)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_sign_success))
         val entry = XmpMetadataHelper.readSignature(jpegFile.path)!!.signatures.single()
@@ -304,7 +301,7 @@ class FileOperationFlowTest {
         val scenario = launch(jpegFile)
         selectSpinnerEntry(scenario, keyEntry)
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_SIGNED, signingKeyId)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_sign_success))
         awaitCondition("signing should increment the key's use count") {
@@ -327,7 +324,7 @@ class FileOperationFlowTest {
         val scenario = launch(textFile)
         selectSpinnerEntry(scenario, keyEntry)
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_SIGNED, signingKeyId)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_sign_success))
         awaitCondition("the sidecar should have been written") { sidecar.length() > 0 }
@@ -366,7 +363,7 @@ class FileOperationFlowTest {
         val scenario = launchMultiple(jpegFile, textFile)
         selectSpinnerEntry(scenario, keyEntry)
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_SIGNED, signingKeyId)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_sign_success))
         assertNotNull(
@@ -380,7 +377,7 @@ class FileOperationFlowTest {
     fun switchingOperationsHidesThePreviousResult() {
         val scenario = launch(jpegFile)
         selectSpinnerEntry(scenario, keyEntry)
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_SIGNED, signingKeyId)
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_sign_success))
 
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_encrypt))
@@ -398,7 +395,7 @@ class FileOperationFlowTest {
         val scenario = launch(jpegFile)
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_verify))
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_VERIFIED, jpegFile.name)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_verify_success))
         assertShownTextInTree(scenario, "$contactName: Verified")
@@ -415,7 +412,7 @@ class FileOperationFlowTest {
         val scenario = launch(jpegFile)
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_verify))
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_VERIFIED, jpegFile.name)
 
         assertShownTextInTree(scenario, "Verification complete")
         assertShownTextInTree(scenario, "${strangerFingerprint.take(16)}...: Unknown signer")
@@ -428,7 +425,7 @@ class FileOperationFlowTest {
         val scenario = launch(jpegFile)
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_verify))
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_VERIFIED, jpegFile.name)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_verify_success))
         assertShownTextInTree(scenario, "$signingKeyLabel: Verified")
@@ -444,7 +441,7 @@ class FileOperationFlowTest {
         embedSignature(jpegFile, contactFingerprint, contactName)
         val original = launch(jpegFile)
         clickClickableWithExactText(original, string(original, R.string.file_operation_verify))
-        process(original)
+        process(original, AuditOperationType.FILE_VERIFIED, jpegFile.name)
         assertShownTextInTree(original, string(original, R.string.file_operation_verify_success))
         assertShownTextInTree(original, "$contactName: Verified")
         original.close()
@@ -454,7 +451,7 @@ class FileOperationFlowTest {
         val scenario = launch(other)
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_verify))
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_VERIFIED, other.name)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_verify_failed))
         assertShownTextInTree(scenario, "Content hash mismatch: Failed")
@@ -474,7 +471,7 @@ class FileOperationFlowTest {
         val scenario = launch(other)
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_verify))
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_VERIFIED, other.name)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_verify_failed))
         assertShownTextInTree(scenario, "${strangerFingerprint.take(16)}...: Failed")
@@ -496,7 +493,7 @@ class FileOperationFlowTest {
         val scenario = launch(textFile)
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_verify))
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_VERIFIED, textFile.name)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_verify_success))
         assertShownTextInTree(scenario, "$contactName: Verified")
@@ -515,7 +512,7 @@ class FileOperationFlowTest {
         val scenario = launch(textFile)
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_verify))
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_VERIFIED, textFile.name)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_verify_failed))
         assertShownTextInTree(scenario, "Content hash mismatch: Failed")
@@ -546,7 +543,7 @@ class FileOperationFlowTest {
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_encrypt))
         selectSpinnerEntry(scenario, contactEntry)
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_ENCRYPTED, contactFingerprint)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_encrypt_success))
         awaitCondition("the encrypted file should have been written") { encrypted.length() > 0 }
@@ -556,6 +553,7 @@ class FileOperationFlowTest {
             "the plaintext must not survive into the output",
             String(bytes, Charsets.ISO_8859_1).contains(TEXT_CONTENT)
         )
+        assertOneTimeKeyIsGone(encrypted)
     }
 
     @Test
@@ -566,13 +564,14 @@ class FileOperationFlowTest {
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_encrypt))
         selectSpinnerEntry(scenario, contactEntry)
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_ENCRYPTED, contactFingerprint)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_encrypt_success))
         awaitCondition("encryption should be audited against the recipient") {
-            runBlocking { auditLogDao.getByOperationType(AuditOperationType.FILE_ENCRYPTED) }
-                .any { it.details?.contains(contactFingerprint) == true }
+            auditRows.rows(AuditOperationType.FILE_ENCRYPTED, contactFingerprint).isNotEmpty()
         }
+        awaitCondition("the encrypted file should have been written") { encrypted.length() > 0 }
+        assertOneTimeKeyIsGone(encrypted)
     }
 
     /**
@@ -594,6 +593,7 @@ class FileOperationFlowTest {
                 )
             }
         }
+        assertOneTimeKeyIsGone(encrypted)
         val recovered = scratchFile("xkey-fileop-round-$suffix.out")
         stubDocumentPicker(Intent.ACTION_CREATE_DOCUMENT, uriFor(recovered))
 
@@ -601,7 +601,7 @@ class FileOperationFlowTest {
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_decrypt))
         selectSpinnerEntry(scenario, keyEntry)
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_DECRYPTED, signingKeyId)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_decrypt_success))
         awaitCondition("the decrypted file should have been written") { recovered.length() > 0 }
@@ -623,6 +623,7 @@ class FileOperationFlowTest {
                 )
             }
         }
+        assertOneTimeKeyIsGone(encrypted)
         val before = runBlocking { keyDao.getByKeyId(signingKeyId)!!.useCount }
         stubDocumentPicker(
             Intent.ACTION_CREATE_DOCUMENT,
@@ -633,7 +634,7 @@ class FileOperationFlowTest {
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_decrypt))
         selectSpinnerEntry(scenario, keyEntry)
 
-        process(scenario)
+        process(scenario, AuditOperationType.FILE_DECRYPTED, signingKeyId)
 
         assertShownTextInTree(scenario, string(scenario, R.string.file_operation_decrypt_success))
         awaitCondition("decrypting should increment the key's use count") {
@@ -811,6 +812,16 @@ class FileOperationFlowTest {
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_process))
     }
 
+    /** Runs an operation that is audited: teardown waits for its row, the one of [type] that names [text]. */
+    private fun process(
+        scenario: ActivityScenario<FileOperationActivity>,
+        type: AuditOperationType,
+        text: String
+    ) {
+        auditRows.expect(type, text)
+        process(scenario)
+    }
+
     /**
      * Selects the spinner entry reading exactly [entry].
      *
@@ -867,43 +878,25 @@ class FileOperationFlowTest {
     private fun hexToBytes(hex: String): ByteArray =
         hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
-    private fun ephemeralAliases(): Set<String> =
-        KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-            .aliases().toList()
-            .filter { it.startsWith("xkey_key_ephemeral_") }
-            .toSet()
-
     /**
-     * Removes every audit row this test method produced.
-     *
-     * `AuditLogDao` can only delete by key id, and encryption and verification
-     * are logged without one, so the sweep goes through the support database and
-     * is bounded by the time the test started. Key rows are included because
-     * encrypting mints (and leaks) an ephemeral key under an id nothing here
-     * knows in advance.
-     *
-     * [AuditLogger][com.automatethethings.xkey.audit.AuditLogger] writes on a
-     * background dispatcher, so the sweep runs twice with a short gap to catch
-     * a row that lands while teardown is running.
+     * Fails when the Keystore still holds the one-time key [encrypted] was made
+     * with, and then deletes that entry. The public key in the header says which
+     * entry it is, so a key the app made for something else is never taken.
      */
-    private fun sweepAuditRows() {
-        repeat(2) { attempt ->
-            if (attempt > 0) Thread.sleep(AUDIT_SETTLE_MS)
-            XKeyDatabase.getInstance(context).openHelper.writableDatabase.execSQL(
-                "DELETE FROM audit_logs WHERE timestamp >= ? AND operation_type IN " +
-                    "('FILE_SIGNED', 'FILE_VERIFIED', 'FILE_ENCRYPTED', 'FILE_DECRYPTED', " +
-                    "'KEY_CREATED', 'KEY_DELETED')",
-                arrayOf<Any>(startedAt)
-            )
+    private fun assertOneTimeKeyIsGone(encrypted: File) {
+        val oneTimeKey = oneTimePublicKeyOf(encrypted.readBytes())
+        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+        val left = keyStore.aliases().toList().filter { alias ->
+            // An entry whose certificate does not parse is none of this EC key.
+            runCatching { keyStore.getCertificate(alias)?.publicKey?.encoded }.getOrNull().contentEquals(oneTimeKey)
         }
+        left.forEach { keyStore.deleteEntry(it) }
+        assertEquals("encrypting must not leave its one-time key behind", emptyList<String>(), left)
     }
 
     private companion object {
         const val TEXT_CONTENT = "xkey file operation flow payload"
         const val CONTACT_ALGORITHM = "EC P-256"
         const val ANDROID_KEYSTORE = "AndroidKeyStore"
-
-        /** Gap between the two audit sweeps in teardown. */
-        const val AUDIT_SETTLE_MS = 150L
     }
 }

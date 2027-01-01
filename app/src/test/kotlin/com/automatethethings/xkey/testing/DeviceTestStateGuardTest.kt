@@ -41,22 +41,10 @@ class DeviceTestStateGuardTest {
         .associate { it.relativeTo(root).invariantSeparatorsPath.removePrefix(PACKAGE_PATH) to it.readText() }
 
     /**
-     * The places that do this today, with the exact number in each file. A new
-     * place fails the check, and so does a number that is too high, so the list
-     * can only get shorter.
+     * The places that do this today, with the exact number in each file. There are
+     * none left. A new place fails the check, and so does a number that is too high.
      */
-    private val known = mapOf(
-        ("credential/CredentialProviderSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
-        ("protocol/RequestHandlerPinAndDataFamilyTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
-        ("settings/BiometricSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
-        ("settings/BootstrapSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
-        ("settings/PinSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 3,
-        ("settings/TrustedComputingSettingsRepositoryTest.kt" to Rule.APP_SETTINGS_CLEARED) to 2,
-        ("ui/CertificateActionLabelsTest.kt" to Rule.AUDIT_ROWS_BY_TIME) to 1,
-        ("ui/FileOperationFlowTest.kt" to Rule.APP_KEYS_BY_PREFIX) to 1,
-        ("ui/FileOperationFlowTest.kt" to Rule.AUDIT_ROWS_BY_TIME) to 1,
-        ("ui/VerifiedMediaViewerFlowTest.kt" to Rule.AUDIT_ROWS_BY_TIME) to 1,
-    )
+    private val known = emptyMap<Pair<String, Rule>, Int>()
 
     @Test
     fun `device tests leave the state of the app alone`() {

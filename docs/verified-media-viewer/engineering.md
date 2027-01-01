@@ -1,6 +1,8 @@
 # Verified media viewer
 
-> **Status: REFERENCE** · Scope: the media viewer's intents, rendering, overlay and audit entry · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: the media viewer's intents, rendering, overlay and audit entry · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > Engineering reference for `VerifiedMediaViewerActivity`: intents, rendering, the overlay rows, and the audit entry.
 
 How the viewer finds signatures and decides each signer is in

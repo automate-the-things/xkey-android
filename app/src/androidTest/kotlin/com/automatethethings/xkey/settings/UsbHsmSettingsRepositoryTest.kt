@@ -37,32 +37,25 @@ import org.junit.runner.RunWith
  * servers from this flow, so the defaults and the round trip are what the rest
  * of the transport stack rests on.
  *
- * The store is shared with the app -- `TcpHsmSettingEnabler` in the e2e suite
- * writes to it -- so the device's own values are snapshotted and restored.
+ * The settings are kept in a file of this run ([RunPreferences]), so the switches
+ * of the app are never touched.
  */
 @RunWith(AndroidJUnit4::class)
 class UsbHsmSettingsRepositoryTest {
 
     private lateinit var repository: UsbHsmSettingsRepository
-    private lateinit var snapshot: UsbHsmSettingsData
+    private lateinit var preferences: RunPreferences
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = UsbHsmSettingsRepository(context)
-        runBlocking {
-            snapshot = repository.getSettings()
-            PreferenceStoreProbe.clear(repository)
-        }
+        preferences = RunPreferences(context.cacheDir, "UsbHsmSettingsRepositoryTest")
+        repository = UsbHsmSettingsRepository(preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            PreferenceStoreProbe.clear(repository)
-            repository.setNativeUsbEnabled(snapshot.nativeUsbEnabled)
-            repository.setTcpHsmEnabled(snapshot.tcpHsmEnabled)
-        }
+        preferences.close()
     }
 
     @Test
@@ -110,7 +103,7 @@ class UsbHsmSettingsRepositoryTest {
     fun aSecondInstanceSeesTheSamePersistedValue() = runBlocking {
         repository.setNativeUsbEnabled(true)
 
-        val other = UsbHsmSettingsRepository(ApplicationProvider.getApplicationContext<Context>())
+        val other = UsbHsmSettingsRepository(preferences.reopen())
 
         assertTrue(other.getSettings().nativeUsbEnabled)
     }

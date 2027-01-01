@@ -1,6 +1,8 @@
 # Certificate authority architecture
 
-> **Status: REFERENCE** · Scope: the phone's local X.509 and SSH certificate authority: keys, issuance, storage and screens · Last verified: 2026-12-28
+> **Status: NORMATIVE** · Scope: the phone's local X.509 and SSH certificate authority: keys, issuance, storage and screens · Last verified: 2026-12-28
+> Conflicts with this document are defects. Fix them here first.
+>
 > This page describes the phone's local certificate authority: its keys, what it issues, where certificates are stored, and the screens that drive it.
 > Validity and revocation rules are in [engineering.md](engineering.md).
 

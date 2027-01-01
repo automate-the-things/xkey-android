@@ -16,6 +16,7 @@ package com.automatethethings.xkey.crypto
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -45,7 +46,9 @@ class TcgCsrIDevIDTest {
         signWith: PrivateKey = idevidKeys.private,
         signatureAlgorithm: String = "SHA256withECDSA",
         hashAlgId: Int = TpmAlg.SHA256,
-        ekCert: ByteArray = ByteArray(0)
+        ekCert: ByteArray = ByteArray(0),
+        structVer: Int = 0x0100_0100,
+        contentStructVer: Int = 0x0000_0100
     ): Package {
         val iakPub = TpmTestStructures.eccPublicArea(iakKeys.public as ECPublicKey, iakAttributes)
         val idevidPub =
@@ -54,13 +57,14 @@ class TcgCsrIDevIDTest {
             hashAlgId = hashAlgId,
             ekCert = ekCert,
             attestPub = iakPub,
-            signingPub = idevidPub
+            signingPub = idevidPub,
+            structVer = contentStructVer
         )
         val signature = Signature.getInstance(signatureAlgorithm).apply {
             initSign(signWith)
             update(contents)
         }.sign()
-        return Package(TpmTestStructures.packCsr(contents, signature), iakPub, idevidPub)
+        return Package(TpmTestStructures.packCsr(contents, signature, structVer), iakPub, idevidPub)
     }
 
     // ---------------------------------------------------------------
@@ -82,7 +86,7 @@ class TcgCsrIDevIDTest {
     @Test
     fun `refuses a CSR too short to hold its own header`() {
         try {
-            TcgCsrIDevID.parse(ByteArray(20))
+            TcgCsrIDevID.parse(buildPackage().packed.copyOf(20))
             fail("a truncated CSR must not parse")
         } catch (e: TcgCsrException) {
             assertTrue(e.message!!.contains("too short"))
@@ -117,6 +121,89 @@ class TcgCsrIDevIDTest {
             fail("an implausible size must be refused")
         } catch (e: TcgCsrException) {
             assertTrue(e.message!!.contains("implausible"))
+        }
+    }
+
+    /** The text [packed] is refused with when it is parsed. */
+    private fun parseRefusal(packed: ByteArray): String? =
+        assertThrows(TcgCsrException::class.java) { TcgCsrIDevID.parse(packed) }.message
+
+    /** [packed] with each byte from [offset] up to the end of its sizes set to 0xFF. */
+    private fun sizesOutOfRange(packed: ByteArray, offset: Int): ByteArray =
+        packed.copyOf().apply { fill(0xFF.toByte(), offset, 12 + 16 * 4) }
+
+    @Test
+    fun `the two versions of a request are read`() {
+        val csr = TcgCsrIDevID.parse(buildPackage().packed)
+
+        assertEquals(0x0100_0100, csr.structVer)
+        assertEquals(0x0000_0100, csr.contentsVersion)
+    }
+
+    @Test
+    fun `a request of another version is refused and the version is named`() {
+        for (version in listOf(0x0100_0000, 0x0100_0101, 0x0100_0200, 0x0000_0100, 0, -1)) {
+            val packed = buildPackage(structVer = version).packed
+            val expected = "CSR structure version is 0x%08x, expected 0x01000100".format(version)
+
+            assertEquals(expected, parseRefusal(packed))
+            // Also when every later size is out of range: none of them is read.
+            assertEquals(expected, parseRefusal(sizesOutOfRange(packed, offset = 4)))
+        }
+    }
+
+    @Test
+    fun `a content of another version is refused and the version is named`() {
+        for (version in listOf(0x0100_0000, 0x0000_0101, 0x0000_0200, 0x0100_0100, 0, -1)) {
+            val packed = buildPackage(contentStructVer = version).packed
+            val expected = "CSR content structure version is 0x%08x, expected 0x00000100".format(version)
+
+            assertEquals(expected, parseRefusal(packed))
+            assertEquals(expected, parseRefusal(sizesOutOfRange(packed, offset = 16)))
+        }
+    }
+
+    @Test
+    fun `a request with the first byte 2 is refused before its other fields are read`() {
+        val packed = sizesOutOfRange(buildPackage().packed, offset = 4)
+        packed[0] = 2
+
+        assertEquals("CSR structure version is 0x02000100, expected 0x01000100", parseRefusal(packed))
+    }
+
+    private fun tooShort(size: Int) = "CSR is $size bytes, too short to hold its own header"
+
+    @Test
+    fun `a short request of another version is refused by its version`() {
+        for (version in listOf(0x0100_0000, 0x0200_0100, 0, -1)) {
+            val packed = buildPackage(structVer = version).packed
+            val expected = "CSR structure version is 0x%08x, expected 0x01000100".format(version)
+
+            for (size in 0..3) assertEquals(tooShort(size), parseRefusal(packed.copyOf(size)))
+            for (size in 4..75) assertEquals("$size bytes", expected, parseRefusal(packed.copyOf(size)))
+        }
+    }
+
+    @Test
+    fun `a short request with a content of another version is refused by that version`() {
+        for (version in listOf(0x0100_0100, 0x0000_0200, 0, -1)) {
+            val packed = buildPackage(contentStructVer = version).packed
+            // The signature size ahead of the content is out of range: it is not read.
+            packed.fill(0xFF.toByte(), 8, 12)
+            val expected = "CSR content structure version is 0x%08x, expected 0x00000100".format(version)
+
+            for (size in 4..15) assertEquals(tooShort(size), parseRefusal(packed.copyOf(size)))
+            for (size in 16..75) assertEquals("$size bytes", expected, parseRefusal(packed.copyOf(size)))
+        }
+    }
+
+    @Test
+    fun `a request cut at any length is refused with a TcgCsrException`() {
+        val packed = buildPackage().packed
+
+        for (size in packed.indices) {
+            val refusal = parseRefusal(packed.copyOf(size))
+            if (size < 76) assertEquals(tooShort(size), refusal)
         }
     }
 
