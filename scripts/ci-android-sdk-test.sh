@@ -34,10 +34,11 @@ package() {
 	printf 'Pkg.Desc = test\nPkg.Revision = %s\n' "$2" > "${1:?}/source.properties"
 	echo "content $2" > "${1:?}/file"
 }
-# sdk <folder> <ndk version>: a whole SDK, its NDK folder named 9.1 whatever it holds.
+# sdk <folder> <ndk> [platform] [build tools]: a whole SDK of those revisions,
+# its folders named as the pins name them whatever they hold.
 sdk() {
-	package "$1/platforms/android-9" 1
-	package "$1/build-tools/9.0" 9.0
+	package "$1/platforms/android-9" "${3:-2}"
+	package "$1/build-tools/9.0" "${4:-9.0}"
 	package "$1/ndk/9.1" "$2"
 	package "$1/cmake/9.2" 9.2
 }
@@ -48,14 +49,16 @@ archive() {
 }
 sdk "${T}/image-sdk" 9.1
 sdk "${T}/old-sdk" 8.0
-package "${T}/src/platform/android-9" 1
+sdk "${T}/old-platform" 9.1 1
+sdk "${T}/old-tools" 9.1 2 8.5
+package "${T}/src/platform/android-9" 2
 package "${T}/src/tools/android-9" 9.0
 package "${T}/src/ndk/android-ndk-r9" 9.1
 package "${T}/src/cmake" 9.2
 {
 	echo ANDROID_PLATFORM=android-9
-	echo ANDROID_PLATFORM_ARCHIVE=platform.zip
-	echo "ANDROID_PLATFORM_SHA256=$(archive platform.zip "${T}/src/platform" android-9)"
+	echo ANDROID_PLATFORM_ARCHIVE=platform-9_r02.zip
+	echo "ANDROID_PLATFORM_SHA256=$(archive platform-9_r02.zip "${T}/src/platform" android-9)"
 	echo ANDROID_BUILD_TOOLS=9.0
 	echo ANDROID_BUILD_TOOLS_ARCHIVE=tools.zip
 	echo "ANDROID_BUILD_TOOLS_SHA256=$(archive tools.zip "${T}/src/tools" android-9)"
@@ -159,6 +162,21 @@ check "the error names both versions" says "is '8.0', scripts/tool-pins.sh pins 
 check "another NDK is not a miss" not logged download
 check "a failed check prints no path" eq "$(cat "${T}/out")" ""
 
+# The folders have the pinned names; only the revision inside differs.
+run 1 "${T}/old-platform"
+check "another platform revision in the image fails" eq "${rc}" 1
+check "the error names both platform revisions" \
+	says "the platform android-9 in ${T}/dest is revision '1', scripts/tool-pins.sh pins 2"
+check "another platform revision is not a miss" not logged download
+check "another platform revision prints no path" eq "$(cat "${T}/out")" ""
+
+run 1 "${T}/old-tools"
+check "another build tools revision in the image fails" eq "${rc}" 1
+check "the error names both build tools revisions" \
+	says "the build tools 9.0 in ${T}/dest are revision '8.5', scripts/tool-pins.sh pins 9.0"
+check "another build tools revision is not a miss" not logged download
+check "another build tools revision prints no path" eq "$(cat "${T}/out")" ""
+
 run 1 ''
 check "a failed copy fails" eq "${rc}" 1
 check "a failed copy is not a miss" not logged download
@@ -169,13 +187,13 @@ check "a miss succeeds" eq "${rc}" 0
 check "a miss prints the runner's SDK" eq "$(cat "${T}/out")" "${T}/runner-sdk"
 check "a miss unpacks the pinned NDK" diff -r "${T}/src/ndk/android-ndk-r9" "${T}/runner-sdk/ndk/9.1"
 check "a miss unpacks the pinned CMake" diff -r "${T}/src/cmake" "${T}/runner-sdk/cmake/9.2"
-for name in platform tools ndk cmake; do
+for name in platform-9_r02 tools ndk cmake; do
 	check "a miss takes ${name}.zip from the SDK repository" logged "download https://dl.google.com/android/repository/${name}.zip"
 done
 check "a miss creates no container" not logged "docker create"
 check "a miss leaves no temporary folder" eq "$(ls "${T}/tmp")" ""
 
-for name in platform tools ndk cmake; do
+for name in platform-9_r02 tools ndk cmake; do
 	cp "${T}/archives/${name}.zip" "${T:?}/kept"
 	echo changed >> "${T:?}/archives/${name}.zip"
 	run 0 ''
@@ -183,6 +201,36 @@ for name in platform tools ndk cmake; do
 	check "the error names ${name}.zip" says "ci-android-sdk: ${name}.zip could not be downloaded, or is not the archive"
 	cp "${T}/kept" "${T:?}/archives/${name}.zip"
 done
+
+# other_revision <pin> <archive> <src folder> <revision>: the archive, and so what
+# sdkmanager installs, holds that revision, and its checksum is the pinned one.
+other_revision() {
+	package "${T}/src/$3/android-9" "$4"
+	echo "$1=$(archive "$2" "${T}/src/$3" android-9)" >> "${REPO:?}/scripts/tool-pins.sh"
+}
+other_revision ANDROID_PLATFORM_SHA256 platform-9_r02.zip platform 1
+run 0 ''
+check "a miss with another platform revision fails" eq "${rc}" 1
+check "the error names both platform revisions after a miss" \
+	says "the platform android-9 in ${T}/runner-sdk is revision '1', scripts/tool-pins.sh pins 2"
+check "a miss with another platform revision prints no path" eq "$(cat "${T}/out")" ""
+other_revision ANDROID_PLATFORM_SHA256 platform-9_r02.zip platform 2
+
+other_revision ANDROID_BUILD_TOOLS_SHA256 tools.zip tools 8.5
+run 0 ''
+check "a miss with another build tools revision fails" eq "${rc}" 1
+check "the error names both build tools revisions after a miss" \
+	says "the build tools 9.0 in ${T}/runner-sdk are revision '8.5', scripts/tool-pins.sh pins 9.0"
+check "a miss with another build tools revision prints no path" eq "$(cat "${T}/out")" ""
+other_revision ANDROID_BUILD_TOOLS_SHA256 tools.zip tools 9.0
+run 0 ''
+check "a miss with the pinned revisions again succeeds" eq "${rc}" 0
+
+echo "ANDROID_PLATFORM_ARCHIVE=platform-9.zip" >> "${REPO:?}/scripts/tool-pins.sh"
+run 1 "${T}/image-sdk"
+check "a platform archive without a revision in its name fails" eq "${rc}" 1
+check "the error names that archive" says "ANDROID_PLATFORM_ARCHIVE=platform-9.zip names no revision"
+echo "ANDROID_PLATFORM_ARCHIVE=platform-9_r02.zip" >> "${REPO:?}/scripts/tool-pins.sh"
 
 echo 'content of another build' > "${T:?}/src/tools/android-9/file"
 run 0 ''

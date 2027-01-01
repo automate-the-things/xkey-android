@@ -10,7 +10,9 @@ EMULATOR_BIN="$SDK/emulator/emulator"
 AVD="${AVD:-Medium_Phone_API_36.1}"
 PKG="com.automatethethings.xkey.debug"
 ACTIVITY="$PKG/com.automatethethings.xkey.ui.MainActivity"
-APP_DIR="$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The x keeps a line feed at the end of the folder's name, which $(...) drops.
+APP_DIR="$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P && printf x)"
+APP_DIR="${APP_DIR%?x}"
 # The default is the checkout next to this repository, wherever the caller is.
 GOXKEY_DIR="${GOXKEY_DIR:-$APP_DIR/../go-xkey}"
 PORT=8444

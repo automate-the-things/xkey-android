@@ -31,6 +31,11 @@ case $1 in /*) dest=$1 ;; *) dest=$PWD/$1 ;; esac
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # shellcheck source=scripts/tool-pins.sh
 . scripts/tool-pins.sh
+# The platform's revision is in its archive's name: platform-37.0_r02.zip is
+# revision 2, and 2 is what its source.properties says.
+[[ $ANDROID_PLATFORM_ARCHIVE =~ _r0*([1-9][0-9]*)\.zip$ ]] \
+  || die "scripts/tool-pins.sh: ANDROID_PLATFORM_ARCHIVE=$ANDROID_PLATFORM_ARCHIVE names no revision (_r<number>.zip)"
+platform_revision=${BASH_REMATCH[1]}
 
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ci-android-sdk.XXXXXX")
 container=''
@@ -50,8 +55,12 @@ check_versions() {
   [ "$got" = "$ANDROID_NDK" ] || die "the NDK in $sdk is '${got:-missing}', scripts/tool-pins.sh pins $ANDROID_NDK"
   got=$(revision "$sdk/cmake/$ANDROID_CMAKE")
   [ "$got" = "$ANDROID_CMAKE" ] || die "CMake in $sdk is '${got:-missing}', scripts/tool-pins.sh pins $ANDROID_CMAKE"
-  [ -d "$sdk/platforms/$ANDROID_PLATFORM" ] || die "$sdk has no platforms/$ANDROID_PLATFORM, which scripts/tool-pins.sh pins"
-  [ -d "$sdk/build-tools/$ANDROID_BUILD_TOOLS" ] || die "$sdk has no build-tools/$ANDROID_BUILD_TOOLS, which scripts/tool-pins.sh pins"
+  got=$(revision "$sdk/platforms/$ANDROID_PLATFORM")
+  [ "$got" = "$platform_revision" ] \
+    || die "the platform $ANDROID_PLATFORM in $sdk is revision '${got:-missing}', scripts/tool-pins.sh pins $platform_revision"
+  got=$(revision "$sdk/build-tools/$ANDROID_BUILD_TOOLS")
+  [ "$got" = "$ANDROID_BUILD_TOOLS" ] \
+    || die "the build tools $ANDROID_BUILD_TOOLS in $sdk are revision '${got:-missing}', scripts/tool-pins.sh pins $ANDROID_BUILD_TOOLS"
 }
 
 # from_image <held>: copies the SDK out of the image the pull took. The image's
