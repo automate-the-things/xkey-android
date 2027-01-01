@@ -1,6 +1,7 @@
 # Hardware-backed ML-DSA keys
 
-> **Status: REFERENCE** · Scope: ML-DSA keys in the Android Keystore · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: ML-DSA keys in the Android Keystore · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
 
 xKey makes ML-DSA keys in two places: in software (Bouncy Castle, sealed
 by a Keystore AES key) on every device, and in the Android Keystore (TEE or

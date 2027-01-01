@@ -1,6 +1,8 @@
 # Certificate authority: engineering notes
 
-> **Status: REFERENCE** · Scope: validity and revocation rules of the phone's certificate authority · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: validity and revocation rules of the phone's certificate authority · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+>
 > This page gives the validity and revocation rules of the phone's local
 > certificate authority. Its keys, storage and screens are in
 > [architecture.md](architecture.md).

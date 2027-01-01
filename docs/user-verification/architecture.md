@@ -1,6 +1,7 @@
 # User verification architecture
 
-> **Status: REFERENCE** · Scope: when and how the app asks for a biometric · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: when and how the app asks for a biometric · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
 >
 > This page describes when xKey asks for a biometric, how it raises the prompt
 > from a background service, how prompts share the one screen, and how the

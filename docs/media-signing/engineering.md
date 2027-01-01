@@ -1,6 +1,8 @@
 # Media auto-signing
 
-> **Status: REFERENCE** · Scope: the media signing service's lifecycle, hashing, storage format, settings and limits · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: the media signing service's lifecycle, hashing, storage format, settings and limits · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > Engineering reference for `MediaSigningService`: lifecycle, hashing, storage format, settings, manifest entries and limits.
 
 The flow is in [architecture.md](architecture.md).

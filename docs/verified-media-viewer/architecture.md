@@ -1,6 +1,8 @@
 # Verified media viewer architecture
 
-> **Status: REFERENCE** · Scope: how the media viewer finds signatures and judges each signer · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: how the media viewer finds signatures and judges each signer · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > How `VerifiedMediaViewerActivity` finds a file's signatures, checks each signer, and shows the result over the image or video.
 
 The viewer is `ui/VerifiedMediaViewerActivity.kt`. Gallery and file manager

@@ -1,6 +1,7 @@
 # Audit log architecture
 
-> **Status: REFERENCE** · Scope: how the `audit_logs` table is written, kept and shown · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: how the `audit_logs` table is written, kept and shown · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
 
 The `audit_logs` table is in the xKey Room database
 (`storage/XKeyDatabase.kt`, schema version 16). `MIGRATION_4_5` creates the

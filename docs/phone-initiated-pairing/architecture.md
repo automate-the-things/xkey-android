@@ -1,6 +1,8 @@
 # Phone-initiated pairing sessions architecture
 
-> **Status: REFERENCE** · Scope: the BLE sessions the phone opens to a desktop · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: the BLE sessions the phone opens to a desktop · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > The sessions the phone opens to a desktop over BLE, and how the phone answers the desktop's `local.attestDevice` on them.
 
 ## Summary
