@@ -40,6 +40,7 @@ import android.widget.RadioGroup
 import android.widget.Spinner
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AppCompatActivity
@@ -94,15 +95,21 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.CircularProgressIndicator
 import com.google.android.material.snackbar.Snackbar
+import java.io.IOException
 import java.security.cert.X509Certificate
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** What the line under the Auto-Sign Media switch tells the user. */
@@ -265,8 +272,11 @@ class SettingsActivity : AppCompatActivity() {
     private var editTextTpmCertificateDays: EditText? = null
     private var tpmCertificateDaysError: TextView? = null
 
-    /** The number of days in force, as the settings last reported it. */
+    /** The number of days the field stands for: the last one accepted, its write possibly still under way. */
     private var tpmCertificateDaysInForce = CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS
+
+    /** The number of days as the settings last reported or stored it: what a failed write leaves in force. */
+    private var tpmCertificateDaysStored = CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS
 
     // CA Status/Generation
     private var caGenerationContainer: LinearLayout? = null
@@ -2705,14 +2715,26 @@ class SettingsActivity : AppCompatActivity() {
             if (days == null && entry.isNotEmpty()) View.VISIBLE else View.GONE
         if (days != null && days != tpmCertificateDaysInForce) {
             tpmCertificateDaysInForce = days
-            lifecycleScope.launch {
-                try {
-                    trustedComputingSettingsRepository.updateTpmCertificateDays(days)
-                } catch (e: PolicyLockedException) {
-                    // Refused and audited: the policy's value is the one in force.
-                    showTpmCertificateDays(trustedComputingSettingsRepository.getSettings().tpmCertificateDays)
+            val repository = trustedComputingSettingsRepository
+            storeEntry(
+                write = {
+                    try {
+                        repository.updateTpmCertificateDays(days)
+                        days
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited: the policy's value is the one in force.
+                        repository.getSettings().tpmCertificateDays
+                    }
+                },
+                stored = { inForce ->
+                    tpmCertificateDaysStored = inForce
+                    if (inForce != days) showTpmCertificateDays(inForce)
+                },
+                // A later entry has a write of its own, which decides what is shown.
+                failed = {
+                    if (tpmCertificateDaysInForce == days) showTpmCertificateDays(tpmCertificateDaysStored)
                 }
-            }
+            )
         }
         field.setText(tpmCertificateDaysInForce.toString())
     }
@@ -2725,6 +2747,7 @@ class SettingsActivity : AppCompatActivity() {
         val field = editTextTpmCertificateDays ?: return
         val typing = field.hasFocus() && field.text.toString() != tpmCertificateDaysInForce.toString()
         tpmCertificateDaysInForce = days
+        tpmCertificateDaysStored = days
         if (!typing || field in policyLockedViews) field.setText(days.toString())
     }
 
@@ -2876,17 +2899,70 @@ class SettingsActivity : AppCompatActivity() {
     // Config Save Methods
     // -------------------------------------------------------------------------
 
-    private fun saveCurrentCASubjectConfig() {
-        lifecycleScope.launch {
-            trustedComputingSettingsRepository.updateCASubject(
-                org = editTextCAOrg?.text?.toString()?.trim() ?: "",
-                ou = editTextCAOU?.text?.toString()?.trim() ?: "",
-                locality = editTextCALocality?.text?.toString()?.trim() ?: "",
-                province = editTextCAProvince?.text?.toString()?.trim() ?: "",
-                country = editTextCACountry?.text?.toString()?.trim() ?: "",
-                cn = editTextCACN?.text?.toString()?.trim() ?: ""
-            )
+    /**
+     * Stores what the user entered into a field: [write] stores it, and
+     * [stored] gets its result on the main thread. When the settings cannot be
+     * written, [failed] runs there instead and the user is told.
+     *
+     * The write outlives this screen, so an entry made just before the user
+     * leaves it is kept. Entries are stored in the order they were made:
+     * [CoroutineStart.UNDISPATCHED] queues this one before the call returns.
+     */
+    private fun <T> storeEntry(write: suspend () -> T, stored: (T) -> Unit = {}, failed: () -> Unit = {}) {
+        enteredWrites.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                val result = enteredInOrder.withLock { write() }
+                withContext(Dispatchers.Main) { stored(result) }
+            } catch (e: IOException) {
+                Log.e(TAG, "A setting the user entered could not be stored", e)
+                withContext(Dispatchers.Main) {
+                    failed()
+                    showNotSaved()
+                }
+            }
         }
+    }
+
+    /** Tells the user that an entry was not stored, also when this screen is no longer in front. */
+    private fun showNotSaved() {
+        val text = getString(R.string.settings_not_saved)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            messages.show(Snackbar.make(binding.root, text, Snackbar.LENGTH_LONG))
+        } else {
+            Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /**
+     * Stores the entry of a field that still has the focus: leaving the screen
+     * does not take the focus away, so the field's own listener stays silent.
+     * Before the load ends there is no entry, only fields not yet filled.
+     */
+    override fun onPause() {
+        super.onPause()
+        if (!oneShotSettingsLoaded) return
+        saveTpmCertificateDays()
+        val subjectFields = listOf(
+            editTextCAOrg, editTextCAOU, editTextCALocality, editTextCAProvince, editTextCACountry, editTextCACN
+        )
+        if (subjectFields.any { it?.hasFocus() == true }) saveCurrentCASubjectConfig()
+    }
+
+    private fun saveCurrentCASubjectConfig() {
+        val repository = trustedComputingSettingsRepository
+        val subject = buildCASubjectFromFields()
+        storeEntry(
+            write = {
+                repository.updateCASubject(
+                    org = subject.org,
+                    ou = subject.ou,
+                    locality = subject.locality,
+                    province = subject.province,
+                    country = subject.country,
+                    cn = subject.cn
+                )
+            }
+        )
     }
 
     /**
@@ -3171,6 +3247,9 @@ class SettingsActivity : AppCompatActivity() {
 
         // Load USB and Trusted Computing settings. What followPolicySwitches
         // has shown is at least as new as these values.
+        // An entry made on this screen before it was opened again may still be
+        // on its way to the store.
+        awaitEnteredWrites()
         val usbHsmSettings = usbHsmSettingsRepository.getSettings()
         val tcSettings = trustedComputingSettingsRepository.getSettings()
         if (!policySwitchesFollowed) showPolicySwitches(usbHsmSettings, tcSettings)
@@ -3440,6 +3519,17 @@ class SettingsActivity : AppCompatActivity() {
             }
             else -> super.onOptionsItemSelected(item)
         }
+    }
+
+    internal companion object {
+        /** Outlives every screen: an entry the user made is stored after its screen is gone. */
+        private val enteredWrites = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+        /** Held while an entry is stored; it serves those who wait in the order they came. */
+        private val enteredInOrder = Mutex()
+
+        /** Returns once every entry made so far is stored, or has failed to be. */
+        suspend fun awaitEnteredWrites() = enteredInOrder.withLock { }
     }
 }
 

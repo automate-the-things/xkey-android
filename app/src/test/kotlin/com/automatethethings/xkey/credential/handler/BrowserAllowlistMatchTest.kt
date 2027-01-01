@@ -19,6 +19,7 @@ import android.app.Application
 import android.content.pm.SigningInfo
 import androidx.credentials.provider.CallingAppInfo
 import com.automatethethings.xkey.credential.TestCallers
+import com.automatethethings.xkey.testing.GateScopeScanner
 import com.automatethethings.xkey.testing.ReleaseMocks
 import java.io.File
 import java.util.Base64
@@ -174,6 +175,58 @@ class BrowserAllowlistMatchTest {
         assertEquals(forbidden.joinToString("\n---\n"), found.joinToString("\n---\n"))
     }
 
+    @Test
+    fun `the source guard follows a name only where it stands for the caller`() {
+        val fixture = "object Callers { fun listed(origin: String = name()): CallingAppInfo { TODO() } }"
+        val guard = CallerReplacementGuard(listOf(fixture))
+        val forbidden = listOf(
+            // The block of the local, and a block inside it.
+            "fun a() { val info = request.callingAppInfo\n sp~yk(info) }",
+            "fun a() { val info = Callers.listed(ORIGIN)\n if (late) { run { sp~yk(info) } } }",
+            "fun a() { val first = Callers.listed(ORIGIN)\n run { val info = first\n sp~yk(info) } }",
+            // Brackets that are no code.
+            "fun a() { val info = request.callingAppInfo\n log(\"}\") // }\n log('}') /* } */\n sp~yk(info) }",
+            "fun `the caller's } name`() { val info = request.callingAppInfo\n sp~yk(info) }",
+            // The inner declaration is the caller, or has ended, or does not count yet.
+            "val info = SigningInfo()\nfun a() { val info = request.callingAppInfo\n sp~yk(info) }",
+            "fun a() { val info = Callers.listed(ORIGIN)\n run { val info = SigningInfo() }\n sp~yk(info) }",
+            "fun a(info: CallingAppInfo) { val info = sp~yk(info) }",
+            "fun a(info: CallingAppInfo) { val info = if (late)\n sp~yk(info)\n else null }",
+            "val info = Callers.listed(ORIGIN)\nfun a(info: SigningInfo) = info\nfun b() = sp~yk(info)",
+            // Parameters and functions.
+            "fun a(info: CallingAppInfo): Int {\n return b { sp~yk(info) }\n}",
+            "fun a(info: CallingAppInfo) =\n    sp~yk(info)",
+            "fun a() { b { info: CallingAppInfo -> sp~yk(info) } }",
+            "fun a() { when (val info = request.callingAppInfo) { else -> sp~yk(info) } }",
+            "class A { fun a() { val real = 1\n sp~yk(real()) }\n fun real(): CallingAppInfo = make() }",
+            // Members, which count outside their block too.
+            "class A { fun a() { sp~yk(real) }\n val real = Callers.listed(ORIGIN) }",
+            "class A { val real = Callers.listed(ORIGIN)\n fun a() { val real = 1\n sp~yk(this.real) } }",
+            "open class A { val real = Callers.listed(ORIGIN) }\nclass B : A() { fun b() = sp~yk(real) }",
+            "class A(val real: CallingAppInfo)\nfun b(a: A) = sp~yk(a.real)",
+        )
+        val allowed = listOf(
+            "fun a() { val info = request.callingAppInfo }\nfun b() { val info = SigningInfo()\n sp~yk(info) }",
+            "fun a() { log(\"{\") /* { */\n val info = request.callingAppInfo }\n" +
+                "fun b() { val info = SigningInfo()\n sp~yk(info) }",
+            "fun `a caller's { name`() { val info = request.callingAppInfo }\n" +
+                "fun b() { val info = SigningInfo()\n sp~yk(info) }",
+            "fun a() { val info = request.callingAppInfo }\nfun b() = sp~yk(info)",
+            "fun a() { val info = Callers.listed(ORIGIN)\n run { val info = SigningInfo()\n sp~yk(info) } }",
+            "val info = Callers.listed(ORIGIN)\nfun a() { val info: SigningInfo = make()\n    .first()\n sp~yk(info) }",
+            "val info = Callers.listed(ORIGIN)\nfun a(info: SigningInfo) = sp~yk(info)",
+            "fun a(info: CallingAppInfo) { use(info) }\nfun b(info: SigningInfo) { sp~yk(info) }",
+            "class A { val info = Callers.listed(ORIGIN) }\n" +
+                "class B { val info = SigningInfo()\n fun b() { sp~yk(info) } }",
+            "fun a() { val info = request.callingAppInfo\n run { val info = SigningInfo()\n" +
+                " val second = info\n sp~yk(second) } }",
+        )
+
+        val found = (forbidden + allowed).filter { guard.refuses(it.replace("~", "")) }
+
+        assertEquals(forbidden.joinToString("\n---\n"), found.joinToString("\n---\n"))
+    }
+
     // --- Helpers ---
 
     private class Refused(message: String, cause: Throwable?) : Exception(message, cause)
@@ -182,9 +235,10 @@ class BrowserAllowlistMatchTest {
      * Finds a mock or spy of the library's caller in test source text. It
      * reads text, not types: a spied value counts as a caller when it is
      * built on the spot, comes from a function that one of [sources] declares
-     * to return a caller, or has a name that the same text gives to a caller.
-     * A local assigned from such a value is one too, however many locals the
-     * caller passes through; a local that holds a caller's property is not.
+     * to return a caller, or has a name that stands for a caller at that
+     * place ([CallerNames]). A local assigned from such a value is one too,
+     * however many locals the caller passes through; a local that holds a
+     * caller's property is not.
      */
     private class CallerReplacementGuard(sources: Collection<String>) {
         private val type = """(?:\w+\.)*CallingAppInfo\b"""
@@ -214,26 +268,163 @@ class BrowserAllowlistMatchTest {
         private fun spiesACaller(text: String): Boolean {
             val spy = """\b(?:spyk|mockkObject)\s*\(\s*(?:objToCopy\s*=\s*)?"""
             if (!Regex(spy).containsMatchIn(text)) return false
+            if (Regex("$spy$call").containsMatchIn(text)) return true
             val typed = Regex("""\b(\w+)\s*(?:\(\s*\))?\s*:\s*$type""").findAll(text)
             val assigned = Regex("""\b(?:val|var)\s+(\w+)\s*=\s*$call""").findAll(text)
-            val given = (typed + assigned).map { it.groupValues[1] }.toSet() + "callingAppInfo"
-            return Regex("""$spy(?:$call|${valueOf(withLocals(text, given))})""").containsMatchIn(text)
+            val names = CallerNames(text, (typed + assigned).map { it.groups[1]!! }.toList())
+            return Regex("$spy$VALUE").findAll(text).any { names.isCaller(it.groups["path"]!!, it.groups["name"]!!) }
+        }
+    }
+
+    /**
+     * Which names stand for a caller at which place of [text]. [given] are the
+     * declarations known to hold one; a local assigned from such a name holds
+     * one too. A local counts from its declaration to the end of its block, a
+     * parameter in its function, and the innermost declaration of a name hides
+     * the others. A member of a class also counts outside the class, where a
+     * path or a subclass can reach it.
+     */
+    private class CallerNames(private val text: String, given: List<MatchGroup>) {
+        private val blocks = Blocks(text)
+        private val callers = given.associate { it.range.first to blocks.declaration(it) }.toMutableMap()
+        private val declared = blocks.declarations().groupBy { it.name }
+
+        init {
+            val links = Regex("""\b(?:val|var)\s+(?<local>\w+)\s*=\s*$VALUE""").findAll(text).toList()
+            do {
+                val found = links.map { it.groups["local"]!! to it }
+                    .filter { (local, link) ->
+                        local.range.first !in callers && isCaller(link.groups["path"]!!, link.groups["name"]!!)
+                    }
+                found.forEach { (local, _) -> callers[local.range.first] = blocks.declaration(local) }
+            } while (found.isNotEmpty())
         }
 
-        /** One of [names] itself, by any path to it, and not a property read from it. */
-        private fun valueOf(names: Set<String>) =
-            """(?:\w+[?!]*\.)*(?:${names.joinToString("|")})\b(?!\s*[?!]*\.)"""
+        fun isCaller(path: MatchGroup, use: MatchGroup): Boolean {
+            if (use.value == "callingAppInfo") return true
+            val at = use.range.first
+            val known = callers.values.filter { it.name == use.value }
+            val isCall = Regex("""\s*\(""").matchesAt(text, use.range.last + 1)
+            // A path names a member and a call names a function; no local hides either.
+            if (path.value.isEmpty() && !isCall) {
+                val innermost = (known + declared[use.value].orEmpty()).filter { at in it.scope }.maxOfOrNull { it.level }
+                if (innermost != null) return known.any { at in it.scope && it.level == innermost }
+            }
+            return known.any { it.isMember || at in it.scope }
+        }
+    }
 
-        /** [names] and every local that [text] assigns from one of them, also through other locals. */
-        private tailrec fun withLocals(text: String, names: Set<String>): Set<String> {
-            val locals = Regex("""\b(?:val|var)\s+(\w+)\s*=\s*${valueOf(names)}""").findAll(text)
-            val all = names + locals.map { it.groupValues[1] }
-            return if (all == names) names else withLocals(text, all)
+    /** A declared [name] with the places where it counts; of two that count, the one with the higher [level] is the inner one. */
+    private class Declaration(val name: String, val level: Int, val scope: IntRange, val isMember: Boolean)
+
+    /** The declarations of a source [text] and the blocks they stand in. */
+    private class Blocks(text: String) {
+        /** The text without comments and strings; a test's name in backticks can hold quotes and brackets too. */
+        private val code = GateScopeScanner.codeOf(
+            text.replace(Regex("""\bfun\s+`[^`\n]+`""")) { it.value.replace(Regex("""[^\w\s]"""), "_") }
+        )
+
+        /** For each place the bracket that is open there, or -1. */
+        private val openings = IntArray(code.length + 1)
+        private val closings = mutableMapOf<Int, Int>()
+
+        init {
+            val open = ArrayDeque<Int>()
+            for (index in openings.indices) {
+                openings[index] = open.lastOrNull() ?: -1
+                when (code.getOrNull(index)) {
+                    '(', '[', '{' -> open.addLast(index)
+                    ')', ']', '}' -> open.removeLastOrNull()?.let { closings[it] = index }
+                }
+            }
+        }
+
+        /** Every `val` and `var`, and every parameter of a function. */
+        fun declarations(): List<Declaration> {
+            val variables = Regex("""\b(?:val|var)\s+(\w+)\b""").findAll(code).map { it.groups[1]!! }
+            val parameters = Regex("""\b(\w+)\s*:(?!:)""").findAll(code).map { it.groups[1]!! }
+                .filter { isIn('(', it) && FUNCTION.containsMatchIn(heading(openings[it.range.first])) }
+            return (variables + parameters).distinctBy { it.range.first }.map(::declaration).toList()
+        }
+
+        fun declaration(name: MatchGroup): Declaration {
+            val open = openings[name.range.first]
+            val from = name.range.last + 1
+            val heading = heading(open)
+            val isLocal = when {
+                isIn('{', name) -> !TYPE.containsMatchIn(heading)
+                isIn('(', name) -> FUNCTION.containsMatchIn(heading) || WHEN.containsMatchIn(heading)
+                else -> false
+            }
+            val scope = when {
+                isIn('(', name) -> from until bodyEnd(closing(open))
+                isLocal -> initializerEnd(from) until closing(open)
+                else -> open + 1 until closing(open)
+            }
+            return Declaration(name.value, open, scope, !isLocal)
+        }
+
+        private fun isIn(bracket: Char, name: MatchGroup) = code.getOrNull(openings[name.range.first]) == bracket
+
+        private fun closing(open: Int): Int = closings[open] ?: code.length
+
+        /** What stands before the bracket at [open], back to the bracket or `;` before it, without what is in brackets. */
+        private fun heading(open: Int): String = buildString {
+            var index = open - 1
+            while (index >= 0 && code[index] !in "({[};") {
+                if (code[index] in ")]") index = openings[index] else append(code[index])
+                index--
+            }
+        }.reversed()
+
+        /** The end of the block or the expression that follows the parameters closed at [close]. */
+        private fun bodyEnd(close: Int): Int {
+            val body = Regex("""\s*(?::\s*[^={}\n]*)?\s*([{=])""").matchAt(code, minOf(close + 1, code.length))
+            val start = body?.range?.last ?: return close
+            return if (code[start] == '{') closing(start) else expressionEnd(start + 1)
+        }
+
+        /** The end of the value given to the local whose name ends before [from]; in it the name is still an outer one. */
+        private fun initializerEnd(from: Int): Int =
+            Regex("""\s*(?::[^=\n;{}-]*)?\s*=(?!=)""").matchAt(code, from)?.let { expressionEnd(it.range.last + 1) } ?: from
+
+        private fun expressionEnd(from: Int): Int {
+            val seen = StringBuilder()
+            var index = from
+            while (index < code.length) {
+                when (val char = code[index]) {
+                    ')', ']', '}', ',', ';' -> return index
+                    '(', '[', '{' -> {
+                        // The value of an `if` can stand on the line after its condition.
+                        seen.append(if (Regex("""\bif\s*$""").containsMatchIn(seen)) '=' else '#')
+                        index = closing(index)
+                    }
+                    '\n' -> {
+                        val goesOn = seen.isBlank() || UNFINISHED.containsMatchIn(seen) || CONTINUED.matchesAt(code, index)
+                        if (!goesOn) return index
+                        seen.append(char)
+                    }
+                    else -> seen.append(char)
+                }
+                index++
+            }
+            return code.length
+        }
+
+        private companion object {
+            val TYPE = Regex("""(?<!:)\b(?:class|interface|object)\b(?:(?!\b(?:fun|val|var|init|get|set)\b)[\s\S])*$""")
+            val FUNCTION = Regex("""\bfun\b[^=]*$""")
+            val WHEN = Regex("""\bwhen\s*$""")
+            val UNFINISHED = Regex("""(?:[=+\-*/%&|.:<]|\b(?:else|in|is|as|to|return|throw))\s*$""")
+            val CONTINUED = Regex("""\s*(?:\?\.|\.|\?:|&&|\|\||else\b)""")
         }
     }
 
     private companion object {
         const val ORIGIN = "https://login.example.com"
+
+        /** A name by any path to it, and not a property read from it. */
+        const val VALUE = """(?<path>(?:\w+[?!]*\.)*)(?<name>\w+)\b(?!\s*[?!]*\.)"""
 
         /**
          * The public certificate Google signs Chrome with (DER, Base64).

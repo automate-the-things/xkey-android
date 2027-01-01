@@ -81,15 +81,18 @@ class XkmsServerConfiguredException : IllegalStateException(
  * session the desktop was paired on is still live and its peer still paired;
  * nothing is issued or recorded once it answers false.
  *
- * [xkmsServerConfigured] answers whether an xkms server is configured as the
- * certificate authority. It is asked before anything is issued, again before
- * the certificates are sent and again before anything is recorded; once it
- * answers true the ceremony ends with [XkmsServerConfiguredException]. A
- * settings read that fails ends the ceremony with its own cause.
+ * [daysToIssueFor] answers how many days the certificates are valid, or null
+ * when an xkms server is configured as the certificate authority and this phone
+ * may not issue them. It is asked once, directly before the first of them is
+ * issued, and must take both answers from one reading of the settings: a
+ * change between two readings would otherwise go unnoticed, and the two
+ * certificates of one enrollment are issued for the same number of days.
  *
- * [tpmCertificateDays] answers how many days the certificates are valid. It is
- * asked once, directly before the first of them is issued, so the two of one
- * enrollment are issued for the same number of days.
+ * [xkmsServerConfigured] answers whether an xkms server is configured as the
+ * certificate authority. It is asked before the certificates are sent and again
+ * before anything is recorded. Once it answers true, or [daysToIssueFor] null,
+ * the ceremony ends with [XkmsServerConfiguredException]. A settings read that
+ * fails ends the ceremony with its own cause.
  *
  * [allowedPcrBanks] answers the PCR banks the desktop's quote may use. It is
  * asked once, directly before the quote is.
@@ -113,7 +116,7 @@ class TcgEnrollmentCeremony(
     private val idevidVerifier: IDevIDVerifier?,
     private val isCurrent: () -> Boolean,
     private val xkmsServerConfigured: suspend () -> Boolean,
-    private val tpmCertificateDays: suspend () -> Int,
+    private val daysToIssueFor: suspend () -> Int?,
     private val allowedPcrBanks: suspend () -> Set<String>,
     private val onboardingRequired: Boolean = false
 ) {
@@ -436,9 +439,9 @@ class TcgEnrollmentCeremony(
             // Step 6: issue. Everything above has passed, so this device has
             // proved it is the TPM its certificate names. A desktop unpaired
             // during the ceremony is issued nothing. With an xkms server
-            // configured this phone issues no desktop anything.
-            if (xkmsServerConfigured()) throw XkmsServerConfiguredException()
-            val validityDays = tpmCertificateDays()
+            // configured this phone issues no desktop anything. One reading of
+            // the settings gives both answers; nothing reads them after it.
+            val validityDays = daysToIssueFor() ?: throw XkmsServerConfiguredException()
             if (!isCurrent()) throw PeerNotPairedException(publicKeyHex)
             val iakCertificate = ca.issueForPublicKey(
                 publicKey = iak.publicKey,

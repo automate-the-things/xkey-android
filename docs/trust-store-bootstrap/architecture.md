@@ -1,6 +1,6 @@
 # Trust store and bootstrap architecture
 
-> **Status: NORMATIVE** · Scope: fetching, storing and using trusted CA certificates · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: fetching, storing and using trusted CA certificates · Last verified: 2027-01-01
 > Conflicts with this document are defects. Fix them here first.
 >
 > How xKey fetches CA certificates from a server, keeps them in its trust store, and checks device certificate chains against them.
@@ -38,7 +38,10 @@ certificate, through `IDevIDVerifier`.
 | `BootstrapClient` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/BootstrapClient.kt` | `fetchCABundle` (every enabled method in turn), `fetchWithMethod` (one method); `parsePemBundle`; `BOOTSTRAP_PATH`, `MAX_RESPONSE_SIZE` (1 MB), `MAX_BUNDLE_CERTIFICATES` (64) |
 | `CABundleResult` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/CABundleResult.kt` | Bootstrap result: `certificates` (DER), `bundlePEM`, the `method` that succeeded, `fetchedAt` and `malformed` (certificates that could not be read) |
 | `DnsTlsaResolver`, `TlsaRecord`, `DaneVerifier`, `DaneTlsaException` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/DaneTlsa.kt` | TLSA lookup over UDP (TCP on truncation) or DNS-over-TLS, with the DNSSEC AD flag required when configured; DANE-EE and DANE-TA chain checks |
-| `TlsPolicy` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/TlsPolicy.kt` | TLS 1.3 only for `BootstrapClient`, `CABundleFetcher` and the DNS-over-TLS resolver; `failureMessage` adds the reason when the phone or the server lacks TLS 1.3 |
+| `EncryptedDns`, `EncryptedDnsException` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/EncryptedDns.kt` | Name lookup over DNS over TLS for the clients of a CA download: an OkHttp `Dns` that asks for A and AAAA records and has no other way to look a name up. The app does not use it yet |
+| `DnsTlsServer`, `DnsTlsConnection` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/DnsTlsServer.kt` | A DNS server as text (address, optional port, optional name), read without a resolver; one DNS exchange over TLS 1.3, closed at a deadline, for `EncryptedDns` and `DnsTlsaResolver` |
+| `DnsMessage` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/DnsMessage.kt` | DNS queries and the checks of an answer, for `EncryptedDns` and `DnsTlsaResolver` |
+| `TlsPolicy` | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/TlsPolicy.kt` | TLS 1.3 only for `BootstrapClient`, `CABundleFetcher` and the DNS-over-TLS resolver; `failureMessage` adds the reason when an `EncryptedDns` lookup failed, or when the phone or the server lacks TLS 1.3 |
 | `BootstrapException` and subclasses | `app/src/main/kotlin/com/automatethethings/xkey/bootstrap/BootstrapExceptions.kt` | Typed bootstrap failures |
 | `BootstrapMethod`, `BootstrapSettingsData`, `BootstrapSettingsRepository` | `app/src/main/kotlin/com/automatethethings/xkey/settings/BootstrapSettings.kt` | Methods `DANE`, `NOISE`, `SPKI`, `DIRECT`; per-method config (`daneConfig`, `noiseConfig`, `spkiConfig`, `directConfig`), `methodOrder`, `timeoutSeconds`, `getEnabledMethods()`, `hasConfiguredMethod()`; the repository stores them and has `deriveSettingsFromUrl` |
 | `CABundleFetcher`, `CABundleFetchException` | `app/src/main/kotlin/com/automatethethings/xkey/truststore/CABundleFetcher.kt` | `fetchBundle(baseUrl)`: GET `/acme/ca-bundle` (30 s connect and read timeouts), with the same 1 MB and 64-certificate limits as `BootstrapClient`; a content type other than `application/pem-certificate-chain` is only logged. Declares its own `CABundleResult`, also with `malformed` |
@@ -103,6 +106,25 @@ network call, so a method can run longer before it fails.
 The three HTTPS methods, the DNS-over-TLS lookup and the URL import over https
 use TLS 1.3 only, with no fallback to TLS 1.2 (`TlsPolicy`). `NOISE` does not
 use TLS.
+
+`BootstrapClient` and `CABundleFetcher` can take an `EncryptedDns`. The app does
+not give them one yet, so it looks names up with the resolver of Android, and
+the TLSA records at the DNS server of the DANE settings. With an `EncryptedDns`:
+
+- Every name is looked up through it: the server of each method, the host of a
+  redirect, the Noise server and the TLSA records.
+- The host name set for Private DNS in Android comes first, on port 853. If that
+  server fails, no other one is asked. Without such a host the given servers are
+  asked, or `dns.google` if none is given.
+- The DNS server's certificate must be valid for its name, or for its address
+  when the entry has no name. Only an address that accepts no connection leads
+  to the next address of the same server.
+- Each query asks the server to pass on no part of the phone's address (EDNS
+  client subnet with prefix length 0).
+- All lookups of one method share its time limit, which also ends a blocked
+  connection to the DNS server.
+- A failed lookup ends the whole download: no other method is tried, and the
+  name is not looked up in another way. The message names the DNS server.
 
 A response body over `MAX_RESPONSE_SIZE` is refused. `parsePemBundle` refuses a
 bundle with more than `MAX_BUNDLE_CERTIFICATES` certificates; the Noise
@@ -244,10 +266,12 @@ other refusals are in
 | `BootstrapDaneFetchTest`, `BootstrapDaneTlsTest`, `DaneVerifierTest`, `DaneChainVerificationTest`, `DnsTlsaResolverTest` (`app/src/test/.../bootstrap/`) | DANE fetch, TLSA lookup, DANE-EE and DANE-TA checks |
 | `DnsRandomMessageTest` (`app/src/test/.../bootstrap/`) | Damaged and random DNS answers are parsed or refused |
 | `Tls13OnlyTest` (`app/src/test/.../bootstrap/`) | TLS 1.3 only in the HTTPS clients and the DNS-over-TLS resolver, and the failure messages |
+| `EncryptedDnsTest`, `DnsTlsServerTest` (`app/src/test/.../bootstrap/`) | Name lookup over DNS over TLS: refused servers and answers, the choice of server, the time limit; DNS servers read from text |
+| `BootstrapNameLookupTest` (`app/src/test/.../bootstrap/`) | Every bootstrap method and a redirect with an `EncryptedDns`, and the messages when it fails |
 | `BootstrapNoiseTest`, `BootstrapNoiseTamperTest` (`app/src/test/.../bootstrap/`) | Noise_NK bootstrap against honest and tampering test responders |
 | `BootstrapSpkiTlsTest` (`app/src/test/.../bootstrap/`) | SPKI pinning over a real TLS handshake |
 | `BootstrapSettingsDataTest`, `BootstrapSettingsRepositoryJvmTest` (`app/src/test/.../settings/`) | Enabled methods, stored settings, URL derivation |
-| `CABundleFetcherTest` (`app/src/test/.../truststore/`) | `/acme/ca-bundle` fetch |
+| `CABundleFetcherTest` (`app/src/test/.../truststore/`) | `/acme/ca-bundle` fetch, also with an `EncryptedDns` |
 | `PemCertificatesTest` (`app/src/test/.../truststore/`) | The shared PEM parser: order, malformed and cut-off blocks, the block limit |
 | `TrustImportOutcomeTest`, `TrustStoreScreenImportTest` (`app/src/test/.../ui/`) | The message after an import, and the file, URL and bootstrap import of the trusted-CA screen |
 | `TrustStoreRepositoryTest`, `TrustStorePersistenceTest` (`app/src/test/.../truststore/`) | Import, refusals, persistence, damaged metadata, chain checks, which stored certificates anchor |

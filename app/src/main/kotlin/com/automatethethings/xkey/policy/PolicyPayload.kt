@@ -149,7 +149,8 @@ data class PhonePolicy(
     /**
      * `phone_tpm_certificate_validity`: how long the certificates this phone
      * issues for the keys of a desktop's TPM are valid. [from] takes whole days
-     * only; [phoneTpmCertificateDays] is their number.
+     * only; [phoneTpmCertificateDays] is their number. The nine digits of each
+     * part of a [PolicyDuration] end at 42372685 days, 41666666 in hours alone.
      */
     val phoneTpmCertificateValidity: Duration? = null,
     /**

@@ -32,7 +32,11 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -77,16 +81,30 @@ import javax.net.ssl.X509TrustManager
  * @property settings The bootstrap configuration.
  * @param httpClient Optional custom OkHttpClient instance. Its TLS connections are
  *   restricted to TLS 1.3 ([TlsPolicy]); the rest of it is used as supplied.
+ * @param encryptedDns Optional lookup that every method then uses for every name,
+ *   in place of [httpClient]'s own and of the DNS server in the DANE settings. All
+ *   lookups of one method share the method's time limit. A lookup that fails ends
+ *   the whole download: the name is not looked up in another way, and
+ *   [fetchCABundle] tries no other method.
  */
 class BootstrapClient(
     private val settings: BootstrapSettingsData,
-    httpClient: OkHttpClient = defaultHttpClient(settings.timeoutSeconds)
+    httpClient: OkHttpClient = defaultHttpClient(settings.timeoutSeconds),
+    private val encryptedDns: EncryptedDns? = null
 ) {
     /**
      * Narrowed here, so that no path can use the client as it was supplied. The
      * DANE and SPKI clients are built from it and inherit its connection specs.
      */
     private val httpClient: OkHttpClient = httpClient.narrowedToTls13()
+
+    /** What one method uses to reach the network, until [deadline]. */
+    private class Run(val httpClient: OkHttpClient, val dns: EncryptedDns?, val deadline: Deadline)
+
+    private fun startRun(limitMs: Long): Run {
+        val dns = encryptedDns?.forOneRun(limitMs)
+        return Run(httpClient.lookingUpThrough(dns), dns, Deadline.after(limitMs))
+    }
 
     companion object {
         private const val TAG = "BootstrapClient"
@@ -141,9 +159,13 @@ class BootstrapClient(
      * and returns the first successful result. If all methods fail, throws
      * [BootstrapFailedException] containing errors from all attempts.
      *
+     * A failed lookup of the [EncryptedDns], also of a name that does not exist,
+     * ends the download with a [BootstrapFailedException] of the attempts so far:
+     * another method would ask again, or go on without the answer.
+     *
      * @return The CA bundle result from the first successful method.
      * @throws NoMethodsConfiguredException If no methods are enabled.
-     * @throws BootstrapFailedException If all methods fail.
+     * @throws BootstrapFailedException If all methods fail, or a lookup does.
      */
     suspend fun fetchCABundle(): CABundleResult = withContext(Dispatchers.IO) {
         val enabledMethods = settings.getEnabledMethods()
@@ -162,6 +184,7 @@ class BootstrapClient(
             } catch (e: Exception) {
                 Log.w(TAG, "Bootstrap method $method failed: ${e.message}")
                 attempts.add(MethodAttemptError(method, e))
+                if (encryptedDns != null && TlsPolicy.isLookupFailure(e)) break
             }
         }
 
@@ -179,11 +202,12 @@ class BootstrapClient(
         val timeoutMillis = settings.timeoutSeconds * 1000L
 
         withTimeout(timeoutMillis) {
+            val run = startRun(timeoutMillis)
             when (method) {
-                BootstrapMethod.DANE -> fetchWithDANE()
-                BootstrapMethod.NOISE -> fetchWithNoise()
-                BootstrapMethod.SPKI -> fetchWithSPKI()
-                BootstrapMethod.DIRECT -> fetchWithDirect()
+                BootstrapMethod.DANE -> fetchWithDANE(run)
+                BootstrapMethod.NOISE -> fetchWithNoise(run)
+                BootstrapMethod.SPKI -> fetchWithSPKI(run)
+                BootstrapMethod.DIRECT -> fetchWithDirect(run)
             }
         }
     }
@@ -193,14 +217,15 @@ class BootstrapClient(
      *
      * Resolves TLSA records for `_<port>._tcp.<host>` against the configured
      * DNS server (optionally over DNS-over-TLS, optionally requiring the
-     * DNSSEC AD flag) and fetches the bundle over TLS whose sole certificate
-     * verification is DANE validation of the presented chain — the same
+     * DNSSEC AD flag), or through the [EncryptedDns] if there is one (also
+     * optionally requiring that flag), and fetches the bundle over TLS whose
+     * sole certificate verification is DANE validation of the presented chain — the same
      * custom-verifier pattern and policy as go-xkms/go-truststrap
      * (`NewVerifiedTLSConfigFromRecords`): DANE-EE (usage 3) matches the leaf
      * with no name check; DANE-TA (usage 2) requires the anchor in the chain,
      * PKIX validation, and a hostname check.
      */
-    private suspend fun fetchWithDANE(): CABundleResult = withContext(Dispatchers.IO) {
+    private suspend fun fetchWithDANE(run: Run): CABundleResult = withContext(Dispatchers.IO) {
         val config = settings.daneConfig
         if (config.serverUrl.isBlank()) {
             throw DANEException("DANE server URL not configured")
@@ -216,11 +241,16 @@ class BootstrapClient(
         val port = if (parsedUrl.port > 0) parsedUrl.port else 443
 
         val records = try {
-            DnsTlsaResolver(
-                dnsServer = config.dnsServer,
-                dnsOverTls = config.dnsOverTls,
-                requireDnssec = config.requireDnssec
-            ).lookupTlsa(host, port)
+            val resolver = if (run.dns != null) {
+                DnsTlsaResolver(run.dns, config.requireDnssec)
+            } else {
+                DnsTlsaResolver(
+                    dnsServer = config.dnsServer,
+                    dnsOverTls = config.dnsOverTls,
+                    requireDnssec = config.requireDnssec
+                )
+            }
+            resolver.lookupTlsa(host, port)
         } catch (e: Exception) {
             throw DANEException(
                 TlsPolicy.failureMessage("TLSA lookup failed for $host:$port", e, server = "the DNS server"),
@@ -229,7 +259,7 @@ class BootstrapClient(
         }
         Log.i(TAG, "DANE: resolved ${records.size} TLSA record(s) for _$port._tcp.$host")
 
-        val daneClient = createDaneHttpClient(records, host)
+        val daneClient = createDaneHttpClient(run.httpClient, records, host)
 
         val request = Request.Builder()
             .url(url)
@@ -271,7 +301,7 @@ class BootstrapClient(
      *   -> e (initiator sends ephemeral)
      *   <- e, ee (responder sends ephemeral, performs DH)
      */
-    private suspend fun fetchWithNoise(): CABundleResult = withContext(Dispatchers.IO) {
+    private suspend fun fetchWithNoise(run: Run): CABundleResult = withContext(Dispatchers.IO) {
         val config = settings.noiseConfig
         if (config.serverAddress.isBlank()) {
             throw NoiseBootstrapException("Noise server address not configured")
@@ -303,11 +333,17 @@ class BootstrapClient(
 
         // Create socket and perform Noise_NK handshake
         val socket = try {
-            Socket(host, port).apply {
-                soTimeout = settings.timeoutSeconds * 1000
+            val connected = if (run.dns != null) {
+                connectToFirst(run.dns.lookup(host), port, run.deadline)
+            } else {
+                Socket(host, port)
             }
+            connected.apply { soTimeout = settings.timeoutSeconds * 1000 }
         } catch (e: Exception) {
-            throw NoiseBootstrapException("Failed to connect to $host:$port", e)
+            throw NoiseBootstrapException(
+                TlsPolicy.lookupFailureMessage("Failed to connect to $host:$port", e),
+                e
+            )
         }
 
         try {
@@ -385,12 +421,35 @@ class BootstrapClient(
     }
 
     /**
+     * Connects to the first of [addresses] that accepts, giving each a share of
+     * the time that is left.
+     */
+    private fun connectToFirst(addresses: List<InetAddress>, port: Int, deadline: Deadline): Socket {
+        var failure: IOException? = null
+        addresses.forEachIndexed { index, address ->
+            val remainingMs = deadline.remainingMs()
+            if (remainingMs == 0) throw SocketTimeoutException("no time was left to connect")
+            val endpoint = InetSocketAddress(address, port)
+            val socket = Socket()
+            try {
+                socket.connect(endpoint, (remainingMs / (addresses.size - index)).coerceAtLeast(1))
+                return socket
+            } catch (e: IOException) {
+                socket.close()
+                failure?.let(e::addSuppressed)
+                failure = e
+            }
+        }
+        throw failure ?: IOException("no address to connect to")
+    }
+
+    /**
      * Fetch CA bundle using SPKI-pinned TLS.
      *
      * Verifies the server certificate against a SHA-256 hash of its
      * Subject Public Key Info (SPKI).
      */
-    private suspend fun fetchWithSPKI(): CABundleResult = withContext(Dispatchers.IO) {
+    private suspend fun fetchWithSPKI(run: Run): CABundleResult = withContext(Dispatchers.IO) {
         val config = settings.spkiConfig
         if (config.serverUrl.isBlank()) {
             throw SPKIException("", "SPKI server URL not configured")
@@ -404,7 +463,7 @@ class BootstrapClient(
             throw BootstrapConfigException("SPKI pin must be 64 hex characters (SHA-256)")
         }
 
-        val pinnedClient = createSPKIPinnedHttpClient(expectedPin)
+        val pinnedClient = createSPKIPinnedHttpClient(run.httpClient, expectedPin)
         val url = normalizeUrl(config.serverUrl) + BOOTSTRAP_PATH
 
         val request = Request.Builder()
@@ -453,7 +512,7 @@ class BootstrapClient(
      *
      * This is the fallback method that uses standard HTTPS verification.
      */
-    private suspend fun fetchWithDirect(): CABundleResult = withContext(Dispatchers.IO) {
+    private suspend fun fetchWithDirect(run: Run): CABundleResult = withContext(Dispatchers.IO) {
         val config = settings.directConfig
         if (config.serverUrl.isBlank()) {
             throw DirectException("Direct server URL not configured")
@@ -467,7 +526,7 @@ class BootstrapClient(
             .build()
 
         val response = try {
-            httpClient.newCall(request).execute()
+            run.httpClient.newCall(request).execute()
         } catch (e: Exception) {
             throw DirectException(TlsPolicy.failureMessage("Network error fetching from $url", e), cause = e)
         }
@@ -539,11 +598,15 @@ class BootstrapClient(
      * itself (none for DANE-EE, PKIX + hostname for DANE-TA) — the same
      * custom-verifier pattern go-truststrap uses.
      */
-    private fun createDaneHttpClient(records: List<TlsaRecord>, hostname: String): OkHttpClient {
+    private fun createDaneHttpClient(
+        base: OkHttpClient,
+        records: List<TlsaRecord>,
+        hostname: String
+    ): OkHttpClient {
         val daneTrustManager = DaneVerifier.trustManager(records, hostname)
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(daneTrustManager), SecureRandom())
-        return httpClient.newBuilder()
+        return base.newBuilder()
             .sslSocketFactory(sslContext.socketFactory, daneTrustManager)
             .hostnameVerifier { _, _ -> true }
             .build()
@@ -552,7 +615,7 @@ class BootstrapClient(
     /**
      * Create an OkHttpClient that verifies SPKI pin.
      */
-    private fun createSPKIPinnedHttpClient(expectedPin: String): OkHttpClient {
+    private fun createSPKIPinnedHttpClient(base: OkHttpClient, expectedPin: String): OkHttpClient {
         val spkiTrustManager = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
 
@@ -579,7 +642,7 @@ class BootstrapClient(
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(spkiTrustManager), SecureRandom())
 
-        return httpClient.newBuilder()
+        return base.newBuilder()
             .sslSocketFactory(sslContext.socketFactory, spkiTrustManager)
             .build()
     }

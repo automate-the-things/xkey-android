@@ -36,10 +36,16 @@ import org.junit.Test
  */
 class DeviceTestStateGuardTest {
 
-    private val root = listOf(File(TEST_SOURCES), File("app/$TEST_SOURCES")).first { it.isDirectory }
+    private val sources = sourcesOf(TEST_SOURCES)
 
-    private val sources = root.walkTopDown().filter { it.isFile && it.extension == "kt" }
-        .associate { it.relativeTo(root).invariantSeparatorsPath.removePrefix(PACKAGE_PATH) to it.readText() }
+    /** The sources the device tests share with the unit tests, named with their folder. */
+    private val sharedSources = sourcesOf(SHARED_SOURCES).mapKeys { (file, _) -> "sharedTest/$file" }
+
+    private fun sourcesOf(folder: String): Map<String, String> {
+        val root = listOf(File(folder), File("app/$folder")).first { it.isDirectory }
+        return root.walkTopDown().filter { it.isFile && it.extension == "kt" }
+            .associate { it.relativeTo(root).invariantSeparatorsPath.removePrefix(PACKAGE_PATH) to it.readText() }
+    }
 
     /**
      * The places that do this today, with the exact number in each file. There are
@@ -49,9 +55,10 @@ class DeviceTestStateGuardTest {
 
     @Test
     fun `device tests leave the state of the app alone`() {
-        assertTrue("No device tests found under $root", sources.isNotEmpty())
+        assertTrue("No device tests found under $TEST_SOURCES", sources.isNotEmpty())
+        assertTrue("No shared sources found under $SHARED_SOURCES", sharedSources.isNotEmpty())
 
-        val problems = problems(sources, known)
+        val problems = problems(sources + sharedSources, known)
 
         assertTrue(problems.joinToString("\n", prefix = "\n"), problems.isEmpty())
     }
@@ -391,6 +398,7 @@ class DeviceTestStateGuardTest {
 
     private companion object {
         const val TEST_SOURCES = "src/androidTest/kotlin"
+        const val SHARED_SOURCES = "src/sharedTest/kotlin"
         const val PACKAGE_PATH = "com/automatethethings/xkey/"
 
         /** Every name an authority is kept under; one that is left out is the app's. */

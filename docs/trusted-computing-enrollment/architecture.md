@@ -99,7 +99,9 @@ The authority can change while the ceremony runs. So the ceremony reads the
 settings again at three points and asks whether an xkms server is configured
 (`xkmsServerConfigured`): before it issues the first certificate (step 6),
 before it sends the two certificates to the desktop and before it records the
-desktop (both step 7). If one is configured, the ceremony ends with
+desktop (both step 7). The first of these readings also gives the number of days
+both certificates are valid: one reading decides whether the phone issues and for
+how long. If one is configured, the ceremony ends with
 `XkmsServerConfiguredException`: neither the enrollment list nor the paired
 record gets an entry. At the first point nothing has been issued; at the second
 the certificates are issued but not sent. Settings that cannot be read end the

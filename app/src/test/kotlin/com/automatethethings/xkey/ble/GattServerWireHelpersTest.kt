@@ -173,7 +173,7 @@ class GattServerWireHelpersTest {
             idevidVerifier = null,
             isCurrent = { true },
             xkmsServerConfigured = { false },
-            tpmCertificateDays = { error("nothing is issued here") },
+            daysToIssueFor = { error("nothing is issued here") },
             allowedPcrBanks = { error("no quote is asked for here") }
         ).serializePCRValues(pcrValues)
 
