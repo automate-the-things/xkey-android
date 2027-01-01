@@ -54,7 +54,7 @@ because most starts need no derivation.
 |--------------|-------------------|
 | The library does not load | Bouncy Castle computes this hash and every later one in the process |
 | The known answer is wrong | The same |
-| A thread cannot be started or joined | The same: the library is not called again in this process. The C code returns only when none of its threads computes any more, and has overwritten the 64 MiB and given them back |
+| A thread cannot be started or joined | The same: the library is not called again in this process. The C code returns only when each of its threads has ended and is joined, or detached where it cannot be joined, and it has overwritten the 64 MiB and given them back |
 | The system does not give the 64 MiB | `Argon2MemoryException`: nothing is derived, no attempt is counted, and Bouncy Castle is not tried, as it needs as much. The next derivation tries the library again |
 | The input is empty, which the library does not take | Bouncy Castle computes this one hash; the library stays in use |
 

@@ -80,7 +80,9 @@ object Argon2TestEntry {
 
     /**
      * Stores [pin] as the SO PIN and gives [block] the check of it by
-     * [PinManager]. The settings file is one of its own in [folder], which is
+     * [PinManager]: true for the right PIN and false for a wrong one, for which
+     * [PinManager] throws [PinIncorrectException]. Every other exception reaches
+     * the caller. The settings file is one of its own in [folder], which is
      * deleted afterwards: the app's PINs stay as they are.
      */
     @JvmStatic
@@ -92,7 +94,15 @@ object Argon2TestEntry {
             val settings = PreferenceDataStoreFactory.create(scope = scope) { file }
             val manager = PinManager(PinSettingsRepository(settings), { false })
             runBlocking { manager.setSOPIN(null, pin) }
-            block.accept(Predicate { entered -> runBlocking { manager.verifySOPIN(entered) } })
+            block.accept(
+                Predicate { entered ->
+                    try {
+                        runBlocking { manager.verifySOPIN(entered) }
+                    } catch (_: PinIncorrectException) {
+                        false
+                    }
+                }
+            )
         } finally {
             scope.cancel()
             file.delete()
