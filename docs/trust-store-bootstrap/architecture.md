@@ -123,8 +123,8 @@ the TLSA records at the DNS server of the DANE settings. With an `EncryptedDns`:
   client subnet with prefix length 0).
 - All lookups of one method share its time limit, which also ends a blocked
   connection to the DNS server.
-- A failed lookup fails the method or the download. The message names the DNS
-  server, and the name is not looked up in another way.
+- A failed lookup ends the whole download: no other method is tried, and the
+  name is not looked up in another way. The message names the DNS server.
 
 A response body over `MAX_RESPONSE_SIZE` is refused. `parsePemBundle` refuses a
 bundle with more than `MAX_BUNDLE_CERTIFICATES` certificates; the Noise
