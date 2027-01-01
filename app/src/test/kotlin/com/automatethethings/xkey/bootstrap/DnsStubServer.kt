@@ -287,6 +287,7 @@ internal object DnsWire {
     const val TYPE_AAAA = 28
     const val TYPE_TLSA = 52
     const val TYPE_CNAME = 5
+    const val TYPE_OPT = 41
     const val CLASS_IN = 1
     const val CLASS_CH = 3
 
@@ -315,6 +316,13 @@ internal object DnsWire {
 
     fun tlsaRdata(usage: Int, selector: Int, matching: Int, association: ByteArray): ByteArray =
         byteArrayOf(usage.toByte(), selector.toByte(), matching.toByte()) + association
+
+    /**
+     * An OPT record without options (RFC 6891 Section 6.1.2). [extendedRcode]
+     * holds the upper eight bits of the response code.
+     */
+    fun opt(extendedRcode: Int = 0): ByteArray =
+        byteArrayOf(0, 0, TYPE_OPT.toByte(), 0x10, 0, extendedRcode.toByte(), 0, 0, 0, 0, 0)
 
     /** The (lowercased, dot-terminated) name [query] asks about. */
     fun queriedName(query: ByteArray): String {
@@ -352,13 +360,15 @@ internal object DnsWire {
     /**
      * A response to [query] carrying [answers], with [flags] in the header and
      * an optional [answerCount] override so a test can lie about ANCOUNT.
+     * [additional] holds whole records, as [opt] makes them.
      */
     fun replyTo(
         query: ByteArray,
         answers: List<DnsAnswer>,
         flags: Int = FLAGS_OK,
         questionCount: Int = 1,
-        answerCount: Int = answers.size
+        answerCount: Int = answers.size,
+        additional: List<ByteArray> = emptyList()
     ): ByteArray {
         val out = ByteArrayOutputStream()
         out.write(query[0].toInt())
@@ -367,7 +377,7 @@ internal object DnsWire {
         out.writeU16(questionCount)
         out.writeU16(answerCount)
         out.writeU16(0)
-        out.writeU16(0)
+        out.writeU16(additional.size)
         out.write(questionOf(query))
         answers.forEach { answer ->
             out.write(encodeName(answer.owner))
@@ -378,6 +388,7 @@ internal object DnsWire {
             out.writeU16(answer.rdata.size)
             out.write(answer.rdata)
         }
+        additional.forEach { out.write(it) }
         return out.toByteArray()
     }
 

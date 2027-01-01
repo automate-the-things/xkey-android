@@ -227,6 +227,7 @@ class BootstrapNameLookupTest {
             "rcode 2" to { q ->
                 DnsWire.replyTo(q, emptyList(), flags = DnsWire.FLAGS_OK or DnsWire.RCODE_SERVER_FAILURE)
             },
+            "rcode 16" to { q -> DnsWire.replyTo(q, tlsa(q), additional = listOf(DnsWire.opt(extendedRcode = 1))) },
             "rcode 3" to { q ->
                 DnsWire.replyTo(q, emptyList(), flags = DnsWire.FLAGS_OK or DnsWire.RCODE_NAME_ERROR)
             },

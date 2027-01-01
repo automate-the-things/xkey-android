@@ -41,8 +41,12 @@ internal class DnsMessage private constructor(
 ) {
     private val flags = readU16(response, 2)
 
-    /** The response code; 0 is "no error" and [RCODE_NAME_ERROR] an unknown name. */
-    val rcode: Int get() = flags and 0x000F
+    /**
+     * The response code; 0 is "no error" and [RCODE_NAME_ERROR] an unknown name.
+     * The header holds its lower four bits and the OPT record the upper eight
+     * (RFC 6891 Section 6.1.3), so all records of the message are read for it.
+     */
+    val rcode: Int get() = (extendedRcode() shl 4) or (flags and 0x000F)
 
     /** Whether the server states that it validated the answer with DNSSEC. */
     val isAuthenticated: Boolean get() = (flags and FLAG_AD) != 0
@@ -54,6 +58,7 @@ internal class DnsMessage private constructor(
         val owner: String,
         val type: Int,
         val rrClass: Int,
+        val ttlStart: Int,
         val rdataStart: Int,
         val rdLength: Int
     )
@@ -63,10 +68,14 @@ internal class DnsMessage private constructor(
 
     /** Checks that the response echoes the one question that was asked. */
     fun checkQuestion() {
-        if (readU16(response, 4) != 1) throw DnsMessageException("DNS response must echo one question")
+        checkQuestionCount()
         if (readQuestion(response) != readQuestion(query)) {
             throw DnsMessageException("DNS response question does not match the query")
         }
+    }
+
+    private fun checkQuestionCount() {
+        if (readU16(response, 4) != 1) throw DnsMessageException("DNS response must echo one question")
     }
 
     /**
@@ -92,28 +101,56 @@ internal class DnsMessage private constructor(
         }
     }
 
-    private fun readAnswers(): List<ResourceRecord> {
-        var offset = readName(response, HEADER_SIZE).second + 4
-        val answers = mutableListOf<ResourceRecord>()
-        repeat(readU16(response, 6)) {
+    private fun readAnswers(): List<ResourceRecord> = readRecords(answersStart(), readU16(response, 6)).first
+
+    private fun answersStart(): Int {
+        var offset = HEADER_SIZE
+        repeat(readU16(response, 4)) { offset = readName(response, offset).second + 4 }
+        return offset
+    }
+
+    /** Reads [count] records from [start] on; returns them with the offset just past the last one. */
+    private fun readRecords(start: Int, count: Int): Pair<List<ResourceRecord>, Int> {
+        var offset = start
+        val records = List(count) {
             val (owner, afterName) = readName(response, offset)
             val rdLength = readU16(response, afterName + 8)
             val rdataStart = afterName + 10
             if (rdataStart + rdLength > response.size) {
                 throw DnsMessageException("truncated DNS answer record")
             }
-            answers.add(
-                ResourceRecord(
-                    owner = owner,
-                    type = readU16(response, afterName),
-                    rrClass = readU16(response, afterName + 2),
-                    rdataStart = rdataStart,
-                    rdLength = rdLength
-                )
-            )
             offset = rdataStart + rdLength
+            ResourceRecord(
+                owner = owner,
+                type = readU16(response, afterName),
+                rrClass = readU16(response, afterName + 2),
+                ttlStart = afterName + 4,
+                rdataStart = rdataStart,
+                rdLength = rdLength
+            )
         }
-        return answers
+        return Pair(records, offset)
+    }
+
+    /**
+     * The upper eight bits of the response code, 0 without an OPT record. A
+     * message has at most one of them, in the additional section and owned by the
+     * root (RFC 6891 Sections 6.1.1 and 6.1.2).
+     */
+    private fun extendedRcode(): Int {
+        // An error can come without the question; an answer cannot.
+        if ((flags and 0x000F) == 0) checkQuestionCount()
+        val sectionsBefore = readU16(response, 6) + readU16(response, 8)
+        val (before, additionalStart) = readRecords(answersStart(), sectionsBefore)
+        val (additional, _) = readRecords(additionalStart, readU16(response, 10))
+        if (before.any { it.type == TYPE_OPT }) {
+            throw DnsMessageException("OPT record outside of the additional section")
+        }
+        val options = additional.filter { it.type == TYPE_OPT }
+        if (options.size > 1) throw DnsMessageException("more than one OPT record")
+        val opt = options.singleOrNull() ?: return 0
+        if (opt.owner.isNotEmpty()) throw DnsMessageException("OPT record with a name")
+        return response[opt.ttlStart].toInt() and 0xFF
     }
 
     /**

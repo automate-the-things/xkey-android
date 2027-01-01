@@ -394,6 +394,50 @@ class EncryptedDnsTest {
         }
     }
 
+    /** The upper eight bits of the code stand in the OPT record: 1 and 0 make 16 (BADVERS). */
+    @Test
+    fun anExtendedErrorCodeInEitherAnswerFailsTheLookup() {
+        val address = mapOf(DnsWire.TYPE_A to ByteArray(4) { 9 }, DnsWire.TYPE_AAAA to ByteArray(16) { 9 })
+        fun respond(failing: Int, flags: Int) = { query: ByteArray ->
+            val type = DnsWire.queriedType(query)
+            DnsWire.replyTo(
+                query,
+                listOf(DnsAnswer("$HOST.", type, address.getValue(type))),
+                flags = if (type == failing) flags else DnsWire.FLAGS_OK,
+                additional = listOf(DnsWire.opt(extendedRcode = if (type == failing) 1 else 0))
+            )
+        }
+        address.keys.forEach { failing ->
+            val server = stub(respond = respond(failing, DnsWire.FLAGS_OK))
+            assertSays("error code 16", assertFails(dns(entry(server.port)), entry(server.port)))
+        }
+        val notAnUnknownName = stub(
+            respond = respond(DnsWire.TYPE_A, DnsWire.FLAGS_OK or DnsWire.RCODE_NAME_ERROR)
+        )
+        assertSays("error code 19", assertFails(dns(entry(notAnUnknownName.port)), entry(notAnUnknownName.port)))
+        val fine = stub(respond = respond(failing = 0, flags = 0))
+        assertEquals(2, dns(entry(fine.port)).lookup(HOST).size)
+    }
+
+    @Test
+    fun anAnswerWithAMisplacedOptRecordIsRefused() {
+        fun reply(query: ByteArray, additional: List<ByteArray>, more: List<DnsAnswer> = emptyList()) =
+            DnsWire.replyTo(
+                query, listOf(DnsAnswer("$HOST.", DnsWire.TYPE_A, ByteArray(4) { 9 })) + more, additional = additional
+            )
+
+        val cases = mapOf<String, (ByteArray) -> ByteArray>(
+            "two OPT records" to { q -> reply(q, listOf(DnsWire.opt(), DnsWire.opt())) },
+            "two OPT records, one with a code" to { q -> reply(q, listOf(DnsWire.opt(), DnsWire.opt(1))) },
+            "an OPT record in the answer section" to { q ->
+                reply(q, emptyList(), listOf(DnsAnswer("$HOST.", DnsWire.TYPE_OPT, ByteArray(0))))
+            },
+            "an OPT record with a name" to { q -> reply(q, listOf(byteArrayOf(1, 'a'.code.toByte()) + DnsWire.opt())) },
+            "an OPT record cut short" to { q -> reply(q, listOf(DnsWire.opt().copyOf(9))) }
+        )
+        cases.forEach { (case, respond) -> assertCannotBeUsed(case, respond) }
+    }
+
     @Test
     fun aCnameWithoutAnAddressIsAnUnknownName() {
         val server = stub { query ->
@@ -516,6 +560,14 @@ class EncryptedDnsTest {
     }
 
     // --------------------------------------------------------------- helpers
+
+    private fun assertCannotBeUsed(case: String, respond: (ByteArray) -> ByteArray) {
+        val server = stub(respond = respond)
+        val dns = dns(entry(server.port))
+        val failure = assertThrows("$case is refused", EncryptedDnsException::class.java) { dns.lookup(HOST) }
+        assertEquals(case, "DNS server ${entry(server.port)} sent an answer that cannot be used", failure.message)
+        assertEquals(case, 1, server.connections)
+    }
 
     private fun assertEndsInTime(block: () -> Unit) {
         val start = System.nanoTime()
