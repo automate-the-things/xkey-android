@@ -50,18 +50,7 @@ database() {
 		mkdir -p "$(dirname "${T}/src${REPO}/${CPP}/${name}")"
 		cp "${REPO}/${CPP}/${name}" "${T:?}/src${REPO}/${CPP}/${name}"
 	done
-	python3 -I - "${T}/src" "${T}/db/src.zip" << 'EOF'
-import os
-import sys
-import zipfile
-
-top, out = sys.argv[1:]
-with zipfile.ZipFile(out, "w") as archive:
-    for folder, _, names in os.walk(top):
-        for name in names:
-            path = os.path.join(folder, name)
-            archive.write(path, os.path.relpath(path, top))
-EOF
+	jar --create --no-manifest --file "${T:?}/db/src.zip" -C "${T}/src" .
 }
 # native <abi> <file>...: what the native build leaves for an ABI that compiled
 # these files; the first object's path is absolute, the others are relative.

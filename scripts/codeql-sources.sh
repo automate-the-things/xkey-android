@@ -9,7 +9,7 @@
 # extracted in src.zip, each under its absolute path. The native build leaves
 # <abi>/compile_commands.json for each ABI; a file counts as compiled for an
 # ABI when such a list names it and the object file it names is there.
-# Needs git, jq and unzip. Tested by scripts/codeql-sources-test.sh.
+# Needs git, jq and the JDK's jar. Tested by scripts/codeql-sources-test.sh.
 set -euo pipefail
 
 die() { echo "codeql-sources: $*" >&2; exit 1; }
@@ -17,6 +17,7 @@ die() { echo "codeql-sources: $*" >&2; exit 1; }
 [ $# -eq 2 ] && [ -n "$1" ] && [ -n "$2" ] || die "usage: codeql-sources.sh <database> <native build folder>"
 database=$1
 build=$2
+command -v jar > /dev/null || die "jar is not on PATH (it ships with the JDK)"
 [ -d "$database" ] || die "there is no CodeQL database at $database"
 [ -f "$database/src.zip" ] || die "the CodeQL database $database has no src.zip, the archive of its sources"
 [ -d "$build" ] || die "there is no native build folder at $build"
@@ -49,7 +50,7 @@ done
 missing=0
 miss() { echo "codeql-sources: $*" >&2; missing=$((missing + 1)); }
 
-extracted=$(unzip -Z1 "$database/src.zip") || die "$database/src.zip cannot be listed"
+extracted=$(jar tf "$database/src.zip") || die "$database/src.zip cannot be listed"
 for file in "${files[@]}"; do
   [[ $'\n'$extracted$'\n' == *$'\n'"${repo#/}/$file"$'\n'* ]] || miss "the CodeQL database does not hold $file"
 done

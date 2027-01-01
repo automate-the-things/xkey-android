@@ -305,7 +305,7 @@ image-tag-test: ## Test that the package index sums move the integration image t
 ci-android-sdk-test: ## Test that a CI job takes the Android SDK out of the published toolchain image, or from archives checked against scripts/tool-pins.sh, against a stubbed docker (bash)
 	./scripts/ci-android-sdk-test.sh
 
-codeql-sources-test: ## Test that scripts/codeql-sources.sh refuses a CodeQL database without one of the app's C files and a native build without one of its ABIs, against made-up ones, and that codeql.yml runs it (bash, git, jq, python3, unzip; offline)
+codeql-sources-test: ## Test that scripts/codeql-sources.sh refuses a CodeQL database without one of the app's C files and a native build without one of its ABIs, against made-up ones, and that codeql.yml runs it (bash, git, jq and the JDK's jar; offline)
 	./scripts/codeql-sources-test.sh
 
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
