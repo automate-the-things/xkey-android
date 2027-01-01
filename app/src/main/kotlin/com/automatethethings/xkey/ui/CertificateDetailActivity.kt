@@ -161,6 +161,7 @@ class CertificateDetailActivity : AppCompatActivity() {
         it.certificateDao = certificateDao
     }}
 
+    private val messages = HeldMessages()
     private lateinit var coordinatorLayout: CoordinatorLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var heroIconContainer: LinearLayout
@@ -912,11 +913,11 @@ class CertificateDetailActivity : AppCompatActivity() {
             format = "PEM"
         )
 
-        Snackbar.make(
+        messages.show(Snackbar.make(
             coordinatorLayout,
             getString(R.string.cert_export_copied),
             Snackbar.LENGTH_SHORT
-        ).show()
+        ))
     }
 
     private fun showRevokeConfirmation(cert: CertificateEntity) {
@@ -947,21 +948,21 @@ class CertificateDetailActivity : AppCompatActivity() {
                     reason = AndroidCA.CRLReason.UNSPECIFIED
                 )
 
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     coordinatorLayout,
                     getString(R.string.cert_revoke_success),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
 
                 // Reload to reflect new status
                 loadCertificate(cert.serialNumber)
             } catch (e: Exception) {
                 Log.e(TAG, "Certificate revocation failed", e)
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     coordinatorLayout,
                     getString(R.string.cert_revoke_error, e.message ?: "Unknown error"),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             }
         }
     }
@@ -995,18 +996,18 @@ class CertificateDetailActivity : AppCompatActivity() {
                 }
             }
             if (outcome != TrustedCertificateDelete.DELETED) {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     coordinatorLayout,
                     outcome.failure ?: R.string.trust_cert_still_trusted,
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
                 return@launch
             }
-            Snackbar.make(
+            messages.show(Snackbar.make(
                 coordinatorLayout,
                 getString(R.string.cert_delete_success),
                 Snackbar.LENGTH_SHORT
-            ).show()
+            ))
             finish()
         }
     }

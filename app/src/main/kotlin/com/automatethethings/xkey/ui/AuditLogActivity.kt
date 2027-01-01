@@ -143,6 +143,7 @@ class AuditLogActivity : AppCompatActivity() {
     // UI Components
     // -------------------------------------------------------------------------
 
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var recyclerView: RecyclerView
@@ -882,7 +883,7 @@ class AuditLogActivity : AppCompatActivity() {
                         showNothingDeleted(e)
                         return@launch
                     }
-                    Snackbar.make(rootLayout, getString(R.string.audit_logs_cleared), Snackbar.LENGTH_SHORT).show()
+                    messages.show(Snackbar.make(rootLayout, getString(R.string.audit_logs_cleared), Snackbar.LENGTH_SHORT))
                 }
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
@@ -895,14 +896,14 @@ class AuditLogActivity : AppCompatActivity() {
      */
     private suspend fun authenticated(title: String): Boolean {
         if (deleteConfirmation.confirm(this, title)) return true
-        Snackbar.make(rootLayout, getString(R.string.audit_delete_not_authenticated), Snackbar.LENGTH_SHORT).show()
+        messages.show(Snackbar.make(rootLayout, getString(R.string.audit_delete_not_authenticated), Snackbar.LENGTH_SHORT))
         return false
     }
 
     /** Says that a delete failed; it is one transaction, so every entry is still there. */
     private fun showNothingDeleted(e: Exception) {
         android.util.Log.w("AuditLogActivity", "Audit log delete failed: ${e.javaClass.simpleName}")
-        Snackbar.make(rootLayout, R.string.audit_logs_not_deleted, Snackbar.LENGTH_LONG).show()
+        messages.show(Snackbar.make(rootLayout, R.string.audit_logs_not_deleted, Snackbar.LENGTH_LONG))
     }
 
     private fun confirmDeleteOlderLogs() {
@@ -921,7 +922,9 @@ class AuditLogActivity : AppCompatActivity() {
                         showNothingDeleted(e)
                         return@launch
                     }
-                    Snackbar.make(rootLayout, getString(R.string.audit_old_logs_deleted, deleted), Snackbar.LENGTH_SHORT).show()
+                    messages.show(
+                        Snackbar.make(rootLayout, getString(R.string.audit_old_logs_deleted, deleted), Snackbar.LENGTH_SHORT)
+                    )
                 }
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
@@ -992,7 +995,7 @@ class AuditLogActivity : AppCompatActivity() {
 
                 shareFile(file, "application/json")
             } catch (e: Exception) {
-                Snackbar.make(rootLayout, getString(R.string.audit_log_export_failed), Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(rootLayout, getString(R.string.audit_log_export_failed), Snackbar.LENGTH_SHORT))
             }
         }
     }
@@ -1023,7 +1026,7 @@ class AuditLogActivity : AppCompatActivity() {
 
                 shareFile(file, "text/csv")
             } catch (e: Exception) {
-                Snackbar.make(rootLayout, getString(R.string.audit_log_export_failed), Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(rootLayout, getString(R.string.audit_log_export_failed), Snackbar.LENGTH_SHORT))
             }
         }
     }

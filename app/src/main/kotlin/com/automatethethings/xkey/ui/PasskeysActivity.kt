@@ -64,6 +64,7 @@ class PasskeysActivity : AppCompatActivity() {
     private val keyPolicyStore by lazy { KeyPolicyStore.of(XKeyDatabase.getInstance(this), KeystoreManager(this)) }
     private lateinit var adapter: PasskeyAdapter
 
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var recyclerView: RecyclerView
@@ -514,11 +515,11 @@ class PasskeysActivity : AppCompatActivity() {
                         XKeyDatabase.getInstance(this@PasskeysActivity).credentialMetadataDao()
                     )
                     outcome.refusal?.let { refusal ->
-                        Snackbar.make(rootLayout, getString(refusal), Snackbar.LENGTH_LONG).show()
+                        messages.show(Snackbar.make(rootLayout, getString(refusal), Snackbar.LENGTH_LONG))
                         return@launch
                     }
                     if (outcome == UserKeyDelete.ENTRY_LEFT) {
-                        Snackbar.make(rootLayout, R.string.passkey_deleted_entry_left, Snackbar.LENGTH_LONG).show()
+                        messages.show(Snackbar.make(rootLayout, R.string.passkey_deleted_entry_left, Snackbar.LENGTH_LONG))
                         return@launch
                     }
                     Snackbar.make(

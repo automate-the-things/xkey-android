@@ -60,6 +60,7 @@ class PasskeyDetailActivity : AppCompatActivity() {
         const val EXTRA_KEY_ID = "key_id"
     }
 
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var keyDao: KeyDao
@@ -452,7 +453,7 @@ class PasskeyDetailActivity : AppCompatActivity() {
                         XKeyDatabase.getInstance(this@PasskeyDetailActivity).credentialMetadataDao()
                     )
                     outcome.refusal?.let { refusal ->
-                        Snackbar.make(rootLayout, getString(refusal), Snackbar.LENGTH_LONG).show()
+                        messages.show(Snackbar.make(rootLayout, getString(refusal), Snackbar.LENGTH_LONG))
                         return@launch
                     }
                     if (outcome == UserKeyDelete.ENTRY_LEFT) {
@@ -462,11 +463,11 @@ class PasskeyDetailActivity : AppCompatActivity() {
                         finish()
                         return@launch
                     }
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         R.string.passkey_deleted,
                         Snackbar.LENGTH_SHORT
-                    ).show()
+                    ))
                     finish()
                 }
             }

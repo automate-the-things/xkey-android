@@ -398,10 +398,10 @@ class MainActivity : AppCompatActivity() {
             // not enough: with no desktop connected there is nothing to sync with.
             val service = gattService?.takeIf { serviceBound && it.connectedDesktop() != null }
             if (service == null) {
-                Snackbar.make(binding.root, R.string.sync_not_connected, Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(binding.root, R.string.sync_not_connected, Snackbar.LENGTH_LONG))
                 return@setOnClickListener
             }
-            Snackbar.make(binding.root, R.string.sync_in_progress, Snackbar.LENGTH_SHORT).show()
+            messages.show(Snackbar.make(binding.root, R.string.sync_in_progress, Snackbar.LENGTH_SHORT))
             // A tap while a sync runs only says so: one sync at a time.
             if (syncJob?.isActive == true) return@setOnClickListener
             syncJob = lifecycleScope.launch {
@@ -816,11 +816,11 @@ class MainActivity : AppCompatActivity() {
                         try {
                             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                         } catch (e2: Exception) {
-                            Snackbar.make(
+                            messages.show(Snackbar.make(
                                 binding.root,
                                 R.string.battery_optimization_error,
                                 Snackbar.LENGTH_LONG
-                            ).show()
+                            ))
                         }
                     }
                 }
@@ -1273,23 +1273,22 @@ class MainActivity : AppCompatActivity() {
      * Shows an error message with premium snackbar styling.
      */
     private fun showError(message: String) {
-        Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG)
+        messages.show(Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG)
             .setBackgroundTint(ContextCompat.getColor(this, R.color.error))
-            .setTextColor(ContextCompat.getColor(this, R.color.on_error))
-            .show()
+            .setTextColor(ContextCompat.getColor(this, R.color.on_error)))
     }
 
     /**
      * Shows a permission denied message.
      */
     private fun showPermissionDeniedMessage() {
-        Snackbar.make(
+        messages.show(Snackbar.make(
             binding.root,
             getString(R.string.permission_denied),
             Snackbar.LENGTH_LONG
         ).setAction(getString(R.string.button_retry)) {
             permissionLauncher.launch(requiredPermissions)
-        }.show()
+        })
     }
 
     /**

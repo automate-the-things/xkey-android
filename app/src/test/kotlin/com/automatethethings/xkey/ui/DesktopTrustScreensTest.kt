@@ -44,6 +44,7 @@ import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.testing.collectGarbage
 import com.google.android.material.snackbar.Snackbar
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -74,7 +75,6 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
-import java.lang.ref.WeakReference
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.atomic.AtomicInteger
@@ -433,17 +433,6 @@ class DesktopTrustScreensTest {
             "${failed}method not supported",
             outcomeWithoutSuccess(textsAfterReattest(serviceAnswering(result)), ceremony = verified)
         )
-    }
-
-    /** Asks for garbage collections until one has cleared a weak reference, 20 times at most. */
-    private fun collectGarbage() {
-        val collected = WeakReference(Any())
-        repeat(20) {
-            System.gc()
-            if (collected.get() == null) return
-            Thread.sleep(50)
-        }
-        fail("no garbage collection cleared a weak reference")
     }
 
     /** The SnackbarManager holds a waiting Snackbar only weakly. */
