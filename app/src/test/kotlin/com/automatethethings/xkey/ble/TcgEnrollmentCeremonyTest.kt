@@ -833,6 +833,10 @@ class TcgEnrollmentCeremonyTest {
         assertEnrolled(SoftwareTpm(ekRsaBits = 3072))
 
     @Test
+    fun `a TPM with an RSA 4096 endorsement key is challenged and enrolled`() =
+        assertEnrolled(SoftwareTpm(ekRsaBits = 4096))
+
+    @Test
     fun `a desktop that sends its TPM's TPMT_SIGNATUREs is enrolled`() =
         // The certification, the CSR self-signature and the quote arrive as
         // the TPM returned them, not as bare signatures.
