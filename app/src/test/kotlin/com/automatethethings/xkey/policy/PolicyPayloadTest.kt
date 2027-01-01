@@ -136,6 +136,7 @@ class PolicyPayloadTest {
             "phone_lock_on_screen_off" to "true",
             "phone_allow_requests_while_locked" to "false",
             "phone_allow_unprompted_read" to "true",
+            "phone_tpm_certificate_validity" to "\"8760h\"",
             "lock_phone_transport_policy" to "false",
             "lock_phone_pin_policy" to "true",
         )
@@ -168,6 +169,7 @@ class PolicyPayloadTest {
                 phoneLockOnScreenOff = true,
                 phoneAllowRequestsWhileLocked = false,
                 phoneAllowUnpromptedRead = true,
+                phoneTpmCertificateValidity = Duration.ofDays(365),
                 locks = mapOf("lock_phone_transport_policy" to false, "lock_phone_pin_policy" to true),
             ),
             payload.phone,
@@ -494,6 +496,37 @@ class PolicyPayloadTest {
         for (key in listOf("phone_auth_time_window_max", "phone_max_idle_timeout", "phone_seal_timeout")) {
             assertRefusedWith(key to "\"-1s\"")
         }
+    }
+
+    @Test
+    fun wholeDaysOfTheTpmCertificateValidityAreRead() {
+        for ((text, days) in listOf(
+            "24h" to 1, "8760h" to 365, "1440m" to 1, "86400s" to 1, "23h60m" to 1, "23h59m60s" to 1,
+            "999999984h" to 41_666_666,
+        )) {
+            val phone = readWith("phone_tpm_certificate_validity" to "\"$text\"").phone
+            assertEquals(text, Duration.ofDays(days.toLong()), phone.phoneTpmCertificateValidity)
+            assertEquals(text, days, phone.phoneTpmCertificateDays)
+        }
+        assertEquals(null, readWith("phone_tpm_certificate_validity" to "null").phone.phoneTpmCertificateDays)
+    }
+
+    @Test
+    fun `zero, a negative number, text and a number that is too large are refused`() {
+        for (bad in listOf(
+            "\"0h\"", "\"0s\"", "\"-24h\"", "\"one year\"", "\"\"", "\"365\"", "\"365d\"", "\"1h\"", "\"25h\"",
+            "\"24h1s\"", "\"8759h59m\"", "\"${Int.MAX_VALUE.toLong() * 24 + 24}h\"", "8760", "365", "true",
+            "[\"8760h\"]", "{}",
+        )) {
+            val refused = assertThrows(bad, PolicyFormatException::class.java) {
+                readWith("fido2_always_uv" to "true", "phone_tpm_certificate_validity" to bad)
+            }
+            assertTrue(refused.message, refused.message!!.contains("phone_tpm_certificate_validity"))
+        }
+        // No text of a duration reaches this many days, so the limit is asked for itself.
+        val largest = Duration.ofDays(Int.MAX_VALUE.toLong())
+        assertEquals(Int.MAX_VALUE, PhonePolicy.wholeDays(largest, "field"))
+        assertThrows(PolicyFormatException::class.java) { PhonePolicy.wholeDays(largest.plusDays(1), "field") }
     }
 
     @Test

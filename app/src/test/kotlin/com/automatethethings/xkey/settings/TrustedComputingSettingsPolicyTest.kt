@@ -19,6 +19,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.intPreferencesKey
 import com.automatethethings.xkey.audit.AuditLogDao
 import com.automatethethings.xkey.audit.AuditLogEntity
 import com.automatethethings.xkey.audit.AuditLogger
@@ -50,12 +51,13 @@ import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * The enterprise policy's `attestation_mode` and
- * `pairing_allow_unattestable_devices` over the trusted computing settings:
+ * The enterprise policy's `attestation_mode`,
+ * `pairing_allow_unattestable_devices` and `phone_tpm_certificate_validity` over the trusted computing settings:
  * they overlay what the repository reports, a policy that cannot be read
  * gives the strictest values, and a single-field write the policy forbids is
  * refused with one `POLICY_DENIED` entry and nothing stored. The stored user
@@ -316,6 +318,73 @@ class TrustedComputingSettingsPolicyTest {
 
         assertAllowed { repository.updateTrustNewDevices(false) }
         assertEquals(false, stored("trust_new_devices"))
+    }
+
+    // --- phone_tpm_certificate_validity -------------------------------------------
+
+    private fun days(number: Int) =
+        applied(PhonePolicy(phoneTpmCertificateValidity = Duration.ofDays(number.toLong())))
+
+    private fun storedDays(): Int? = runBlocking {
+        dataStore.data.first()[intPreferencesKey("tpm_certificate_days")]
+    }
+
+    @Test
+    fun `the policy's number of days replaces a longer and a shorter one of the user`() = runBlocking {
+        for (users in listOf(365, 30)) {
+            userChooses(lenient.copy(tpmCertificateDays = users))
+            policy.value = days(90)
+
+            assertEquals(lenient.copy(tpmCertificateDays = 90), repository.getSettings())
+            assertEquals(users, storedDays())
+        }
+    }
+
+    @Test
+    fun `the user's number of days returns when the policy goes`() = runBlocking {
+        userChooses(lenient.copy(tpmCertificateDays = 30))
+        policy.value = days(90)
+        assertEquals(90, repository.getSettings().tpmCertificateDays)
+
+        policy.value = applied(PhonePolicy(phoneAllowBle = false))
+        assertEquals(30, repository.getSettings().tpmCertificateDays)
+        policy.value = EffectivePolicy.Unreadable
+        assertEquals(30, repository.getSettings().tpmCertificateDays)
+        policy.value = EffectivePolicy.None
+        assertEquals(30, repository.getSettings().tpmCertificateDays)
+    }
+
+    @Test
+    fun `a write is refused while the policy sets the number of days`() {
+        userChooses(lenient.copy(tpmCertificateDays = 30))
+        policy.value = days(90)
+
+        for (asked in listOf(10, 30, 90, 365)) {
+            assertRefused("phone_tpm_certificate_validity", "tpmCertificateDays") {
+                repository.updateTpmCertificateDays(asked)
+            }
+        }
+        assertEquals(30, storedDays())
+
+        policy.value = EffectivePolicy.Unreadable
+        assertRefused("phone_tpm_certificate_validity", "tpmCertificateDays") {
+            repository.updateTpmCertificateDays(10)
+        }
+
+        policy.value = applied(PhonePolicy(phoneAllowBle = false))
+        assertAllowed { repository.updateTpmCertificateDays(10) }
+        assertEquals(10, storedDays())
+    }
+
+    @Test
+    fun `a policy that cannot be read keeps the number of days at one year or less`() = runBlocking {
+        for ((users, inForce) in listOf(30 to 30, 365 to 365, 3650 to 365)) {
+            userChooses(lenient.copy(tpmCertificateDays = users))
+            policy.value = EffectivePolicy.Unreadable
+
+            assertEquals(inForce, repository.getSettings().tpmCertificateDays)
+            assertEquals(users, storedDays())
+        }
     }
 
     // --- Unreadable ---------------------------------------------------------------

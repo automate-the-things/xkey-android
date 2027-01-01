@@ -87,6 +87,10 @@ class XkmsServerConfiguredException : IllegalStateException(
  * answers true the ceremony ends with [XkmsServerConfiguredException]. A
  * settings read that fails ends the ceremony with its own cause.
  *
+ * [tpmCertificateDays] answers how many days the certificates are valid. It is
+ * asked once, directly before the first of them is issued, so the two of one
+ * enrollment are issued for the same number of days.
+ *
  * [onboardingRequired] is set when trusted computing requires a trusted IDevID
  * or full attestation: the desktop is then trusted only once the ceremony has
  * completed, so any failure of it refuses the desktop. Its paired record (and
@@ -106,6 +110,7 @@ class TcgEnrollmentCeremony(
     private val idevidVerifier: IDevIDVerifier?,
     private val isCurrent: () -> Boolean,
     private val xkmsServerConfigured: suspend () -> Boolean,
+    private val tpmCertificateDays: suspend () -> Int,
     private val onboardingRequired: Boolean = false
 ) {
     /** The pairing [run] started in, or null while it is not known. */
@@ -426,16 +431,17 @@ class TcgEnrollmentCeremony(
             // during the ceremony is issued nothing. With an xkms server
             // configured this phone issues no desktop anything.
             if (xkmsServerConfigured()) throw XkmsServerConfiguredException()
+            val validityDays = tpmCertificateDays()
             if (!isCurrent()) throw PeerNotPairedException(publicKeyHex)
             val iakCertificate = ca.issueForPublicKey(
                 publicKey = iak.publicKey,
                 subject = enrollmentSubject(deviceName, publicKeyHex, "IAK"),
-                profile = CertificateProfile.TcgIAK(tpmName)
+                profile = CertificateProfile.TcgIAK(tpmName, validityDays)
             )
             val idevidCertificate = ca.issueForPublicKey(
                 publicKey = idevid.publicKey,
                 subject = enrollmentSubject(deviceName, publicKeyHex, "IDevID"),
-                profile = CertificateProfile.TcgIDevID(tpmName)
+                profile = CertificateProfile.TcgIDevID(tpmName, validityDays)
             )
             Log.i(TAG, "Issued IAK and IDevID certificates for $deviceName")
 

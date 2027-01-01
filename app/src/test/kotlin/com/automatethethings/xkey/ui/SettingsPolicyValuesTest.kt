@@ -21,20 +21,24 @@ import android.view.ViewGroup
 import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.Spinner
+import android.widget.TextView
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.lifecycle.Lifecycle
 import androidx.room.Room
+import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogDao
 import com.automatethethings.xkey.audit.AuditLogEntity
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.audit.AuditOperationType
+import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.enterprise.ApplyResult
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
 import com.automatethethings.xkey.enterprise.PolicySourceKind
 import com.automatethethings.xkey.enterprise.PolicyTestSigner
+import com.automatethethings.xkey.settings.CertificateAuthoritySource
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
@@ -78,6 +82,8 @@ import org.robolectric.shadows.ShadowLog
  * The switches the enterprise policy decides show the value in force when the
  * policy changes while the settings screen is open, and showing it changes
  * nothing else: not what is stored, not another control, not the initial load.
+ * The number of days the certificates of a desktop's TPM keys are valid follows
+ * it in the same way.
  *
  * The policy comes from the app's own policy store, which the screen and its
  * repositories read. A store never gives a policy up, so a policy "goes away"
@@ -290,7 +296,106 @@ class SettingsPolicyValuesTest {
         awaitShown(STORED + ("switchUsbNative" to false))
     }
 
+    @Test
+    fun `the field is locked and shown as set by the policy`() {
+        storeDays(90)
+        open()
+        awaitDays("90", enabled = true)
+        assertFalse(POLICY_LOCK_SUMMARY in textsBesideDays())
+
+        applyPolicy("\"phone_tpm_certificate_validity\":\"720h\"")
+        awaitDays("30", enabled = false)
+        assertTrue(POLICY_LOCK_SUMMARY in textsBesideDays())
+
+        applyPolicy("")
+        awaitDays("90", enabled = true)
+        assertFalse(POLICY_LOCK_SUMMARY in textsBesideDays())
+    }
+
+    @Test
+    fun `zero, a negative number, text and a number that is too large are refused`() {
+        storeDays(90)
+        useAuthorityOfThisPhone()
+        open()
+        val error = app.getString(R.string.settings_tpm_certificate_days_error)
+
+        for (entry in listOf("0", "-5", "1.5", "ninety", "2147483648", "")) {
+            enterDays(entry)
+            assertEquals("the field after '$entry'", "90", days().text.toString())
+            assertEquals("the error after '$entry'", entry.isNotEmpty(), error in textsBesideDays())
+            assertEquals("stored after '$entry'", 90, storedDays())
+        }
+
+        enterDays("0")
+        assertTrue(error in textsBesideDays())
+        enterDays("30")
+        assertFalse("the error stays after an accepted value", error in textsBesideDays())
+        MainLooperWait.until("the accepted value was never stored") { storedDays() == 30 }
+        awaitDays("30", enabled = true)
+    }
+
+    @Test
+    fun aNumberOfDaysBeingTypedStaysWhenAnotherSettingChanges() {
+        storeDays(90)
+        useAuthorityOfThisPhone()
+        open()
+        assertTrue(days().requestFocus())
+        days().setText("12")
+
+        applyPolicy("\"phone_allow_native_usb\":false")
+        awaitShown(STORED + ("switchUsbNative" to false))
+
+        assertEquals("12", days().text.toString())
+        assertEquals(90, storedDays())
+    }
+
+    @Test
+    fun theNumberOfDaysIsShownOnlyWithThePhonesOwnAuthority() {
+        useAuthorityOfThisPhone()
+        open()
+        assertTrue(days().isShown)
+
+        (field("radioCANone") as CompoundButton).performClick()
+        MainLooperWait.until("the field stays without the authority") { !days().isShown }
+    }
+
     // --- helpers ---------------------------------------------------------
+
+    private fun days() = field("editTextTpmCertificateDays") as EditText
+
+    /** The texts shown in the section of the number of days, without the field's own. */
+    private fun textsBesideDays(): List<String> = views(days().parent as View)
+        .filter { it !is EditText && it is TextView && it.visibility == View.VISIBLE }
+        .map { (it as TextView).text.toString() }
+        .toList()
+
+    private fun awaitDays(text: String, enabled: Boolean) {
+        MainLooperWait.holds { days().text.toString() == text && days().isEnabled == enabled }
+        assertEquals(text, days().text.toString())
+        assertEquals(enabled, days().isEnabled)
+    }
+
+    /** Enters [text] as a user does: into the field, and then on to the next one. */
+    private fun enterDays(text: String) {
+        assertTrue("the field takes no focus", days().requestFocus())
+        days().setText(text)
+        assertTrue("the next field takes no focus", (field("editTextCACN") as View).requestFocus())
+    }
+
+    private fun storeDays(days: Int) = runBlocking {
+        withTimeout(STORE_LIMIT_MS) { TrustedComputingSettingsRepository(app).updateTpmCertificateDays(days) }
+    }
+
+    private fun storedDays(): Int = runBlocking {
+        withTimeout(STORE_LIMIT_MS) { TrustedComputingSettingsRepository(app).getSettings().tpmCertificateDays }
+    }
+
+    /** The fields of the phone's own authority are shown only while it signs. */
+    private fun useAuthorityOfThisPhone() = runBlocking {
+        withTimeout(STORE_LIMIT_MS) {
+            TrustedComputingSettingsRepository(app).updateCASource(CertificateAuthoritySource.THIS_DEVICE)
+        }
+    }
 
     private fun open() {
         controller.start().resume().visible()
@@ -318,6 +423,8 @@ class SettingsPolicyValuesTest {
                 updateRequireTrustedIDevID(attestation)
                 updateRequireFullAttestation(attestation)
                 updateTrustNewDevices(others)
+                updateTpmCertificateDays(CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS)
+                updateCASource(CertificateAuthoritySource.NONE)
             }
             UsbHsmSettingsRepository(app).apply {
                 setNativeUsbEnabled(others)

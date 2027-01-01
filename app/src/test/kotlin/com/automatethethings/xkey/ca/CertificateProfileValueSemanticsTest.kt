@@ -117,6 +117,8 @@ class CertificateProfileValueSemanticsTest {
         assertNotEquals(CertificateProfile.TcgIDevID(name), CertificateProfile.TcgIDevID(otherName))
         assertNotEquals(CertificateProfile.TcgIAK(name), CertificateProfile.TcgIDevID(name))
         assertEquals(name, CertificateProfile.TcgIAK(name).copy(validityDays = 30).tcgDeviceIdentityName)
+        assertEquals(30, CertificateProfile.TcgIAK(name, 30).validityDays)
+        assertEquals(30, CertificateProfile.TcgIDevID(name, 30).validityDays)
     }
 
     @Test

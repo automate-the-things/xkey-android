@@ -20,6 +20,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.automatethethings.xkey.audit.AuditLogDao
 import com.automatethethings.xkey.audit.AuditLogEntity
@@ -38,6 +39,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -145,6 +147,7 @@ class TrustedComputingSettingsRepositoryJvmTest {
         assertTrue(settings.trustNewDevices)
         assertFalse(settings.importToSystemStore)
         assertEquals("xkey_intermediate_ca", settings.platformCAAlias)
+        assertEquals(365, settings.tpmCertificateDays)
         assertEquals(TrustedComputingSettingsData.DEFAULT, settings)
     }
 
@@ -168,7 +171,8 @@ class TrustedComputingSettingsRepositoryJvmTest {
             caSubjectProvince = "State",
             caSubjectCountry = "US",
             caSubjectCommonName = "Example Device CA",
-            platformCAAlias = "xkey_root_ca"
+            platformCAAlias = "xkey_root_ca",
+            tpmCertificateDays = 90
         )
         repository.updateSettings(written)
 
@@ -194,6 +198,7 @@ class TrustedComputingSettingsRepositoryJvmTest {
         repository.updateImportToSystemStore(true)
         repository.updateCASubject("Org", "OU", "City", "Province", "DE", "CN")
         repository.updatePlatformCAAlias("xkey_root_ca")
+        repository.updateTpmCertificateDays(30)
 
         assertEquals(
             TrustedComputingSettingsData(
@@ -210,7 +215,8 @@ class TrustedComputingSettingsRepositoryJvmTest {
                 caSubjectProvince = "Province",
                 caSubjectCountry = "DE",
                 caSubjectCommonName = "CN",
-                platformCAAlias = "xkey_root_ca"
+                platformCAAlias = "xkey_root_ca",
+                tpmCertificateDays = 30
             ),
             reopened().getSettings()
         )
@@ -240,6 +246,66 @@ class TrustedComputingSettingsRepositoryJvmTest {
 
         assertEquals(emptySet<String>(), storedKeys())
         assertEquals(TrustedComputingSettingsData.DEFAULT, reopened().getSettings())
+    }
+
+    // -------------------------------------------------------------------------
+    // tpmCertificateDays
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a number of days below one is refused and nothing is stored`() = runBlocking {
+        repository.updateTpmCertificateDays(30)
+        inserted.clear()
+        val before = store.data.first()
+
+        for (days in listOf(0, -1, Int.MIN_VALUE)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { repository.updateTpmCertificateDays(days) }
+            }
+            assertThrows(IllegalArgumentException::class.java) {
+                runBlocking {
+                    repository.updateSettings(TrustedComputingSettingsData(enabled = true, tpmCertificateDays = days))
+                }
+            }
+        }
+
+        assertEquals(before, store.data.first())
+        assertEquals(emptyList<AuditLogEntity>(), inserted)
+    }
+
+    @Test
+    fun `one day and the largest number are stored`() = runBlocking {
+        for (days in listOf(1, Int.MAX_VALUE)) {
+            repository.updateTpmCertificateDays(days)
+            assertEquals(days, reopened().getSettings().tpmCertificateDays)
+        }
+    }
+
+    @Test
+    fun `a stored number of days below one reads as one year`() = runBlocking {
+        for (days in listOf(0, -5)) {
+            store.edit { it[KEY_TPM_CERTIFICATE_DAYS] = days }
+            assertEquals(365, repository.getSettings().tpmCertificateDays)
+        }
+    }
+
+    @Test
+    fun `resetToDefaults brings one year back`() = runBlocking {
+        repository.updateTpmCertificateDays(30)
+        repository.resetToDefaults()
+
+        assertEquals(365, reopened().getSettings().tpmCertificateDays)
+    }
+
+    @Test
+    fun `a changed number of days records one entry and the same number none`() = runBlocking {
+        repository.updateTpmCertificateDays(365)
+        assertEquals(emptyList<AuditLogEntity>(), inserted)
+
+        repository.updateTpmCertificateDays(30)
+        repository.updateTpmCertificateDays(30)
+        assertEquals(1, inserted.size)
+        assertChange(inserted[0], "tpmCertificateDays", "365", "30")
     }
 
     // -------------------------------------------------------------------------
@@ -400,6 +466,7 @@ class TrustedComputingSettingsRepositoryJvmTest {
 
     private companion object {
         val KEY_CA_SOURCE = stringPreferencesKey("ca_source")
+        val KEY_TPM_CERTIFICATE_DAYS = intPreferencesKey("tpm_certificate_days")
         val KEY_ACT_AS_CA_SERVER = booleanPreferencesKey("act_as_ca_server")
         val KEY_CA_SERVER_URL = stringPreferencesKey("ca_server_url")
     }

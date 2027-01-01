@@ -337,7 +337,7 @@ Settings are kept in Jetpack DataStore:
 |------------|------|--------------|
 | `BiometricSettingsRepository` | `biometric_settings` | Auth mode, UV policy, time window, session length, attestation biometric policy, strict user verification |
 | `BootstrapSettingsRepository` | `bootstrap_settings` | Auto-bootstrap enable, method order, time limit per method, and each method's enable and server settings |
-| `TrustedComputingSettingsRepository` | `trusted_computing_settings` | Trusted computing enable, CA source and CA server, IDevID and full attestation requirements, trust new devices, import to the system store, CA subject fields |
+| `TrustedComputingSettingsRepository` | `trusted_computing_settings` | Trusted computing enable, CA source and CA server, device identity (LDevID) and full attestation requirements, trust new devices, import to the system store, CA subject fields, validity in days of the certificates for a desktop's TPM keys |
 | `UsbHsmSettingsRepository` | `usb_hsm_settings` | Native USB enable, ADB TCP enable |
 | `MediaSigningSettingsRepository` | `media_signing_settings` | Auto-sign enable, signing key ID, photo/video toggles, and the times that mark how far signing got |
 | `CredentialProviderSettingsRepository` | `credential_provider_settings` | Passkey provider enable/disable |
@@ -351,7 +351,7 @@ Settings are kept in Jetpack DataStore:
 |------|-------|
 | `xkey_noise_keys` | Noise_XX static key pair (X25519) |
 | `xkey_ed25519_keys` | Legacy software Ed25519 private keys from earlier builds. Nothing writes new entries. The app lists them and can delete them. It reads an entry only to derive its public key, to check which key a row names, and to hash it, to notice that the entry changed. Such a key never signs |
-| `xkey_paired_devices` | Paired desktops: device name, public key, BLE address, connection statistics, attestation state and settings, IDevID certificate and trust level; also grant revocations still to finish (`PairedDeviceRepository`) |
+| `xkey_paired_devices` | Paired desktops: device name, public key, BLE address, connection statistics, attestation state and settings, the device identity (LDevID) certificate this phone issued and trust level; also grant revocations still to finish (`PairedDeviceRepository`) |
 | `xkey_enrolled_devices` | Enrolled devices, and the last refusal recorded for a device (`EnrolledDeviceRepository`) |
 
 ## SharedPreferences files

@@ -46,6 +46,12 @@ sealed class CertificateProfile {
     abstract val profileName: String
 
     companion object {
+        /**
+         * How many days the certificates of a desktop's TPM keys ([TcgIAK] and
+         * [TcgIDevID]) are valid when nobody chose another number.
+         */
+        const val DEFAULT_TPM_CERTIFICATE_DAYS = 365
+
         /** tcg-cap-verifiedTPMResidency: the CA has verified that the key is in the TPM named. */
         private const val POLICY_VERIFIED_TPM_RESIDENCY = "2.23.133.11.1.1"
 
@@ -100,7 +106,7 @@ sealed class CertificateProfile {
      */
     data class TcgIAK(
         override val tcgDeviceIdentityName: TcgDeviceIdentityName,
-        override val validityDays: Int = 365
+        override val validityDays: Int = DEFAULT_TPM_CERTIFICATE_DAYS
     ) : CertificateProfile() {
         override val profileName: String = "idevid"
         override val keyUsageBits: Int = org.bouncycastle.asn1.x509.KeyUsage.digitalSignature
@@ -122,7 +128,7 @@ sealed class CertificateProfile {
      */
     data class TcgIDevID(
         override val tcgDeviceIdentityName: TcgDeviceIdentityName,
-        override val validityDays: Int = 365
+        override val validityDays: Int = DEFAULT_TPM_CERTIFICATE_DAYS
     ) : CertificateProfile() {
         override val profileName: String = "idevid"
         override val keyUsageBits: Int = org.bouncycastle.asn1.x509.KeyUsage.digitalSignature
