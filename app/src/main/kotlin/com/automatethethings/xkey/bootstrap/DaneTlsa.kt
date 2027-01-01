@@ -150,8 +150,8 @@ class DnsTlsaResolver internal constructor(
     /**
      * Looks up TLSA records for [hostname]:[port]. Throws [DaneTlsaException]
      * when the lookup fails, DNSSEC is required but the AD flag is absent, or
-     * no TLSA records exist, and [EncryptedDnsException] when the [EncryptedDns]
-     * it was given gets no answer.
+     * no TLSA records exist. With an [EncryptedDns] each of these is an
+     * [EncryptedDnsException], which names the server that answered.
      */
     fun lookupTlsa(hostname: String, port: Int): List<TlsaRecord> {
         require(hostname.isNotBlank() && hostname.length <= 253) { "invalid hostname" }
@@ -160,9 +160,9 @@ class DnsTlsaResolver internal constructor(
         val qname = "_$port._tcp.${hostname.trimEnd('.')}."
         val query = buildQuery(qname)
 
-        val response = if (encryptedDns != null) {
-            encryptedDns.exchange(query)
-        } else if (dnsOverTls) {
+        if (encryptedDns != null) return encryptedDns.lookupTlsa(query) { readRecords(it, query) }
+
+        val response = if (dnsOverTls) {
             exchangeTls(query)
         } else {
             val udpResponse = exchangeUdp(query)
@@ -246,27 +246,30 @@ class DnsTlsaResolver internal constructor(
      * compromised resolver could hand back trust anchors for a name that was
      * never queried.
      */
-    internal fun parseResponse(response: ByteArray, query: ByteArray): List<TlsaRecord> {
-        try {
-            val message = DnsMessage.open(response, query)
-            if (message.rcode != 0) throw DaneTlsaException("DNS lookup failed: rcode ${message.rcode}")
-            if (requireDnssec && !message.isAuthenticated) {
-                throw DaneTlsaException("DNSSEC validation required but AD flag not set")
-            }
-            val records = message.records(DnsRecordType.TLSA).map { rdata ->
-                if (rdata.size < 3) throw DaneTlsaException("malformed TLSA record")
-                TlsaRecord(
-                    usage = rdata[0].toInt() and 0xFF,
-                    selector = rdata[1].toInt() and 0xFF,
-                    matchingType = rdata[2].toInt() and 0xFF,
-                    certData = rdata.copyOfRange(3, rdata.size)
-                )
-            }
-            if (records.isEmpty()) throw DaneTlsaException("no TLSA records for query")
-            return records
-        } catch (e: DnsMessageException) {
-            throw DaneTlsaException(e.message ?: "malformed DNS message", e)
+    internal fun parseResponse(response: ByteArray, query: ByteArray): List<TlsaRecord> = try {
+        readRecords(response, query)
+    } catch (e: DnsMessageException) {
+        throw DaneTlsaException(e.message ?: "malformed DNS message", e)
+    }
+
+    /** As [parseResponse], with a [DnsMessageException] for a message that is malformed or no answer. */
+    private fun readRecords(response: ByteArray, query: ByteArray): List<TlsaRecord> {
+        val message = DnsMessage.open(response, query)
+        if (message.rcode != 0) throw DaneTlsaException("DNS lookup failed: rcode ${message.rcode}")
+        if (requireDnssec && !message.isAuthenticated) {
+            throw DaneTlsaException("DNSSEC validation required but AD flag not set")
         }
+        val records = message.records(DnsRecordType.TLSA).map { rdata ->
+            if (rdata.size < 3) throw DaneTlsaException("malformed TLSA record")
+            TlsaRecord(
+                usage = rdata[0].toInt() and 0xFF,
+                selector = rdata[1].toInt() and 0xFF,
+                matchingType = rdata[2].toInt() and 0xFF,
+                certData = rdata.copyOfRange(3, rdata.size)
+            )
+        }
+        if (records.isEmpty()) throw DaneTlsaException("no TLSA records for query")
+        return records
     }
 }
 

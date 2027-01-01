@@ -114,10 +114,20 @@ class EncryptedDns internal constructor(
     }
 
     /**
-     * Sends [query], built by [DnsMessage.query], and returns the answer, which
-     * carries the query's ID and is complete. Its response code is not checked.
+     * Sends the TLSA [query], built by [DnsMessage.query], and returns what [read]
+     * finds in the answer, which carries the query's ID and is complete. An answer
+     * that [read] refuses is a failed lookup like any other.
      */
-    internal fun exchange(query: ByteArray): ByteArray = asked { it.exchange(query) }
+    internal fun <T> lookupTlsa(query: ByteArray, read: (response: ByteArray) -> T): T = asked { servers ->
+        val response = servers.exchange(query)
+        servers.reading {
+            try {
+                read(response)
+            } catch (e: DaneTlsaException) {
+                throw servers.failure("gave no usable TLSA record: ${e.message}", e)
+            }
+        }
+    }
 
     /** Runs [block] with the servers to ask; only an [EncryptedDnsException] leaves it. */
     private fun <T> asked(block: (Servers) -> T): T = try {

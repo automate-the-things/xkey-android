@@ -204,18 +204,49 @@ class BootstrapNameLookupTest {
             failingLookups().forEach { (words, lookup) ->
                 val (encryptedDns, server) = lookup
                 val message = failure(method, settings, encryptedDns)
-                if (method == BootstrapMethod.DANE && words.startsWith("knows")) {
-                    // The answer that there is no TLSA record is read by the resolver.
-                    assertSays("TLSA lookup failed", message)
-                } else {
-                    assertSays("DNS server 127.0.0.1:${server.port}#$DNS_NAME", message)
-                    assertSays(words, message)
-                }
+                assertSays(nameOf(server), message)
+                // The name DANE asks for first is that of the TLSA records.
+                val isTlsaAnswer = method == BootstrapMethod.DANE && words.startsWith("knows")
+                assertSays(if (isTlsaAnswer) "gave no usable TLSA record" else words, message)
                 assertFalse("$method: $message", message.contains("the server does not offer"))
             }
         }
         assertEquals(0, ca.connections)
         assertEquals(null, noise.receivedRequest)
+    }
+
+    @Test
+    fun aTlsaAnswerThatCannotBeUsedNamesTheDnsServer() {
+        val ca = caServer()
+        val settings = settings("https://$HOST:${ca.port}")
+        fun tlsa(query: ByteArray, size: Int = 35, owner: String = DnsWire.queriedName(query)) =
+            listOf(DnsAnswer(owner, DnsWire.TYPE_TLSA, ByteArray(size) { 1 }))
+
+        val cases = mapOf<String, (ByteArray) -> ByteArray>(
+            "rcode 2" to { q ->
+                DnsWire.replyTo(q, emptyList(), flags = DnsWire.FLAGS_OK or DnsWire.RCODE_SERVER_FAILURE)
+            },
+            "rcode 3" to { q ->
+                DnsWire.replyTo(q, emptyList(), flags = DnsWire.FLAGS_OK or DnsWire.RCODE_NAME_ERROR)
+            },
+            "AD flag not set" to { q ->
+                DnsWire.replyTo(q, tlsa(q), flags = DnsWire.FLAGS_OK and DnsWire.FLAG_AD.inv())
+            },
+            "no TLSA records" to { q -> DnsWire.replyTo(q, emptyList()) },
+            "malformed TLSA record" to { q -> DnsWire.replyTo(q, tlsa(q, size = 2)) },
+            "cannot be used" to { q -> DnsWire.replyTo(q, tlsa(q, owner = "other.example.test.")) }
+        )
+        cases.forEach { (words, respond) ->
+            val dns = stub(respond = respond)
+            val failure = assertThrows(DANEException::class.java) {
+                fetch(BootstrapMethod.DANE, settings, lookup(dns))
+            }
+            assertSays(nameOf(dns), failure.message!!)
+            assertSays(words, failure.message!!)
+            assertTrue("$words: a failed lookup", causesOf(failure).any { it is EncryptedDnsException })
+            assertEquals(words, 1, dns.queries.size)
+        }
+        assertEquals(0, ca.connections)
     }
 
     @Test
@@ -333,6 +364,12 @@ class BootstrapNameLookupTest {
 
     private fun failure(method: BootstrapMethod, settings: BootstrapSettingsData, dns: EncryptedDns): String =
         assertThrows(BootstrapException::class.java) { fetch(method, settings, dns) }.message!!
+
+    /** How a message names [server]. */
+    private fun nameOf(server: DnsTlsStubServer): String = "DNS server 127.0.0.1:${server.port}#$DNS_NAME"
+
+    private fun causesOf(failure: Throwable): List<Throwable> =
+        generateSequence(failure) { it.cause }.take(16).toList()
 
     private fun assertSays(text: String, message: String) =
         assertTrue("'$message' says '$text'", message.contains(text))
