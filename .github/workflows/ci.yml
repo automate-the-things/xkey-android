@@ -3074,14 +3074,20 @@ jobs:
   # nothing over the WAN (ruling 862) and the shards build on their hosts.
   # (adapted: the integration stage is FROM base, not the toolchain stage,
   # so this job needs only preflight; the tag hashes the whole tree, so there
-  # is no ghcr.io lookup or publish for it.) It runs whenever Integration or
-  # Soak runs, and CI Gate checks it as `full`, as Integration.
+  # is no ghcr.io lookup or publish for it. On a hosted runner the build takes
+  # the Android SDK, Gradle and the dependency cache from the published
+  # toolchain image that preflight resolved, instead of downloading them; a
+  # trusted run still builds every stage itself.) It runs whenever Integration
+  # or Soak runs, and CI Gate checks it as `full`, as Integration.
   integration-image:
     name: Integration image [build once, hand to the jobs]
     if: ${{ github.event_name == 'workflow_dispatch' || ((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.proof == '') }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight]   # v1.48: reads runner_docker; v1.85.2: a list, as in every job
     timeout-minutes: 30       # ceil(1.5 x a cold integration image build, 8 to 9), plus the save and upload
+    permissions:            # packages: read pulls the toolchain image from ghcr.io
+      contents: read
+      packages: read
     outputs:
       artifact: ${{ steps.save.outputs.artifact }}
       id: ${{ steps.save.outputs.id }}
@@ -3089,6 +3095,7 @@ jobs:
       apt_index_sum: ${{ steps.apt.outputs.sum }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3141,6 +3148,23 @@ jobs:
 
       - name: Wait for the freed disk (v1.86.0)
         run: scripts/ci-free-disk.sh wait
+
+      # A hit names SDK_IMAGE (Makefile), from which the build takes the SDK,
+      # Gradle and the dependency cache; a miss, and every trusted run
+      # (IMAGE_FRESH), leaves it empty and builds those stages.
+      - name: Pull the toolchain image for the integration build
+        if: ${{ runner.environment == 'github-hosted' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # packages: read
+          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+        run: |
+          if scripts/ci-image-cache.sh pull; then
+            sdk=$(make -s toolchain-image)
+            echo "SDK_IMAGE=$sdk" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; the integration build downloads the SDK itself"
+          fi
 
       # Fresh on a trusted run, which writes the id the shards check.
       - name: Build the integration image once
