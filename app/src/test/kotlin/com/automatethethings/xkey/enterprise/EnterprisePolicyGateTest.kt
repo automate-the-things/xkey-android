@@ -26,6 +26,7 @@ import io.mockk.just
 import io.mockk.mockkObject
 import io.mockk.verify
 import java.time.Instant
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -241,6 +242,31 @@ class EnterprisePolicyGateTest {
         assertEquals(any.copy(roots = roots), rule("any"))
         // No policy file can carry this value yet, so the fields are set directly.
         assertEquals(EnterprisePolicyGate.VaultFactorPolicy(keyWithPin = true, roots = roots), rule("key_with_pin"))
+    }
+
+    // --- the PCR banks of a desktop's quote -----------------------------
+
+    @Test
+    fun `every PCR bank but SHA-1 is allowed without a policy or a field, and none by an unreadable policy`() {
+        val every = setOf("sha256", "sha384", "sha512")
+        assertEquals(every, EnterprisePolicyGate.allowedPcrBanks(EffectivePolicy.None))
+        assertEquals(every, EnterprisePolicyGate.allowedPcrBanks(applied(PhonePolicy())))
+        assertEquals(
+            setOf("sha384"),
+            EnterprisePolicyGate.allowedPcrBanks(applied(PhonePolicy(allowedPcrBanks = setOf("sha384")))),
+        )
+        assertEquals(emptySet<String>(), EnterprisePolicyGate.allowedPcrBanks(EffectivePolicy.Unreadable))
+    }
+
+    @Test
+    fun `a gate answers the PCR banks of the policy in force at each call`() = runTest {
+        var policy: EffectivePolicy = EffectivePolicy.None
+        val gate = EnterprisePolicyGate(flow { emit(policy) })
+        assertEquals(setOf("sha256", "sha384", "sha512"), gate.allowedPcrBanks())
+        policy = applied(PhonePolicy(allowedPcrBanks = setOf("sha512")))
+        assertEquals(setOf("sha512"), gate.allowedPcrBanks())
+        policy = EffectivePolicy.Unreadable
+        assertEquals(emptySet<String>(), gate.allowedPcrBanks())
     }
 
     // --- the checks ---------------------------------------------------
