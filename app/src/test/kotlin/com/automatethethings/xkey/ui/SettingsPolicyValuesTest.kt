@@ -537,7 +537,72 @@ class SettingsPolicyValuesTest {
         assertEquals("30", closed.text.toString())
     }
 
+    @Test
+    fun `leaving with an unchanged subject writes nothing`() {
+        storeOrganisation("Stored Org")
+        useAuthorityOfThisPhone()
+        open()
+        val writes = AtomicInteger()
+        useWrites { writes.incrementAndGet() }
+
+        assertTrue("the field takes no focus", organisation().requestFocus())
+        assertTrue("the next field takes no focus", days().requestFocus())
+        assertTrue("the field takes no focus", organisation().requestFocus())
+        leaveAndComeBack()
+        assertEquals("writes of an unchanged subject", 0, writes.get())
+
+        typeInto(organisation(), "Typed Org")
+        leaveAndComeBack()
+        assertEquals("Typed Org", storedOrganisation())
+        leaveAndComeBack()
+        assertEquals("writes of one changed subject", 1, writes.get())
+    }
+
+    @Test
+    fun `a subject that could not be written is written at the next leaving`() {
+        useAuthorityOfThisPhone()
+        open()
+        val working = field("trustedComputingSettingsRepository")
+        useWrites { throw IOException("no space left") }
+        typeInto(organisation(), "Typed Org")
+        assertTrue("the next field takes no focus", days().requestFocus())
+        awaitEntries()
+        assertFalse("Typed Org" == storedOrganisation())
+
+        setField("trustedComputingSettingsRepository", working)
+        leaveAndComeBack()
+        assertEquals("Typed Org", storedOrganisation())
+    }
+
+    @Test
+    fun `the subject put back while another one is being stored is the one kept`() {
+        storeOrganisation("Stored Org")
+        useAuthorityOfThisPhone()
+        open()
+        useWrites { firstRead.await() }
+
+        typeInto(organisation(), "Typed Org")
+        assertTrue("the next field takes no focus", days().requestFocus())
+        typeInto(organisation(), "Stored Org")
+        assertTrue("the next field takes no focus", days().requestFocus())
+        firstRead.complete(Unit)
+        awaitEntries()
+
+        assertEquals("Stored Org", storedOrganisation())
+    }
+
     // --- helpers ---------------------------------------------------------
+
+    /** Puts another screen in front until the entries are stored, and returns to this one. */
+    private fun leaveAndComeBack() {
+        controller.pause().stop()
+        awaitEntries()
+        controller.restart().start().resume()
+    }
+
+    private fun storeOrganisation(name: String) = runBlocking {
+        withTimeout(STORE_LIMIT_MS) { TrustedComputingSettingsRepository(app).updateCASubject(name, "", "", "", "", "") }
+    }
 
     /**
      * Enters a number of days and then a subject, runs [write] in place of the
@@ -726,6 +791,7 @@ class SettingsPolicyValuesTest {
                 updateTrustNewDevices(others)
                 updateTpmCertificateDays(CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS)
                 updateCASource(CertificateAuthoritySource.NONE)
+                updateCASubject(org = "", ou = "", locality = "", province = "", country = "", cn = "")
             }
             UsbHsmSettingsRepository(app).apply {
                 setNativeUsbEnabled(others)
