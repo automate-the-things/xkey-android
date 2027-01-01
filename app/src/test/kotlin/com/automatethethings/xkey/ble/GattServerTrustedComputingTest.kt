@@ -59,6 +59,7 @@ import java.security.SecureRandom
 import java.security.Security
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.CompletableDeferred
@@ -345,6 +346,61 @@ class GattServerTrustedComputingTest {
         assertTrue("$failure", failure is XkmsServerConfiguredException)
         assertEquals("nothing follows the quote request", asked, reassemble(fragments).size)
         coVerify(exactly = 0) { ca.issueForPublicKey(any(), any(), any(), any()) }
+        verify(exactly = 0) { enrolled.enroll(any()) }
+        assertNull("no certificate is stored for it", repo.getDevice(keyHex)?.idevidCertificateDER)
+    }
+
+    /**
+     * Whether this phone may issue and for how many days come from one reading:
+     * the server configured right after it does not mix its settings into the
+     * certificates, and the desktop is sent none of them.
+     */
+    @Test
+    fun aServerConfiguredRightAfterTheDecidingReadingChangesNoCertificateAndNothingIsSent() = runBlocking<Unit> {
+        val atStart = TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE,
+            tpmCertificateDays = 90
+        )
+        val withServer = atStart.copy(
+            caSource = CertificateAuthoritySource.XKMS,
+            xkmsEndpoint = "https://xkms.example.com",
+            tpmCertificateDays = 30
+        )
+        val settings = AtomicReference(atStart)
+        val quoted = AtomicBoolean(false)
+        coEvery { tcSettings.getSettings() } answers {
+            if (quoted.get()) settings.getAndSet(withServer) else settings.get()
+        }
+        trustEveryEndorsement()
+        val (ca, enrolled) = configureOwnAuthority()
+        val days = CopyOnWriteArrayList<Int>()
+        coEvery { ca.issueForPublicKey(any(), any(), any(), any()) } answers {
+            days += thirdArg<CertificateProfile>().validityDays
+            IssuedCertificate(
+                certificate = byteArrayOf(1),
+                chain = listOf(byteArrayOf(2)),
+                serialNumber = "01",
+                subjectDN = "CN=$NAME",
+                notAfter = Long.MAX_VALUE,
+                fingerprint = "fp"
+            )
+        }
+        val desktop = connect()
+        val keyHex = confirmPairing(desktop)
+        val fragments = captureFragments()
+
+        val enrollment = async(Dispatchers.Default) {
+            runCatching {
+                call("performPostPairingEnrollment", keyHex, NAME, getField<NoiseSession>("noiseSession"))
+            }
+        }
+        val asked = answerUpToTheQuote(desktop, { reassemble(fragments) }) { quoted.set(true) }
+
+        val failure = enrollment.await().exceptionOrNull()
+        assertTrue("$failure", failure is XkmsServerConfiguredException)
+        assertEquals("both are issued as the one reading said", listOf(90, 90), days.toList())
+        assertEquals("nothing follows the quote request", asked, reassemble(fragments).size)
         verify(exactly = 0) { enrolled.enroll(any()) }
         assertNull("no certificate is stored for it", repo.getDevice(keyHex)?.idevidCertificateDER)
     }

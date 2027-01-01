@@ -1041,7 +1041,7 @@ class CertificateManagementActivity : AppCompatActivity() {
     private fun buildProfileOptions(): List<ProfileOption> = listOf(
         ProfileOption(getString(R.string.cert_filter_tls_server), "tls-server", 365, true, R.string.cert_issue_sans_hint),
         ProfileOption(getString(R.string.cert_filter_tls_client), "tls-client", 365, true, R.string.cert_issue_email_hint),
-        ProfileOption(getString(R.string.cert_filter_idevid), "idevid", 365, false, null),
+        ProfileOption(getString(R.string.cert_issue_profile_device_identity), "idevid", 365, false, null),
         ProfileOption(getString(R.string.cert_filter_code_signing), "code-signing", 365, false, null),
         ProfileOption(getString(R.string.cert_filter_email), "email", 365, true, R.string.cert_issue_email_hint),
         ProfileOption(getString(R.string.cert_filter_ocsp), "ocsp-responder", 90, false, null),

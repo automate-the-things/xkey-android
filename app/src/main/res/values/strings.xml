@@ -728,7 +728,7 @@
     <!-- User-friendly explanations -->
     <string name="explain_trusted_computing">Trusted Computing verifies that the devices connecting to your phone haven\'t been tampered with. It uses a security chip (TPM) built into the device to prove its identity, similar to how your phone uses fingerprint to prove yours.</string>
     <string name="explain_act_as_ca">When enabled, your phone becomes its own certificate authority - it creates and signs digital ID cards for your devices. When disabled, an external server handles this instead.</string>
-    <string name="explain_require_idevid">Once this phone has verified a desktop\'s TPM, it issues the desktop a device identity certificate (LDevID), like a digital passport. Enabling this means only a desktop with that passport is served. Any other desktop can pair, but its requests are refused.</string>
+    <string name="explain_require_idevid">After a desktop pairs over Bluetooth, this phone verifies its TPM and issues it a device identity certificate (LDevID), like a digital passport. Enabling this means only a desktop with that passport is served. If a desktop that pairs over Bluetooth cannot be verified or issued its passport, it is unpaired again. A desktop that pairs over USB or the network gets no passport: it stays paired, but its requests are refused. The same goes for a desktop already paired without one, until it is paired again over Bluetooth.</string>
     <string name="explain_full_attestation">Full attestation checks that a device\'s security chip is genuine and its software hasn\'t been modified. This is the strongest form of device verification but requires TPM 2.0 hardware.</string>
     <string name="explain_trust_new_devices">When enabled, new devices can pair with your phone on first contact. When disabled, only devices already paired can connect, and pairing with a new device is refused.</string>
     <string name="explain_attestation_policy">Attestation proves your security keys are stored in tamper-resistant hardware. This setting controls when your phone requires fingerprint verification before sharing that proof.</string>
@@ -761,6 +761,7 @@
     <string name="settings_tpm_certificate_days_title">Validity of desktop TPM certificates (days)</string>
     <string name="settings_tpm_certificate_days_desc">In whole days. Applies to certificates issued from now on; one already issued keeps its end date. To renew a certificate, enroll the desktop again. No certificate is valid for longer than this phone\'s own authority.</string>
     <string name="settings_tpm_certificate_days_error">Not saved. Enter a whole number of days from 1 to 2147483647.</string>
+    <string name="settings_not_saved">The setting was not saved. Try again.</string>
 
     <!-- CA Status and Generation -->
     <string name="ca_status_title">CA Status</string>
@@ -792,7 +793,8 @@
     <string name="cert_filter_all">All</string>
     <string name="cert_filter_tls_server">TLS Server</string>
     <string name="cert_filter_tls_client">TLS Client</string>
-    <string name="cert_filter_idevid">LDevID / LAK</string>
+    <!-- Every certificate stored under this profile: for a key of this phone, and for the identity key and the attestation key of a desktop's TPM -->
+    <string name="cert_filter_idevid">Device Identity or Attestation</string>
     <string name="cert_filter_code_signing">Code Signing</string>
     <string name="cert_filter_email">Email</string>
     <string name="cert_filter_ocsp">OCSP</string>
@@ -804,6 +806,8 @@
     <!-- Certificate Issue Dialog -->
     <string name="cert_issue_title">Issue Certificate</string>
     <string name="cert_issue_profile">Certificate Profile</string>
+    <!-- The device identity profile: a certificate for a new signing key of this phone, never for a key in a desktop's TPM -->
+    <string name="cert_issue_profile_device_identity">Device Identity (key on this phone)</string>
     <string name="cert_issue_subject_cn">Subject Common Name</string>
     <string name="cert_issue_subject_cn_hint">e.g., example.com</string>
     <string name="cert_issue_organization">Organization</string>

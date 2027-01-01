@@ -193,7 +193,7 @@ class GattServerEndorsementVerifierTest {
         idevidVerifier = store?.let { IDevIDVerifier(it) },
         isCurrent = { true },
         xkmsServerConfigured = { false },
-        tpmCertificateDays = { error("nothing is issued here") }
+        daysToIssueFor = { error("nothing is issued here") }
     )
 
     private fun enrollmentPackage(ekDer: ByteArray): Pair<TcgCsrIDevID, RemoteGetTCGCSRIDevIDResult> {
