@@ -99,7 +99,15 @@ class HeldMessagesChokePointTest {
             """val bar = Snackbar.make(root, "a", 0); showLater(bar)""",
             """if (failed) { val bar = Snackbar.make(root, "a", 0) } else { messages.show(bar) }""",
             """fun again(bar: Snackbar) = bar.show()""",
-            """messages.held?.show()"""
+            """messages.held?.show()""",
+            // With a space or a line end before the parentheses.
+            """val bar = Snackbar.make(root, "a", 0); if (keep) messages.show(bar) else bar.show ()""",
+            """val bar = Snackbar.make(root, "a", 0); if (keep) messages.show(bar) else bar.show
+                ()""",
+            """val bar = Snackbar.make(root, "a", 0); messages.show(bar); bar.setTextColor (1).show ()""",
+            """messages.show(Snackbar.make (root, "a", 0).apply { show () })""",
+            """messages.show(Snackbar.make(root, "a", 0).setTextColor
+                (1).show ())"""
         )) {
             val found = screen(body)
             assertTrue("refused: $body", found.isNotEmpty())
@@ -243,8 +251,9 @@ class HeldMessagesChokePointTest {
                 val link = LINK.matchAt(code, index) ?: break
                 index = link.range.last + 1
                 var lambda: String? = null
-                val hasArguments = code.getOrNull(index) == '('
-                if (hasArguments) index = closing(index) + 1
+                val open = skipSpace(index)
+                val hasArguments = code.getOrNull(open) == '('
+                if (hasArguments) index = closing(open) + 1
                 val brace = skipSpace(index)
                 if (code.getOrNull(brace) == '{' && '\n' !in code.substring(index, brace)) {
                     val end = closing(brace)
