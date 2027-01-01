@@ -15,10 +15,14 @@
 package com.automatethethings.xkey.piv
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Build
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.automatethethings.xkey.crypto.PqcSoftwareKeyStore
 import com.automatethethings.xkey.storage.XKeyDatabase
 import kotlinx.coroutines.runBlocking
 import org.bouncycastle.crypto.agreement.X25519Agreement
@@ -37,8 +41,12 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.File
+import java.security.KeyPair
+import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.SecureRandom
+import java.util.UUID
 
 /**
  * Ed25519 and X25519 PIV slot keys in the device's real Android Keystore,
@@ -143,6 +151,35 @@ class PivCurve25519KeystoreTest {
     }
 
     @Test
+    fun aKeyThatGetsIntoTheSlotAfterTheCheckStays() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val late = RunPivSlot(slot)
+        late.claim(context)
+        val existing = manager.generateKey(slot, PivAlgorithm.ES256)
+        ownSlot.made()
+
+        val error = runCatching { late.manager(context, dao).generateKey(slot, PivAlgorithm.ES256) }.exceptionOrNull()
+        late.remove(dao)
+
+        assertTrue("got $error", error is IllegalStateException)
+        assertTrue("the key that was there is gone", ownSlot.holdsOwnKey())
+        assertArrayEquals(existing.publicKeyDer, dao.getBySlotId(slot.hexId)?.publicKeyDer)
+    }
+
+    @Test
+    fun theSlotIsEmptyAgainAfterTheTestRemovedItsOwnKey() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val own = RunPivSlot(slot)
+        own.manager(context, dao).generateKey(slot, PivAlgorithm.ES256)
+        assertTrue("the key of the request is not noted as the test's", own.holdsOwnKey())
+
+        own.remove(dao)
+
+        assertFalse("the key of the test is still there", own.holdsAKey())
+        assertNull(dao.getBySlotId(slot.hexId))
+    }
+
+    @Test
     fun theRealManagerRefusesCurve25519ForItsVersionOnlyOnAnOlderDevice() = runBlocking {
         val info = generateOrCheckTheRefusal(PivAlgorithm.ED25519)
 
@@ -199,6 +236,54 @@ internal class RunPivSlot(private val slot: PivSlot) {
     }
 
     /**
+     * A manager over [dao] whose requests can neither replace nor delete a key
+     * that got into the slot after [claim]. It makes the key itself, as the app
+     * does for the EC algorithms, and refuses while the slot is in use. The manager
+     * asks it under the lock of the slot, so no other caller can come in between.
+     * The key it makes is the test's, without a call of [made].
+     *
+     * The software ML-DSA keys of the app are out of its reach, so a slot that
+     * holds one is listed as empty.
+     */
+    fun manager(context: Context, dao: PivSlotDao): PivKeyManager {
+        val ofTheRun = object : ContextWrapper(context) {
+            private val files = File(context.cacheDir, "xkey-test-piv-${UUID.randomUUID()}")
+            override fun getFilesDir(): File = files
+            override fun getApplicationContext(): Context = this
+        }
+        // A request that was refused clears the row of a slot it finds no key for.
+        val ownRowOnly = object : PivSlotDao by dao {
+            override suspend fun deleteBySlotId(slotId: String): Int =
+                if (isOwn(dao.getBySlotId(slotId)?.publicKeyDer)) dao.deleteBySlotId(slotId) else 0
+        }
+        return PivKeyManager(
+            ownRowOnly,
+            generateKeyPair = { alias, algorithm ->
+                val row = runBlocking { dao.getBySlotId(slot.hexId) }
+                check(!holdsAKey() && row == null) {
+                    "PIV slot ${slot.hexId} got a key after this test had found it empty. The key stays as it is."
+                }
+                generateEcKey(alias, algorithm).also { own = it.public.encoded }
+            },
+            pqcStore = PqcSoftwareKeyStore(ofTheRun)
+        )
+    }
+
+    private fun generateEcKey(alias: String, algorithm: PivAlgorithm): KeyPair {
+        require(algorithm.keyAlgorithm == "EC") { "RunPivSlot makes EC keys only, not $algorithm" }
+        val purposes = KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY
+        return KeyPairGenerator.getInstance(algorithm.keyAlgorithm, "AndroidKeyStore").run {
+            initialize(
+                KeyGenParameterSpec.Builder(alias, purposes)
+                    .setDigests(KeyProperties.DIGEST_SHA256, KeyProperties.DIGEST_SHA384)
+                    .setKeySize(algorithm.keySizeBits)
+                    .build()
+            )
+            generateKeyPair()
+        }
+    }
+
+    /**
      * Notes that the key now in the slot was made by the test. Call it right after
      * each attempt to make one, also after one that failed.
      */
@@ -209,11 +294,24 @@ internal class RunPivSlot(private val slot: PivSlot) {
     fun holdsAKey(): Boolean = keyStore.containsAlias(slot.keystoreAlias)
 
     /** Whether the slot holds the key the test made last. */
-    fun holdsOwnKey(): Boolean = own?.contentEquals(publicKey()) == true
+    fun holdsOwnKey(): Boolean = isOwn(publicKey())
+
+    private fun isOwn(key: ByteArray?): Boolean = key != null && own.contentEquals(key)
 
     /** Deletes the key of the slot when it is still the one the test made. */
     fun remove() {
         if (holdsOwnKey()) keyStore.deleteEntry(slot.keystoreAlias)
+    }
+
+    /**
+     * [remove], and the row of that key in [dao], under the lock of the slot, so a
+     * key that replaces the test's at this moment stays.
+     */
+    suspend fun remove(dao: PivSlotDao) {
+        PivSlotLocks.withSlot(slot) {
+            remove()
+            if (isOwn(dao.getBySlotId(slot.hexId)?.publicKeyDer)) dao.deleteBySlotId(slot.hexId)
+        }
     }
 
     private fun publicKey(): ByteArray? = keyStore.getCertificate(slot.keystoreAlias)?.publicKey?.encoded
