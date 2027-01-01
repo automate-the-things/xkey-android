@@ -23,6 +23,7 @@ import java.math.BigInteger
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.SecureRandom
 import java.util.Date
@@ -620,6 +621,36 @@ class EncryptedDnsTest {
         lookup.release()
         assertEquals("a lookup that ended gives its place back", 3, dns.forOneRun(20_000).lookup(HOST).size)
         assertEquals(0, given.connections)
+    }
+
+    @Test
+    fun aHeldLookupOfTheDaneSwitchsServerEndsAtItsTimeLimit() {
+        val server = stub { query ->
+            DnsWire.replyTo(query, listOf(DnsAnswer(DnsWire.queriedName(query), DnsWire.TYPE_TLSA, ByteArray(35) { 1 })))
+        }
+        val lookup = HeldLookup()
+        val lookups = PlatformLookups(resolve = lookup::find)
+        fun ask(timeoutMs: Int) = DnsTlsaResolver(
+            dnsServer = "$DNS_NAME:${server.port}",
+            dnsOverTls = true,
+            requireDnssec = false,
+            timeoutMs = timeoutMs,
+            tlsSocketFactory = DnsTlsStubServer.trusting(identity.certificate),
+            platformLookups = lookups
+        ).lookupTlsa(HOST, 443)
+
+        repeat(PlatformLookups.MAX_OUTSTANDING + 2) {
+            val start = System.nanoTime()
+            assertThrows(SocketTimeoutException::class.java) { ask(timeoutMs = 300) }
+            val elapsedMs = (System.nanoTime() - start) / 1_000_000
+            assertTrue("ended after $elapsedMs ms", elapsedMs in 250..5_000)
+        }
+        assertEquals(PlatformLookups.MAX_OUTSTANDING, lookup.threads.size)
+        assertEquals("no connection without an address", 0, server.connections)
+
+        lookup.release()
+        assertEquals(1, ask(timeoutMs = 20_000).size)
+        assertEquals(listOf(DNS_NAME), server.serverNames)
     }
 
     @Test

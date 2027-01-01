@@ -19,6 +19,7 @@ import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.cert.CertPathValidator
 import java.security.cert.CertificateFactory
@@ -101,7 +102,8 @@ class DnsTlsaResolver internal constructor(
     private val requireDnssec: Boolean,
     private val timeoutMs: Int,
     private val tlsSocketFactory: SSLSocketFactory,
-    private val encryptedDns: EncryptedDns? = null
+    private val encryptedDns: EncryptedDns? = null,
+    private val platformLookups: PlatformLookups = PlatformLookups.shared
 ) {
     constructor(
         dnsServer: String,
@@ -218,19 +220,31 @@ class DnsTlsaResolver internal constructor(
      * server's certificate is checked against [serverHost], and the connection
      * uses TLS 1.3 only. A socket that cannot speak TLS 1.3 fails closed with a
      * [DaneTlsaException] before any connection is made; there is no fallback to
-     * TLS 1.2.
+     * TLS 1.2. The time limit covers all of it, the lookup of a server given by
+     * its name included.
      */
     private fun exchangeTls(query: ByteArray): ByteArray {
         val serverName = serverHost.takeUnless(::isIpLiteral)
         val deadline = Deadline.after(timeoutMs.toLong())
         try {
             DnsTlsConnection(tlsSocketFactory, serverName, deadline).use { connection ->
-                connection.connect(InetSocketAddress(serverHost, serverPort))
+                connection.connect(serverAddress(deadline))
                 connection.handshake()
                 return connection.exchange(query)
             }
         } catch (e: NoTls13Exception) {
             throw DaneTlsaException(e.message.orEmpty(), e)
+        }
+    }
+
+    /** The server's endpoint; its host string is always [serverHost]. */
+    private fun serverAddress(deadline: Deadline): InetSocketAddress {
+        if (DnsTlsServer.literalAddress(serverHost) != null) return InetSocketAddress(serverHost, serverPort)
+        return try {
+            InetSocketAddress(platformLookups.find(serverHost, deadline).first(), serverPort)
+        } catch (_: UnknownHostException) {
+            // Connecting to it reports the unknown host.
+            InetSocketAddress.createUnresolved(serverHost, serverPort)
         }
     }
 
