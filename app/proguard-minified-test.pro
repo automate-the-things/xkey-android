@@ -16,7 +16,9 @@
 # Below, each class and member that the test, its runner and the libraries of the
 # test APK name in the app, and no other. `allowoptimization` leaves R8 free to
 # inline them into the app's code as in a release; they only have to be there
-# under their names as well. (proguard-rules.pro already keeps androidx.)
+# under their names as well. (proguard-rules.pro already keeps androidx.) A new
+# call of the test or the runner into Kotlin may need its member here too: without
+# it the build passes and the test stops on the phone with a missing method.
 
 # The app lock, which the test runner holds open
 -keep,allowoptimization class com.automatethethings.xkey.lock.AppLock {
