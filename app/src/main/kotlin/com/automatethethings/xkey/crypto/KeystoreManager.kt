@@ -691,11 +691,10 @@ class KeystoreManager(
      *   time-window flow runs instead, so no key is initialised before the
      *   authentication it needs.
      *
-     * The time-window flow prompts before it initialises a key, and on API
-     * 28-30 a Keystore key handle names its alias, not the key: were the
-     * alias deleted and regenerated while the prompt waits, `initSign` would
-     * sign with the replacement under the user's fresh authentication. So
-     * after the prompt it signs through [signApproved], which rereads the key
+     * The time-window flow prompts before it initialises a key, and the alias
+     * can be deleted and regenerated while the prompt waits. The user's fresh
+     * authentication must never sign with the replacement. So after the
+     * prompt it signs through [signApproved], which rereads the key
      * under [alias] and signs only if its public key is still
      * [selectedPublicKeyDer], the one read with [privateKey] before the
      * prompt, all inside the alias's gate.

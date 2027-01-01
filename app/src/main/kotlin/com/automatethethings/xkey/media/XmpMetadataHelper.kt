@@ -125,8 +125,8 @@ object XmpMetadataHelper {
     }
 
     /**
-     * Writes [data] with [writeInFile]; when the write is refused (on API
-     * 30+ the app may not write to another app's media) keeps it in
+     * Writes [data] with [writeInFile]; when the write is refused (the
+     * app may not write to another app's media) keeps it in
      * [privateStore] instead, keyed by its content hash. Throws when
      * neither holds it, so the caller can audit the failure. It replaces
      * what is there: a caller that must keep it checks first, in the same
