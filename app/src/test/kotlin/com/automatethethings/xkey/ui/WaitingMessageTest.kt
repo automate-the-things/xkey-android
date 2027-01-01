@@ -15,6 +15,8 @@
 package com.automatethethings.xkey.ui
 
 import android.os.Looper
+import android.view.View
+import android.widget.TextView
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ca.CertificateDao
 import com.automatethethings.xkey.ca.CertificateEntity
@@ -22,6 +24,7 @@ import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.testing.collectGarbage
 import com.automatethethings.xkey.truststore.TestCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
+import com.google.android.material.snackbar.Snackbar
 import io.mockk.every
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
@@ -105,5 +108,38 @@ class WaitingMessageTest : WriteFailureTestBase() {
         } finally {
             runBlocking { trustStore.clearAll() }
         }
+    }
+
+    @Test
+    fun `the co-sign screen shows that the camera was refused after the message before it`() {
+        val controller = open(CoSignActivity::class.java)
+        call(controller.get(), "onResponseScanned", "{}")
+        val first = text(R.string.cosign_select_media_first)
+        awaitText(controller, first)
+
+        val onScanned: (String) -> Unit = {}
+        call(controller.get(), "onScanResult", QrScanResult.CameraDenied, onScanned)
+        collectGarbageWhileAMessageWaitsBehind(first, controller)
+
+        awaitText(controller, text(R.string.qr_camera_denied))
+    }
+
+    @Test
+    fun `the policy section shows that the camera was refused after the message before it`() {
+        val controller = open(SettingsActivity::class.java)
+        val first = "the message before it"
+        val root = controller.get().findViewById<View>(android.R.id.content)
+        val before = Snackbar.make(root, first, Snackbar.LENGTH_INDEFINITE).apply { show() }
+        awaitText(controller, first)
+
+        views(controller.get().window.decorView).filterIsInstance<TextView>()
+            .single { it.isClickable && it.text.toString() == text(R.string.enterprise_policy_scan_button) }
+            .performClick()
+        val activity = shadowOf(controller.get())
+        activity.receiveResult(activity.nextStartedActivity, QrScannerActivity.RESULT_CAMERA_DENIED, null)
+        collectGarbageWhileAMessageWaitsBehind(first, controller)
+
+        awaitText(controller, text(R.string.qr_camera_denied))
+        assertFalse("the message before it has left", before.isShown)
     }
 }
