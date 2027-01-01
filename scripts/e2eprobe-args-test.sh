@@ -849,6 +849,17 @@ check "(k) make e2e-device: builds the test APK" eq "${built}" yes
 check "(k) make e2e-device: installs the test APK" \
 	has "${CALLED}" "adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 check "(k) make e2e-device: turns TCP pairing on" has "${CALLED}" "TcpHsmSettingEnabler"
+# settings_steps: the helpers of CALLED that are to change the app's own settings.
+settings_steps() {
+	local line
+	while IFS= read -r line; do
+		[[ ${line} == "adb shell am instrument "*" -e settings app "* ]] || continue
+		line=${line#* -e class }
+		printf '%s\n' "${line%% *}"
+	done <<< "${CALLED}"
+}
+check "(k) make e2e-device: sets the app's own settings, in that step only" \
+	eq "$(settings_steps)" "com.automatethethings.xkey.e2e.TcpHsmSettingEnabler"
 check "(k) make e2e-device: forwards :8444" has "${CALLED}" "adb forward tcp:8444 tcp:8444"
 check "(k) make e2e-device: reads the link key after turning TCP pairing on" \
 	has "${CALLED#*TcpHsmSettingEnabler}" "LinkKeyReporter"
@@ -880,6 +891,8 @@ check "(k) make e2e-device, adb fails: prints no key line" eq "$(key_lines)" ''
 setup "${T}/home-empty" -- e2e-device-usb
 check "(k) make e2e-device-usb, no checkout: runs" eq "${RC}" 0
 check "(k) make e2e-device-usb: turns Native USB on" has "${CALLED}" "NativeUsbSettingEnabler"
+check "(k) make e2e-device-usb: sets the app's own settings" \
+	eq "$(settings_steps)" "com.automatethethings.xkey.e2e.NativeUsbSettingEnabler"
 check "(k) make e2e-device-usb: forwards no port" lacks "${CALLED}" "forward"
 
 # ---- (g) the Makefile's e2e-setup hint and lint-gates ----
