@@ -59,9 +59,13 @@ again. Rows in the `certificates` table stay.
 - The trust store screen (`ui/TrustStoreActivity.kt`) imports the CA
   certificates into the trust store and lists the trust store's certificates.
 - Post-pairing enrollment, started by `performPostPairingEnrollment` in
-  `ble/GattServer.kt`, issues IAK and IDevID certificates to a paired desktop.
-  `ble/TcgEnrollmentCeremony.kt` issues both through `issueForPublicKey` with
-  the `idevid` profile, and sends them with `getCABundle()` (the intermediate,
+  `ble/GattServer.kt`, issues two certificates for keys in a paired desktop's
+  TPM: a local attestation key (LAK) certificate for its IAK and a local device
+  identity (LDevID) certificate for its IDevID key.
+  `ble/TcgEnrollmentCeremony.kt` issues them through `issueForPublicKey` with
+  the profiles `CertificateProfile.TcgIAK` and `CertificateProfile.TcgIDevID`,
+  for the number of days of a setting (see [Profiles](#profiles)), and sends
+  them with `getCABundle()` (the intermediate,
   then the root) as the chain over `remote.storeEnrollmentCerts`. It runs only
   when trusted computing is enabled and the certificate authority setting
   (`CertificateAuthoritySource` in `settings/TrustedComputingSettings.kt`) is
@@ -114,8 +118,18 @@ neither can be asked for by name, and `idevid` names the certificate screen's
 and a hardwareModuleName and permanentIdentifier in the subjectAltName (see
 [the issued certificates](../trusted-computing-enrollment/architecture.md#the-issued-certificates)).
 
+The 365 days of `TcgIAK` and `TcgIDevID` are
+`CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS`, the default of a setting:
+`TrustedComputingSettingsData.tpmCertificateDays`, a whole number of days from 1.
+The user sets it in the certificate authority's card in Settings, and the policy
+field `phone_tpm_certificate_validity` replaces the user's value. One enrollment
+reads it once and uses it for both certificates. A change applies to
+certificates issued after it. A certificate is renewed by enrolling the desktop
+again; there is no renewal protocol.
+
 No certificate outlives the CA certificate that signs it (see
-[engineering.md](engineering.md#certificate-validity)).
+[engineering.md](engineering.md#certificate-validity)). A number of days that
+reaches past the end of the CA certificate is cut to that end.
 
 ## Wire methods
 

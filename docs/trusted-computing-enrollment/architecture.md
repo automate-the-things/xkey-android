@@ -10,9 +10,15 @@ certificate authority, the phone runs the single-pass IAK and IDevID
 enrollment of TCG "TPM 2.0 Keys for Device Identity and Attestation". It asks
 the desktop for its enrollment package, checks it, challenges the desktop's
 TPM with credential activation, asks for a quote over a nonce it chose, checks
-that the IDevID key is certified by the IAK, and only then issues an IAK and an
-IDevID certificate from its own CA, hands them back and records the desktop as
-enrolled with trust level `full-attestation`.
+that the IDevID key is certified by the IAK, and only then issues a certificate
+for each of the two keys from its own CA, hands them back and records the
+desktop as enrolled with trust level `full-attestation`.
+
+IAK and IDevID are the names of the two TPM keys. The certificates this phone
+issues for them are local ones: a local attestation key (LAK) certificate for
+the IAK and a local device identity (LDevID) certificate for the IDevID key. An
+IDevID certificate is the one a maker issues. Profile names, message names and
+stored fields keep `IAK` and `IDevID`.
 
 Each check refuses by name. A refusal is written to the audit log and kept
 beside the enrollment list, where the device's own screen shows it. A refused
@@ -114,7 +120,7 @@ trusted computing disabled all three are ignored, whatever their values.
 | Setting | Enforced in | Refusal |
 |---------|-------------|---------|
 | `trustNewDevices` = false | Before the pairing prompt, for a desktop the paired-device store does not know: `GattServer.handlePairingConfirmIfNeeded` (BLE) asks `NewDevicePairingGate.refuses`; the TCP and USB transports get the prompt wrapped by `NewDevicePairingGate.guarding` in `XKeyGattService`; a connection the phone opens (`BleClient`) to a desktop the paired-device store does not know asks the gate before it dials or writes anything. Only desktops already paired may connect: the trust store holds CA certificates only, and a desktop pairing for the first time presents none, so a new desktop cannot be pre-provisioned. | The pairing is answered `PAIRING_REJECTED` (BLE) or refused like a declined prompt (TCP, USB); a connection the phone opens fails. No prompt, no key material, no paired record, no ceremony. One `logPairingDenied` row with reason `new_devices_not_trusted`. |
-| `requireTrustedIDevID` = true | `RequestHandler` dispatch, once per request, after the app lock and before the key gate, for every method except `RequestHandler.ONBOARDING_EXEMPT_METHODS` (the liveness check, capabilities, device attestation and the `local.*` TPM family, which pairing and the ceremony need). | Until the ceremony has completed for the desktop (its paired record holds the IDevID the ceremony issued, at trust level `full-attestation`), each such request is answered `DEVICE_ATTESTATION_REQUIRED`, with one `logDeviceEnrollmentRefused` row, case `requireTrustedIDevID`. |
+| `requireTrustedIDevID` = true | `RequestHandler` dispatch, once per request, after the app lock and before the key gate, for every method except `RequestHandler.ONBOARDING_EXEMPT_METHODS` (the liveness check, capabilities, device attestation and the `local.*` TPM family, which pairing and the ceremony need). | Until the ceremony has completed for the desktop (its paired record holds the LDevID certificate the ceremony issued, at trust level `full-attestation`), each such request is answered `DEVICE_ATTESTATION_REQUIRED`, with one `logDeviceEnrollmentRefused` row, case `requireTrustedIDevID`. |
 | `requireFullAttestation` = true | The same gate, and the ceremony (`TcgEnrollmentCeremony` with `onboardingRequired`, set by `performPostPairingEnrollment`). | As above, with case `requireFullAttestation`. Any failure of the ceremony also refuses and unpairs the desktop, which ends its session. A refusal the ceremony decides is recorded, then the desktop is unpaired. After any other failure the enrolled record, if one was written, is removed first, then the refusal is audited and recorded once as `ActivationUnsupported` ("the enrollment ceremony did not complete"), then the desktop is unpaired, also when the refusal cannot be stored. A step that fails is logged and does not stop the next one. The ceremony still ends with its original error. When the desktop was unpaired and paired again meanwhile, the later pairing stays and the refusal is only audited; an enrolled record is removed only when it is the one of the pairing the ceremony ran in. When the ceremony cannot run at all (`caSource` is not `THIS_DEVICE`, or no CA is configured), the desktop is refused and unpaired the same way. |
 
 Either requirement makes the ceremony's failure handling apply; the request
@@ -137,8 +143,8 @@ names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 | 3 | Credential activation: a random secret is wrapped to the endorsement key and bound to the IAK's Name with `TpmMakeCredential.make`, under the profile `TpmMakeCredential.ekProfile` takes from the EK certificate's key (RSA 2048 and ECC P-256: SHA-256, AES-128; RSA 3072 and ECC P-384: SHA-384, AES-256; ECC P-521: SHA-512, AES-256), with RSA-OAEP for an RSA EK and ECDH plus KDFe for an ECC EK; the desktop must return exactly that secret. | `remote.activateCredential` |
 | 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR, name the IAK as its signer and verify under the IAK (`TpmQuoteVerifier`; see [The signer's name](#the-signers-name)). | `remote.getAttestationQuote` |
 | 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. It must name the IAK as its signer, as in step 4, and the IDevID as the certified object. | none |
-| 6 | If no xkms server is configured by now (see [The settings gate](#the-settings-gate)) and the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate, each with its own profile and both with the one name of step 2 (see [The issued certificates](#the-issued-certificates)). | none |
-| 7 | If there is still no xkms server configured, hand both certificates and the CA bundle back. Then, if there is still no xkms server configured and the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its IDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
+| 6 | If no xkms server is configured by now (see [The settings gate](#the-settings-gate)) and the desktop is still paired on its session, issue the LAK certificate for the IAK and the LDevID certificate for the IDevID key, each with its own profile and both with the one name of step 2 and the same number of days (see [The issued certificates](#the-issued-certificates)). | none |
+| 7 | If there is still no xkms server configured, hand both certificates and the CA bundle back. Then, if there is still no xkms server configured and the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its LDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
 
 Activation (step 3) is what gives the EK certificate meaning: everything else
 in the package is public. The quote (step 4) shows the IAK signs this TPM's
@@ -166,7 +172,7 @@ directory name of the subjectAltName. The hexadecimal digits of `hwSerialNum`
 are upper-case, two for each byte, and the serial number has no leading zero
 byte.
 
-| | IAK | IDevID |
+| | LAK certificate (`TcgIAK`) | LDevID certificate (`TcgIDevID`) |
 |---|-----|--------|
 | Certificate policies, not critical, without qualifiers | 2.23.133.11.1.1 (verified TPM residency), 2.23.133.11.1.3 | 2.23.133.11.1.1 (verified TPM residency), 2.23.133.11.1.2 |
 | Key usage | `digitalSignature` | `digitalSignature` |
@@ -176,6 +182,19 @@ byte.
 nothing else. The name the desktop gives itself appears only in the subject. A
 certificate issued before this form is not rewritten: the desktop keeps its
 pairing, and its next enrollment issues the new form.
+
+Both certificates are valid for the same number of days,
+`TrustedComputingSettingsData.tpmCertificateDays`. The ceremony reads it once,
+before it issues the first one. The default is 365. The user can set another
+whole number of days, and the policy field `phone_tpm_certificate_validity`
+replaces the user's value, whether it is longer or shorter. A policy that cannot
+be read keeps the user's value up to 365 days and lowers a longer one to 365.
+Validity that reaches past the end of the CA certificate that signs is cut to
+that end. There is no setting for a certificate without an end.
+
+A change applies to certificates issued after it. Certificates already issued,
+and the end dates stored for them, stay as they are. A certificate is renewed by
+a new enrollment, which issues both again; there is no renewal protocol.
 
 ### The signer's name
 
