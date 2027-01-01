@@ -1,4 +1,9 @@
-# codeql-template: v1.5 — CodeQL on main, in the merge queue and weekly, never on a pull request.
+# codeql-template: v1.6 — CodeQL on main, in the merge queue and weekly, never on a pull request.
+# v1.6 (2027-01-01): java-kotlin runs with the CodeQL bundle that
+# scripts/tool-pins.sh names by release tag and SHA-256, a nightly build of the
+# CodeQL project: no CodeQL release reads the app's Kotlin version yet.
+# scripts/ci-codeql-bundle.sh checks the sum before the bundle is used. The
+# other languages keep the release the action takes by default.
 # v1.5 (2026-12-31): c-cpp joins the matrix with a manual build of the app's
 # native code. Both manual builds take the Android SDK, the NDK and CMake from
 # the published toolchain image, or from archives checked against
@@ -94,9 +99,18 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
+      # v1.6: goes when a CodeQL release reads the app's Kotlin version.
+      - name: Take the pinned CodeQL bundle
+        id: bundle
+        if: matrix.language == 'java-kotlin'
+        run: |
+          tools=$(scripts/ci-codeql-bundle.sh "$RUNNER_TEMP/codeql-bundle")
+          echo "tools=$tools" >> "$GITHUB_OUTPUT"
+
       - name: Initialize CodeQL
         uses: github/codeql-action/init@9f759ee644a3e7c15c1390abf49868036c00067b # v3.38.3
         with:
+          tools: ${{ steps.bundle.outputs.tools }}   # v1.6: empty is the action's default
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
