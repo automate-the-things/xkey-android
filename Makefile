@@ -1,6 +1,6 @@
 # xKey Android Makefile
 
-.PHONY: help build clean test test-shard unit-shard-weights coverage-merge integration-test install \
+.PHONY: help build clean test test-shard unit-shard-weights coverage-merge integration-test protocol-test webauthn-test install \
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native \
 	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
@@ -40,15 +40,18 @@ GRADLEW ?= ./gradlew
 # image's read-only cache, nothing downloads at run time.
 GRADLE := $(GRADLEW)$(if $(filter true,$(GRADLE_OFFLINE)), --offline)
 # The go-xkey desktop checkout the developer scripts build the conformance probe from.
-GOXKMS ?= $(HOME)/sources/go-xkey
-# A command-line GOXKMS=... is a recursively expanded variable: make would
+# The default is the checkout next to this repository: make runs in the
+# Makefile's own directory (the include above fails anywhere else), and CURDIR
+# is that directory whatever the caller's is (make -C).
+GOXKEY_DIR ?= $(CURDIR)/../go-xkey
+# A command-line GOXKEY_DIR=... is a recursively expanded variable: make would
 # expand any $(...) or $$ in the path before exporting it. Keep it literal.
-ifeq ($(origin GOXKMS),command line)
-override GOXKMS := $(value GOXKMS)
+ifeq ($(origin GOXKEY_DIR),command line)
+override GOXKEY_DIR := $(value GOXKEY_DIR)
 endif
-# Recipes read the checkout path as $$GOXKMS, a quoted shell variable, never as
-# $(GOXKMS) pasted into recipe text: see goxkey-layout.
-export GOXKMS
+# Recipes read the checkout path as $$GOXKEY_DIR, a quoted shell variable, never as
+# $(GOXKEY_DIR) pasted into recipe text: see goxkey-layout.
+export GOXKEY_DIR
 TRIVY ?= trivy
 TOOLS_BIN ?= $(HOME)/.local/bin
 
@@ -109,7 +112,7 @@ help: ## Show this help
 	@echo ""
 	@echo "Usage: make [target]"
 	@echo ""
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(firstword $(MAKEFILE_LIST)) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(firstword $(MAKEFILE_LIST)) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
 	@echo ""
 	@echo "Output:"
 	@echo "  Debug APK: $(DEBUG_APK)"
@@ -298,7 +301,7 @@ ci-android-sdk-test: ## Test that a CI job takes the Android SDK out of the publ
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
 	./scripts/fetch-test.sh
 
-e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both, running each against the default go-xkey checkout and a GOXKMS override, and the setup targets against a stubbed Gradle and adb under -j, with a GOXKMS holding shell syntax, and without a checkout (bash, offline)
+e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both, running each against the go-xkey checkout next to the repository and a GOXKEY_DIR override, the setup targets against a stubbed Gradle and adb under -j, with a GOXKEY_DIR holding shell syntax, and without a checkout, webauthn-backend.sh's go-xkms checkout, and that make help lists every described target (bash, offline)
 	./scripts/e2eprobe-args-test.sh
 
 apt-retry-test: ## Test that every Dockerfile stage running apt-get has build/docker/devcontainer/apt-retries.conf, and that apt-get update with it recovers from HTTP 500s of a loopback stub mirror and still fails on one that always fails (bash, apt-get, java; offline, unprivileged)
@@ -541,11 +544,11 @@ webauthn-test: device-check ## Run the WebAuthn E2E against the go-xkms relying 
 	@echo ""
 	@echo "Stop the backend with: ./scripts/webauthn-backend.sh stop"
 
-# goxkey-layout reads the checkout path from the environment ($$GOXKMS, exported
+# goxkey-layout reads the checkout path from the environment ($$GOXKEY_DIR, exported
 # above) as one quoted shell argument: make never pastes it into recipe text,
 # so a quote, $$(...) or backquote in a directory name stays part of the path.
 goxkey-layout:
-	@./scripts/goxkey-layout.sh "$$GOXKMS"
+	@./scripts/goxkey-layout.sh "$$GOXKEY_DIR"
 
 # e2e-device and e2e-device-usb set up the phone only: they need Gradle and adb,
 # not a desktop checkout, so a probe run from go-xkms/xkey uses them directly.
@@ -581,21 +584,21 @@ e2e-device-usb: install ## Configure a connected test device for a conformance p
 		-e class com.automatethethings.xkey.e2e.NativeUsbSettingEnabler \
 		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
 
-# e2e-setup and e2e-setup-usb are for the probe that builds from $$GOXKMS: the
+# e2e-setup and e2e-setup-usb are for the probe that builds from $$GOXKEY_DIR: the
 # layout check is their only prerequisite and the device setup runs in a
 # sub-make from the recipe, so even under make -j (or -j in MAKEFLAGS) Gradle
 # and adb start only after the check has passed. The printed probe command
-# anchors a relative $$GOXKMS to make's working directory, where the check and
+# anchors a relative $$GOXKEY_DIR to make's working directory, where the check and
 # the argument helper resolved it, so the pasted cd neither reads a leading '-'
 # as an option nor follows CDPATH to another checkout. The anchor is make's
 # physical directory, kept whole (a trailing newline in its name survives),
-# and the cd is -P: a 'link/..' in $$GOXKMS resolves through the filesystem,
+# and the cd is -P: a 'link/..' in $$GOXKEY_DIR resolves through the filesystem,
 # as the check and the helper resolved it, not by dropping 'link'.
 e2e-setup: goxkey-layout ## Configure a connected device/emulator for the go-xkey conformance probe
 	@$(MAKE) --no-print-directory e2e-device
 	@echo ""
 	@echo "Now launch the app and switch BLE on, then run:"
-	@printf '  cd -P %s && go run ./cmd/e2eprobe %s\n' "$$(bash -c 'case $$1 in /*) ;; *) d=$$(pwd -P && printf x) && set -- "$${d%?x}/$$1" ;; esac; printf %q "$$1"' goxkms "$$GOXKMS")" "$$(./scripts/e2eprobe-args.sh "$$GOXKMS" localhost:8444)"
+	@printf '  cd -P %s && go run ./cmd/e2eprobe %s\n' "$$(bash -c 'case $$1 in /*) ;; *) d=$$(pwd -P && printf x) && set -- "$${d%?x}/$$1" ;; esac; printf %q "$$1"' goxkey "$$GOXKEY_DIR")" "$$(./scripts/e2eprobe-args.sh "$$GOXKEY_DIR" localhost:8444)"
 	@echo "Approve the pairing dialog on the device when it appears."
 
 e2e-setup-usb: goxkey-layout ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)
