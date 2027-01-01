@@ -793,7 +793,8 @@
     <string name="cert_filter_all">All</string>
     <string name="cert_filter_tls_server">TLS Server</string>
     <string name="cert_filter_tls_client">TLS Client</string>
-    <string name="cert_filter_idevid">LDevID / LAK</string>
+    <!-- Every certificate stored under this profile: for a key of this phone, and for the identity key and the attestation key of a desktop's TPM -->
+    <string name="cert_filter_idevid">Device Identity or Attestation</string>
     <string name="cert_filter_code_signing">Code Signing</string>
     <string name="cert_filter_email">Email</string>
     <string name="cert_filter_ocsp">OCSP</string>
@@ -805,6 +806,8 @@
     <!-- Certificate Issue Dialog -->
     <string name="cert_issue_title">Issue Certificate</string>
     <string name="cert_issue_profile">Certificate Profile</string>
+    <!-- The device identity profile: a certificate for a new signing key of this phone, never for a key in a desktop's TPM -->
+    <string name="cert_issue_profile_device_identity">Device Identity (key on this phone)</string>
     <string name="cert_issue_subject_cn">Subject Common Name</string>
     <string name="cert_issue_subject_cn_hint">e.g., example.com</string>
     <string name="cert_issue_organization">Organization</string>

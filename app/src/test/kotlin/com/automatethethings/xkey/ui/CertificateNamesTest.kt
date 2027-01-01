@@ -18,12 +18,16 @@ package com.automatethethings.xkey.ui
 import android.app.Activity
 import android.content.Intent
 import android.widget.EditText
+import android.widget.Spinner
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateEntity
+import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.ca.IssuedCertificate
+import com.automatethethings.xkey.ca.TcgDeviceIdentityName
 import com.automatethethings.xkey.ca.subjectName
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.SoftwareTpm
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.storage.KeyPolicyStore
@@ -58,6 +62,9 @@ class CertificateNamesTest : WriteFailureTestBase() {
     /** Every subject the dialog asked the CA to issue. */
     private val issued = CopyOnWriteArrayList<X500Name>()
 
+    /** The profile of each of them. */
+    private val profiles = CopyOnWriteArrayList<CertificateProfile>()
+
     private fun setLazy(screen: Activity, name: String, value: Any) {
         screen.javaClass.getDeclaredField("$name\$delegate").apply { isAccessible = true }.set(screen, lazyOf(value))
     }
@@ -69,6 +76,7 @@ class CertificateNamesTest : WriteFailureTestBase() {
             every { isInitialized() } returns true
             every { createCSR(any(), any()) } returns byteArrayOf(1)
             coEvery { issueCertificate(any(), any(), any(), any()) } answers {
+                profiles += secondArg<CertificateProfile>()
                 issued += thirdArg<X500Name>()
                 IssuedCertificate(byteArrayOf(1), listOf(byteArrayOf(1)), "1", "CN=x", 0, "ab")
             }
@@ -115,15 +123,56 @@ class CertificateNamesTest : WriteFailureTestBase() {
         assertEquals(listOf(BCStyle.CN.id to ""), issue("  ", "  "))
     }
 
+    // --- The names of the profiles ---
+
+    /** The profiles the issue dialog offers, in its words. */
+    private fun profileChoice(): Spinner =
+        views(latestDialog().window!!.decorView).filterIsInstance<Spinner>().single()
+
+    private fun Spinner.choices(): List<String> = (0 until count).map { getItemAtPosition(it).toString() }
+
+    @Test
+    fun `the issue dialog names the device identity of a key of this phone`() {
+        val controller = openForIssuing()
+        call(controller.get(), "showIssueCertificateDialog")
+        val choices = profileChoice().choices()
+        assertTrue("$choices", "Device Identity (key on this phone)" in choices)
+        // Certificates for the keys of a desktop's TPM are not issued here.
+        for (name in listOf("LDevID", "LAK", "Attestation")) {
+            assertTrue("$name is offered: $choices", choices.none { name in it })
+        }
+
+        profileChoice().setSelection(choices.indexOf(text(R.string.cert_issue_profile_device_identity)))
+        confirm()
+        awaitText(controller, text(R.string.cert_issue_success))
+        assertEquals(CertificateProfile.IDevID(validityDays = 365), profiles.single())
+    }
+
+    /** What the filter and the detail screen call the profile, which three kinds of certificates are stored under. */
+    @Test
+    fun `the name of a stored device certificate fits each that is stored under it`() {
+        assertEquals("Device Identity or Attestation", text(R.string.cert_filter_idevid))
+        val tpm = TcgDeviceIdentityName(SoftwareTpm().ekCertificate)
+        for (profile in listOf(
+            CertificateProfile.IDevID(), CertificateProfile.TcgIAK(tpm), CertificateProfile.TcgIDevID(tpm)
+        )) assertEquals("idevid", profile.profileName)
+        storeAcme(profile = "idevid")
+
+        awaitText(open(CertificateManagementActivity::class.java), text(R.string.cert_filter_idevid))
+        val intent = Intent(context, CertificateDetailActivity::class.java)
+            .putExtra(CertificateDetailActivity.EXTRA_SERIAL_NUMBER, "1")
+        awaitText(open(CertificateDetailActivity::class.java, intent), text(R.string.cert_filter_idevid))
+    }
+
     // --- Showing ---
 
     /** Stores a certificate named `Acme, Inc.`, its subject written as an issued one's is. */
-    private fun storeAcme() = runBlocking {
+    private fun storeAcme(profile: String = "tls-server") = runBlocking {
         val subject = X500Principal(subjectName("Acme, Inc.", "Acme").encoded).name
         real.certificateDao().insert(
             CertificateEntity(
                 serialNumber = "1", subjectDN = subject, issuerDN = "CN=ca", notBefore = 0,
-                notAfter = System.currentTimeMillis() + 3_600_000, profile = "tls-server", fingerprint = "ab",
+                notAfter = System.currentTimeMillis() + 3_600_000, profile = profile, fingerprint = "ab",
                 certificatePEM = ""
             )
         )
