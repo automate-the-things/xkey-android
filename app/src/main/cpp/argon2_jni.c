@@ -7,10 +7,14 @@
  *   its memory is given back, on each way out;
  * - argon2_ctx() returns without overwriting or freeing the working memory
  *   when a step after its allocation fails. The callbacks below remember that
- *   memory, so that it is overwritten in each case, and given back unless a
- *   thread failed.
+ *   memory, so that it is overwritten and given back in each case;
+ * - argon2_ctx() returns at the first thread that cannot be joined, without
+ *   waiting for the others, which still use that memory and its stack. The
+ *   functions between it and its threads below let it return only when every
+ *   thread has ended.
  */
 #include <jni.h>
+#include <pthread.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -18,6 +22,7 @@
 #include <sys/mman.h>
 
 #include "argon2.h"
+#include "argon2/src/thread.h"
 
 /* The costs and the hash length of PinHasher
  * (app/src/main/kotlin/com/automatethethings/xkey/pin/PinHasher.kt). A stored
@@ -54,6 +59,85 @@ static __attribute__((noinline)) void wipe_stack(void) {
     wipe(used, sizeof used);
 }
 
+/* The threads that argon2_ctx() has started and that still compute.
+ * PinHasher.derive calls this library inside its lock, one hash at a time, so
+ * one count for the process is enough. Were there two calls at once, one whose
+ * join fails would wait for the threads of both. */
+static pthread_mutex_t workers_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t workers_ended = PTHREAD_COND_INITIALIZER;
+static unsigned workers;
+
+/* What a thread runs: one function of core.c, the same for every thread. It is
+ * kept here, so that a thread needs no argument but the library's own, which
+ * lives until argon2_ctx() returns. */
+static argon2_thread_func_t worker_function;
+
+static void worker_has_ended(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&workers_lock);
+    if (--workers == 0) {
+        pthread_cond_broadcast(&workers_ended);
+    }
+    pthread_mutex_unlock(&workers_lock);
+}
+
+/* The function of core.c does not return: it ends the thread with
+ * pthread_exit(), which runs the cleanup handler. */
+static void *run_worker(void *args) {
+    argon2_thread_func_t function;
+
+    pthread_mutex_lock(&workers_lock);
+    function = worker_function;
+    pthread_mutex_unlock(&workers_lock);
+    pthread_cleanup_push(worker_has_ended, NULL);
+    function(args);
+    pthread_cleanup_pop(1);
+    return NULL;
+}
+
+/* The linker (--wrap, CMakeLists.txt) leads the library's calls of
+ * argon2_thread_create() and argon2_thread_join() to the __wrap_ functions, and
+ * the __real_ names to the functions of thread.c. Without that option the
+ * library does not link. */
+int __real_argon2_thread_create(argon2_thread_handle_t *handle,
+                                argon2_thread_func_t func, void *args);
+int __real_argon2_thread_join(argon2_thread_handle_t handle);
+int __wrap_argon2_thread_create(argon2_thread_handle_t *handle,
+                                argon2_thread_func_t func, void *args);
+int __wrap_argon2_thread_join(argon2_thread_handle_t handle);
+
+int __wrap_argon2_thread_create(argon2_thread_handle_t *handle,
+                                argon2_thread_func_t func, void *args) {
+    int result;
+
+    pthread_mutex_lock(&workers_lock);
+    worker_function = func;
+    workers++;
+    pthread_mutex_unlock(&workers_lock);
+    result = __real_argon2_thread_create(handle, run_worker, args);
+    if (result != 0) {
+        worker_has_ended(NULL);
+    }
+    return result;
+}
+
+/* After an error argon2_ctx() frees what its threads use and returns, so the
+ * error is reported only when none of them computes any more. This wait has no
+ * time limit: a thread only computes, so it ends, and to return before it has
+ * is what must not happen. */
+int __wrap_argon2_thread_join(argon2_thread_handle_t handle) {
+    int result = __real_argon2_thread_join(handle);
+
+    if (result != 0) {
+        pthread_mutex_lock(&workers_lock);
+        while (workers != 0) {
+            pthread_cond_wait(&workers_ended, &workers_lock);
+        }
+        pthread_mutex_unlock(&workers_lock);
+    }
+    return result;
+}
+
 /* mmap() and not malloc(): munmap() gives the memory back to the system at
  * once. argon2_ctx() reads the answer from *memory, not from the result. */
 static int allocate_working_memory(uint8_t **memory, size_t length) {
@@ -71,7 +155,7 @@ static int allocate_working_memory(uint8_t **memory, size_t length) {
 }
 
 /* argon2_ctx() has overwritten the memory when it calls this. The memory is
- * given back in release_working_memory(), which knows the answer. */
+ * given back in release_working_memory(), on every way out. */
 static void free_working_memory(uint8_t *memory, size_t length) {
     (void)memory;
     (void)length;
@@ -79,20 +163,15 @@ static void free_working_memory(uint8_t *memory, size_t length) {
 }
 
 /* Overwrites the working memory, if argon2_ctx() has not, and gives it back.
- * ARGON2_THREAD_FAIL does not tell whether every thread that was started has
- * ended, and one that has not would write to memory that is no longer there.
- * So after this answer the memory stays mapped until the process ends. The app
- * makes no further call then (NativeArgon2.kt), so it happens at most once. */
-static void release_working_memory(int result) {
+ * No thread uses it any more, whatever argon2_ctx() answered. */
+static void release_working_memory(void) {
     if (working_memory == NULL) {
         return;
     }
     if (!working_memory_overwritten) {
         wipe(working_memory, working_memory_length);
     }
-    if (result != ARGON2_THREAD_FAIL) {
-        munmap(working_memory, working_memory_length);
-    }
+    munmap(working_memory, working_memory_length);
     working_memory = NULL;
     working_memory_length = 0;
 }
@@ -119,7 +198,7 @@ static int argon2id(uint8_t *input, uint32_t input_length, uint8_t *salt,
     context.flags = ARGON2_DEFAULT_FLAGS;
 
     result = argon2_ctx(&context, Argon2_id);
-    release_working_memory(result);
+    release_working_memory();
     wipe_stack();
     return result;
 }
