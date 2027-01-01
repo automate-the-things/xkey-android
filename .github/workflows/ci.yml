@@ -1530,7 +1530,7 @@ jobs:
           BEFORE: ${{ github.event.before }}        # v1.87.0
           PUSH_SHA: ${{ github.sha }}               # v1.87.0
           READ_TOKEN: ${{ github.token }}           # v1.87.0: contents: read, for the one fetch below
-          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/(release-(check|version|bundle-verify)|sbom-check|tool-pins)\.sh|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|build/docker/devcontainer/Dockerfile)$'
+          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/(release-(check|version|bundle-verify)|sbom-check|tool-pins)\.sh|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|app/src/main/cpp/.*|build/docker/devcontainer/Dockerfile)$'
         run: |
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
@@ -1647,9 +1647,10 @@ jobs:
           # (from the group's base to its head), whose diff touches the
           # release workflows, the Makefile, release-check, release-version,
           # release-bundle-verify, sbom-check, the tool pins (bundletool), the
-          # Gradle build or the toolchain Dockerfile runs make release-check
-          # and make sbom in the build job. An unreadable or empty diff runs
-          # them too. Every other event leaves it false.
+          # Gradle build, the native source (app/src/main/cpp) or the toolchain
+          # Dockerfile runs make release-check and make sbom in the build job.
+          # An unreadable or empty diff runs them too. Every other event leaves
+          # it false.
           release_paths=false release_range=
           case "$EVENT" in
             pull_request) release_range="$BASE...$HEAD" ;;

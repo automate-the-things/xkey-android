@@ -26,6 +26,16 @@ ANDROID_PLATFORM_SHA256=840b23e827f96e64aea4c89a1194aac3dc5f6bad37edb231c5c795d8
 ANDROID_BUILD_TOOLS=36.0.0
 ANDROID_BUILD_TOOLS_ARCHIVE=build-tools_r36_linux.zip
 ANDROID_BUILD_TOOLS_SHA256=5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b
+# The NDK and CMake for app/src/main/cpp, the newest stable ones of the
+# repository list above. That list gives a SHA-1; each SHA-256 here is of the
+# archive whose size and SHA-1 matched it. gradle/libs.versions.toml names the
+# same versions (`make tools-check-native`).
+ANDROID_NDK=30.0.16248370
+ANDROID_NDK_ARCHIVE=android-ndk-r30-linux.zip
+ANDROID_NDK_SHA256=753611f410d002cfcd3f3dc2ef49aad532089d3180b436c060a90bf0fcb64df2
+ANDROID_CMAKE=4.4.5
+ANDROID_CMAKE_ARCHIVE=cmake-4.4.5-linux.zip
+ANDROID_CMAKE_SHA256=c18fde67bf408fe2c2e8f83f12d00c6936d4319d5a3bdde27f3c72152e3d0c90
 
 # bundletool, `make release-check` and the release run validate the App Bundle
 # with it (https://github.com/google/bundletool/releases, bundletool-all-<v>.jar).

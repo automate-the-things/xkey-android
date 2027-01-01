@@ -105,7 +105,7 @@ class BrowserAllowlistMatchTest {
      */
     @Test
     fun `no test replaces the caller or the library's answer about it`() {
-        val sources = listOf("src/test/kotlin", "src/androidTest/kotlin").flatMap { root ->
+        val sources = listOf("src/test/kotlin", "src/androidTest/kotlin", "src/sharedTest/kotlin").flatMap { root ->
             File(root).walkTopDown().filter { it.isFile && it.extension == "kt" }.toList()
         }.associate { it.invariantSeparatorsPath to it.readText() }
         val guard = CallerReplacementGuard(sources.values)
@@ -148,6 +148,12 @@ class BrowserAllowlistMatchTest {
             "private fun real(): CallingAppInfo = make()\nval caller = sp~yk(real())",
             "val caller = sp~yk(request.callingAppInfo)",
             "val real = Callers.listed(ORIGIN)\nmoc~kkObject(real)",
+            "val real = request.callingAppInfo\nval caller = sp~yk(real)",
+            "val real = request?.callingAppInfo\nval caller = sp~yk(real!!)",
+            "val real = request.callingAppInfo!!\nval caller = sp~yk(real)",
+            "val real = request.callingAppInfo\nmoc~kkObject(real)",
+            "val first = request.callingAppInfo\nval second = first\nval caller = sp~yk(second)",
+            "val first = Callers.listed(ORIGIN)\nvar second = first\nval caller = sp~yk(objToCopy = second)",
         )
         val allowed = listOf(
             "val caller = CallingAppInfo(name, signingInfo, ORIGIN)",
@@ -157,6 +163,9 @@ class BrowserAllowlistMatchTest {
             "eve~ry { signingInfo.apkContentsSigners } returns arrayOf(signature)",
             "val caller = Callers.listed(ORIGIN)\nval handler = sp~yk(CreateCredentialHandler(context))",
             "val caller = Callers.listed(ORIGIN)\nval signingInfo = sp~yk(caller.signingInfo)",
+            "val caller = Callers.listed(ORIGIN)\nval info = caller.signingInfo\nval spied = sp~yk(info)",
+            "val info = request?.callingAppInfo?.signingInfo\nval spied = sp~yk(info)",
+            "val real = request.callingAppInfo\nval name = real.packageName\nval spied = sp~yk(name)",
             "moc~kkObject(BrowserAllowlist)",
         )
 
@@ -174,6 +183,8 @@ class BrowserAllowlistMatchTest {
      * reads text, not types: a spied value counts as a caller when it is
      * built on the spot, comes from a function that one of [sources] declares
      * to return a caller, or has a name that the same text gives to a caller.
+     * A local assigned from such a value is one too, however many locals the
+     * caller passes through; a local that holds a caller's property is not.
      */
     private class CallerReplacementGuard(sources: Collection<String>) {
         private val type = """(?:\w+\.)*CallingAppInfo\b"""
@@ -205,9 +216,19 @@ class BrowserAllowlistMatchTest {
             if (!Regex(spy).containsMatchIn(text)) return false
             val typed = Regex("""\b(\w+)\s*(?:\(\s*\))?\s*:\s*$type""").findAll(text)
             val assigned = Regex("""\b(?:val|var)\s+(\w+)\s*=\s*$call""").findAll(text)
-            val names = (typed + assigned).map { it.groupValues[1] }.toSet() + "callingAppInfo"
-            val value = """(?:\w+[?!]*\.)*(?:${names.joinToString("|")})\b(?!\s*[?!]*\.)"""
-            return Regex("""$spy(?:$call|$value)""").containsMatchIn(text)
+            val given = (typed + assigned).map { it.groupValues[1] }.toSet() + "callingAppInfo"
+            return Regex("""$spy(?:$call|${valueOf(withLocals(text, given))})""").containsMatchIn(text)
+        }
+
+        /** One of [names] itself, by any path to it, and not a property read from it. */
+        private fun valueOf(names: Set<String>) =
+            """(?:\w+[?!]*\.)*(?:${names.joinToString("|")})\b(?!\s*[?!]*\.)"""
+
+        /** [names] and every local that [text] assigns from one of them, also through other locals. */
+        private tailrec fun withLocals(text: String, names: Set<String>): Set<String> {
+            val locals = Regex("""\b(?:val|var)\s+(\w+)\s*=\s*${valueOf(names)}""").findAll(text)
+            val all = names + locals.map { it.groupValues[1] }
+            return if (all == names) names else withLocals(text, all)
         }
     }
 

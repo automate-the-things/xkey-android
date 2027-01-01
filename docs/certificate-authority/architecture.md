@@ -1,8 +1,7 @@
 # Certificate authority architecture
 
-> **Status: REFERENCE** · Scope: the phone's local X.509 and SSH certificate authority: keys, issuance, storage and screens · Last verified: 2026-12-23
-> This page describes the phone's local X.509 certificate authority: its keys,
-> what it issues, where certificates are stored, and the screens that drive it.
+> **Status: REFERENCE** · Scope: the phone's local X.509 and SSH certificate authority: keys, issuance, storage and screens · Last verified: 2026-12-28
+> This page describes the phone's local certificate authority: its keys, what it issues, where certificates are stored, and the screens that drive it.
 > Validity and revocation rules are in [engineering.md](engineering.md).
 
 Short source paths on this page are relative to
@@ -30,9 +29,15 @@ DER in the SharedPreferences file `xkey_ca`. When the `AndroidCA` has a
 `CertificateDao`, each is also written to the `certificates` table with
 profile `ca-root` or `ca-intermediate`.
 
-`reset()` deletes both Keystore entries and then the stored CA certificates.
-If a key cannot be deleted it throws `KeyDeletionException` and keeps the
-stored certificates. Rows in the `certificates` table stay.
+SSH certificates are signed with a third key, `xkey_ssh_ca` (see
+[SSH certificates](#ssh-certificates)).
+
+`reset()` deletes `xkey_ssh_ca` with its record first, then the root and the
+intermediate Keystore entry, and then the stored CA certificates. If the key
+that signs SSH certificates or its record cannot be removed, nothing of the
+X.509 CA is touched. If any of the keys or the record cannot be removed it throws
+`KeyDeletionException` and keeps the stored certificates, and it can be run
+again. Rows in the `certificates` table stay.
 
 ## Who uses it
 
@@ -114,10 +119,88 @@ screens and the enrollment flow above.
 
 ## SSH certificates
 
-`ca/SSHCertificateAuthority.kt` builds OpenSSH user and host certificates,
-signed with the intermediate key by default. The default validity is 365 days
-for a user certificate and 730 days for a host certificate. No screen, RPC or
-service calls it.
+`ca/SSHCertificateAuthority.kt` builds OpenSSH user and host certificates. The
+default validity is 365 days for a user certificate and 730 days for a host
+certificate. No screen, RPC or service calls it.
+
+By default it signs with a key of its own, never with a key of the X.509 CA, so
+the form of that CA does not matter to it:
+
+| Keystore alias | Key | Made |
+|----------------|-----|------|
+| `xkey_ssh_ca` | EC P-256, SHA256withECDSA, no user authentication | On first use, in StrongBox, or in the TEE when StrongBox cannot make it |
+
+There is one lock for this key in the process. An issuance holds it from the
+lookup of the key until the certificate is signed, and a reset holds it while it
+removes the key. So two first uses at the same time make one key, and no reset
+removes the key of a certificate that is being made. A caller can name another
+Keystore alias, which must exist: only `xkey_ssh_ca` is ever made here, and
+signing with another alias does not take the lock.
+
+The app keeps a record of the key in the file `xkey_ssh_ca` in the directory for
+files that no backup holds (`noBackupFilesDir`). It is `making` from before the
+generation, `ready`, with the public key, once the key has passed every check,
+and `removing` from before a reset deletes the key. A new record is written to a
+file of its own, synced, and moved over the old one in one step, so a write that
+ends halfway leaves the old record. Then the directory is synced, as it is after
+a record is removed, so the change stays after a power loss. A sync that fails
+is an error: the issuance or the reset fails, and the next one goes on from what
+the record says. An issuance that finds `ready` syncs the directory before it
+signs, because the process that stored the record may have ended before its
+sync. So nothing is signed before the `ready` record is on the disk.
+
+A link under the name of the record is not followed and is no record. The record
+and the Keystore entry together decide what an issuance does:
+
+| Record | Keystore entry | What an issuance does |
+|--------|----------------|-----------------------|
+| Nothing under the name | absent | Makes the key |
+| Nothing under the name | An EC key on P-256 with its certificate, in hardware | Takes the key as it is and stores `ready` |
+| Nothing under the name | Anything else, also a key on another curve or an RSA key | Fails; nothing is made or deleted |
+| `making` | Any | Removes the entry, which has signed nothing, and makes the key again |
+| `removing` | Any | Finishes the removal a reset has begun, and makes a new key |
+| `ready` | The key with the stored public key, in hardware | Signs |
+| `ready` | Anything else, also an entry that is reported absent | Fails; nothing is made or deleted |
+| Anything else: a link, also one whose target is missing, or a file that cannot be read, is empty or cut short, or says something else | Any | Fails; nothing is made or deleted |
+
+So a key that has signed is never replaced by an issuance on its own. Only a
+reset of the authority removes it, whatever the record says, and the next
+issuance after the reset makes a new one. When the Keystore refuses to delete
+the key, the reset fails and a `ready` record is put back, without asking the
+Keystore whether the key is still there: the key goes on signing until a reset
+succeeds. If the key is gone all the same, an issuance reports it as missing
+until a reset has cleared the record.
+
+The key is used only when its `KeyInfo` says that it is in the TEE or in
+StrongBox. A key in software is refused, and so is one whose level cannot be
+read. When the key was just made, it is deleted.
+
+The enterprise policy is asked through `EnterprisePolicyGate`: before the key is
+made, as an ES256 key that cannot be exported, again before the TEE is tried in
+place of StrongBox, and once more when the key was made, before its record says
+`ready`: for the algorithm and for the level the key really has, under the
+policy of that moment. A refusal, or a policy that cannot be read, leaves no key
+and no record, and a later issuance asks again.
+
+`xkey_ssh_ca` is one of the app's internal aliases (`INTERNAL_ALIASES` in
+`crypto/KeystoreAeadCipher.kt`): it is not listed as a user key, a sync does
+not take it into the key store, and it is not deleted as a user key. `reset()`
+of `AndroidCA` deletes it.
+
+In the certificate, the options `force-command` and `source-address` always
+carry a string, for `force-command` also when its value is empty. The flags of
+OpenSSH (`permit-X11-forwarding`, `permit-agent-forwarding`,
+`permit-port-forwarding`, `permit-pty`, `permit-user-rc`, `no-touch-required`
+and `verify-required`) carry no data, and one with a value is refused before
+anything is signed. An option of any other name carries its value, or no data
+when it has none. A `source-address` that is empty, or whose list has
+an empty entry, is refused before anything is signed: sshd rejects a certificate
+with such a list.
+
+The result, `IssuedSSHCertificate`, names the class of the signature on the
+certificate: `algorithmClass` is `CLASSICAL`, taken from
+`FormatAlgorithm.SSH_ECDSA_P256`, and `algorithmClassLabel` is its text,
+"Classical".
 
 ## Storage
 
@@ -165,8 +248,16 @@ Unit tests in `app/src/test/kotlin/com/automatethethings/xkey/ca/`, among
 them `CertificateValidityTest`, `AndroidCAIssuanceValidityTest`,
 `AndroidCARevocationTest`, `AndroidCAResetFailureTest`,
 `AndroidCACertificateStoreTest` and `CertificateProfileTest`.
+`SSHCertificateClassTest` covers the class of an SSH certificate and the key
+`xkey_ssh_ca`: its lock, its record, its security level, the enterprise policy
+and the reset. `SSHCertificateOpenSshTest` gives issued certificates to
+`ssh-keygen -L`; it needs the OpenSSH client, which the integration image has,
+and fails where that program is missing.
 
 Instrumented tests in
 `app/src/androidTest/kotlin/com/automatethethings/xkey/ca/`: `AndroidCATest`,
-`AndroidCAUninitializedTest`, `CertificateDaoTest` and
-`SSHCertificateAuthorityTest`.
+`AndroidCAUninitializedTest`, `CertificateDaoTest`, `TcgEnrollmentIssuerTest` and
+`SSHCertificateAuthorityTest`. They give the authorities names of their own for
+the keys, the record and the stored certificates, through internal constructor
+parameters whose defaults are the names on this page, so they leave the app's own
+CA alone.

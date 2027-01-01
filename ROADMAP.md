@@ -60,10 +60,10 @@ The sections below follow the status of each feature in [docs/SPEC.md](docs/SPEC
 - **usb-desktop-scheme** — Tests pin the names and errors of the store methods over USB and the accessory identity the phone accepts; the desktop's `usb://` scheme is [go-xkey issue 123](https://github.com/automate-the-things/go-xkey/issues/123) — [#445](../../issues/445) — done
 - **usb-host-probe** — The `make` targets that set up the phone for the desktop probe's USB mode, whose side is [go-xkey issue 122](https://github.com/automate-the-things/go-xkey/issues/122) — [#443](../../issues/443) — done
 - **oidc-dpop-signer** — A test pins the phone's `local.sign` contract that a generic DPoP signer relies on; the desktop side is [go-xkey issue 124](https://github.com/automate-the-things/go-xkey/issues/124) — [#452](../../issues/452) — done
+- **user-verification** — Biometric authentication mode, user-verification policy and session duration — [#732](../../issues/732) — done
 
 ## Now
 
-- **user-verification** — Biometric authentication mode, user-verification policy and session duration; corrections to the session duration are left — [v0.1.12-alpha](../../releases/tag/v0.1.12-alpha), [#732](../../issues/732) — open
 - **signed-policy-envelope** — The policy file becomes a JWS (RFC 7515), signed in the class policy selects (hybrid by default, as one composite signature), which replaces the envelope parser and the canonicalizer; the desktop side is [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40) — [#695](https://github.com/automate-the-things/xkey-android/issues/695) — open
 - **enterprise-policy-store** — Verifies the signed policy, pins its key, refuses a lower serial and applies the locks ([#448](../../issues/448)); the list of retired keys, which no managed configuration brings back, and the check of a first key against the managed one are left — [#951](../../issues/951) — open
 - **policy-desktop-push** — A paired desktop pushes the signed policy with `local.setPolicy` ([#450](../../issues/450)); the question on the phone that shows the fingerprint of a first key is left — [#951](../../issues/951) — open

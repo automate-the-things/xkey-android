@@ -2,10 +2,10 @@
 
 .PHONY: help build clean test test-shard unit-shard-weights coverage-merge integration-test install \
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
-	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
+	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native \
 	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test store-graphics test-pkgs-test tlsproof
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test argon2-reference-kat store-graphics test-pkgs-test tlsproof
 
 .DEFAULT_GOAL := help
 
@@ -129,8 +129,10 @@ tlsproof: ## Build the TLS proof test app (tlsproof/README.md), never part of a 
 # so the target fails: the script exits 1 when the release guard refuses the
 # build with its own message and left no release artifact it should have
 # refused (make reports Error 1), 2 with GUARD BROKEN when it does not (Error 2).
-release-check: ## Build a release APK and App Bundle signed with a throwaway key; verify the signer (apksigner, jarsigner), bundletool validate and the bundle's versionCode
+# Then scripts/native-lib-check.sh looks at the native library in the APK.
+release-check: ## Build a release APK and App Bundle signed with a throwaway key; verify the signer (apksigner, jarsigner), bundletool validate, the bundle's versionCode and the native library
 	GRADLE="$(GRADLE)" ./scripts/release-check.sh
+	scripts/native-lib-check.sh app/build/outputs/apk/release/app-release.apk
 
 # build/docker/ is tracked source (the devcontainer image), so the root build/
 # is emptied around it, never removed. Gradle's clean is app:clean and
@@ -224,7 +226,14 @@ lint: android-lint ## Android lint on the debug variant (the repository's own ga
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals
+lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test argon2-reference-kat ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals + the Argon2 source against its known answers
+
+# The Argon2 reference implementation of app/src/main/cpp, compiled for this
+# host with gcc: SHA256SUMS, the pin and passphrase records of
+# app/src/test/resources/argon2-kat/vectors.json, and the JNI function, called
+# by a host JVM and with memory and threads that cannot be had.
+argon2-reference-kat: ## Compile the app's Argon2 C source for this host and check it against the known answers (needs gcc, jq and a JDK)
+	scripts/argon2-kat/reference-kat.sh
 
 android-lint: ## Android lint on the debug variant (abortOnError, see app/build.gradle.kts)
 	$(GRADLE) lintDebug
@@ -317,7 +326,7 @@ install-tools: ## Install the pinned, checksum-verified trivy into $(TOOLS_BIN)
 	./scripts/install-trivy.sh $(TOOLS_BIN)
 
 # The tool check fails closed when a tool is missing or off its pin.
-tools-check: tools-check-trivy tools-check-actionlint tools-check-gradle ## Fail when a pinned tool is missing or off its pin
+tools-check: tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native ## Fail when a pinned tool is missing or off its pin
 
 tools-check-trivy:
 	@$(TRIVY) --version 2>/dev/null | grep -qx "Version: $(TRIVY_VERSION)" \
@@ -335,6 +344,14 @@ tools-check-gradle:
 	@v=$$($(GRADLE) --version 2>/dev/null | awk '$$1 == "Gradle" { print $$2; exit }'); \
 		[ -n "$$v" ] || { echo "$(GRADLE) --version failed: no Gradle to run the gates"; exit 1; }; \
 		[ "$$v" = "$(GRADLE_VERSION)" ] || { echo "$(GRADLE) is Gradle $$v, not GRADLE_VERSION=$(GRADLE_VERSION) (scripts/tool-pins.sh)"; exit 1; }
+
+# Gradle takes the NDK and CMake versions from the version catalog, the image
+# installs those of scripts/tool-pins.sh: both must name the same ones.
+tools-check-native:
+	@grep -qxF 'ndk = "$(ANDROID_NDK)"' gradle/libs.versions.toml \
+		|| { echo "gradle/libs.versions.toml is not on ANDROID_NDK=$(ANDROID_NDK) (scripts/tool-pins.sh)"; exit 1; }
+	@grep -qxF 'cmake = "$(ANDROID_CMAKE)"' gradle/libs.versions.toml \
+		|| { echo "gradle/libs.versions.toml is not on ANDROID_CMAKE=$(ANDROID_CMAKE) (scripts/tool-pins.sh)"; exit 1; }
 
 # Fail on a library behind a release older than 7 days, report a younger one. The one stage that needs the network: it runs
 # Gradle without --offline. Exemptions: scripts/deps-check-exempt.txt.

@@ -348,7 +348,7 @@ class RequestHandler private constructor(
         private const val METHOD_PING = "ping"
         private const val METHOD_LIST_KEYS = "listKeys"
 
-        // Default session duration for PER_SESSION mode (5 minutes)
+        // Longest use window of a key made in PER_SESSION mode (5 minutes)
         private const val DEFAULT_SESSION_DURATION_SECONDS = 300
 
         /** Android Key Attestation extension OID. */
@@ -454,6 +454,20 @@ class RequestHandler private constructor(
      */
     @Volatile
     private var currentSettings: BiometricSettingsData = BiometricSettingsData()
+
+    /**
+     * Held while settings are replaced ([updateSettings]) and while a prompt is
+     * recorded ([recordPrompt]), so each sees the other as one step. Never held
+     * over a suspending call.
+     */
+    private val settingsLock = Any()
+
+    /**
+     * Counts the changes of the mode and of the verification policy, so that an
+     * approval asked for before such a change is told from one asked for after
+     * it, even when the mode is the same again. Guarded by [settingsLock].
+     */
+    private var sessionRuleChanges = 0L
 
     /**
      * When this handler last checked the user for each software key's use, by
@@ -630,13 +644,62 @@ class RequestHandler private constructor(
      *
      * This should be called whenever the user changes their biometric preferences
      * in the settings UI. The new settings take effect immediately for subsequent
-     * operations.
+     * operations. A PER_SESSION approval that has run out under the settings
+     * so far stays run out under the new ones, and a prompt that is open while
+     * the mode or the verification policy changes approves no session.
      *
      * @param settings The new biometric settings to apply.
      */
     fun updateSettings(settings: BiometricSettingsData) {
-        currentSettings = settings
+        synchronized(settingsLock) {
+            val before = currentSettings
+            if (settings.authMode != before.authMode || settings.uvPolicy != before.uvPolicy) sessionRuleChanges++
+            sessionAuthManager?.dropEndedSessions(before)
+            currentSettings = settings
+        }
         Log.d(TAG, "Settings updated: uvPolicy=${settings.uvPolicy}, authMode=${settings.authMode}")
+    }
+
+    /**
+     * What a prompt about to be shown may approve: the [connection] its request
+     * came on and the PER_SESSION [rules] in force before it, or null when no
+     * session approval counted.
+     */
+    private class PromptSession(val connection: String, val rules: Long?)
+
+    /**
+     * The [PromptSession] for [recordPrompt]. Read before the prompt, since the
+     * owner approves what is in force when they are asked.
+     */
+    private suspend fun sessionBeforePrompt(): PromptSession {
+        val connection = requestSessionId()
+        return synchronized(settingsLock) {
+            val inSession = currentSettings.uvPolicy == UserVerificationPolicy.REQUIRED &&
+                currentSettings.authMode == BiometricAuthMode.PER_SESSION
+            PromptSession(connection, if (inSession) sessionRuleChanges else null)
+        }
+    }
+
+    /**
+     * Records a completed prompt; the only place that does
+     * (UserVerifiedEvidenceChokePointTest).
+     *
+     * The prompt approves its connection only when the mode was PER_SESSION
+     * before it was shown and neither the mode nor the verification policy has
+     * changed since. [session] is the [sessionBeforePrompt] of that moment. The
+     * time of the prompt is kept in every mode, unless [opensTimeWindow] is
+     * false: a key generation counts for its session only.
+     */
+    private fun recordPrompt(session: PromptSession, opensTimeWindow: Boolean = true) {
+        val sessions = sessionAuthManager ?: return
+        synchronized(settingsLock) {
+            val approves = session.rules == sessionRuleChanges
+            when {
+                approves && opensTimeWindow -> sessions.recordAuthentication(session.connection)
+                approves -> sessions.approveSession(session.connection)
+                opensTimeWindow -> sessions.recordVerification()
+            }
+        }
     }
 
     /**
@@ -1097,7 +1160,7 @@ class RequestHandler private constructor(
      * - UV DISABLED: Key does not require authentication (authDurationSeconds = -1)
      * - PER_OPERATION: Require authentication for every use (authDurationSeconds = 0)
      * - TIME_WINDOW: Use configured time window duration
-     * - PER_SESSION: Use default session duration (5 minutes)
+     * - PER_SESSION: Use 5 minutes, or the session length when that is shorter
      */
     private suspend fun handleGenerateKey(request: Request): Response = withContext(Dispatchers.Main) {
         val params = request.params
@@ -1131,8 +1194,6 @@ class RequestHandler private constructor(
         try {
             settleOwedDeletion(generateParams.credentialId)
             if (keystoreManager.userKeyIdInUse(generateParams.credentialId)) throw credentialExists()
-            // Determine authentication duration based on settings
-            val authDurationSeconds = calculateAuthDuration(currentSettings)
             approveRegistration(generateParams)
             keyIds.withKeyLock(reservation) {
                 // In the store's serialisation of the id's material, as
@@ -1144,7 +1205,9 @@ class RequestHandler private constructor(
                     if (keystoreManager.userKeyIdInUse(generateParams.credentialId)) {
                         throw credentialExists()
                     }
-                    createCredential(request, generateParams, authDurationSeconds, held)
+                    withKeyWindow { authDurationSeconds ->
+                        createCredential(request, generateParams, authDurationSeconds, held)
+                    }
                 }
             }
         } finally {
@@ -1155,11 +1218,15 @@ class RequestHandler private constructor(
     private fun credentialExists() =
         ProtocolException("Credential already exists", errorCode = ErrorCodes.INVALID_PARAMS)
 
-    /** Asks the owner to approve a `generateKey` registration when verification applies. */
+    /**
+     * Asks the owner to approve a `generateKey` registration when verification
+     * applies. In the mode PER_SESSION the approval counts for the connection.
+     */
     private suspend fun approveRegistration(generateParams: GenerateKeyParams) {
         // If user verification required (not DISABLED), prompt for biometric BEFORE generating the key
         // This ensures user explicitly approves credential creation
         if (generateParams.requireUserVerification && currentSettings.uvPolicy != UserVerificationPolicy.DISABLED) {
+            val session = sessionBeforePrompt()
             // Try BiometricActivityLauncher first (for service context)
             if (biometricLauncher != null) {
                 // On a locked phone the notification opens this same prompt;
@@ -1188,6 +1255,9 @@ class RequestHandler private constructor(
                     subtitle = "Verify your identity to create a new passkey"
                 )
             }
+            // The prompt returned, so the user was verified on this connection.
+            // It approves the session only: it does not open the time window.
+            recordPrompt(session, opensTimeWindow = false)
         }
     }
 
@@ -1360,6 +1430,7 @@ class RequestHandler private constructor(
         // On a locked phone the notification opens the launcher's own prompt
         // (OwnNotifications), so its result completes this request.
         val notice = OwnNotifications(operationType = "sign", rpName = null)
+        val session = sessionBeforePrompt()
 
         try {
             // Check if we're in PER_OPERATION mode (requires crypto-bound biometric every time)
@@ -1394,7 +1465,7 @@ class RequestHandler private constructor(
                     ) { requirePasskeyUse(signParams.credentialId, peer) }
 
                     // Record successful authentication for session tracking
-                    sessionAuthManager?.recordAuthentication(requestSessionId())
+                    recordPrompt(session)
 
                     val signatureBase64 = Base64.getEncoder().encodeToString(signature)
                     val result = SignResult(
@@ -1464,7 +1535,7 @@ class RequestHandler private constructor(
                     )
 
                     // Record successful authentication for session tracking
-                    sessionAuthManager?.recordAuthentication(requestSessionId())
+                    recordPrompt(session)
 
                     // Now sign within the fresh auth window
                     Log.d(TAG, "Biometric succeeded, signing within auth window")
@@ -1558,7 +1629,7 @@ class RequestHandler private constructor(
             }
 
             // Only a prompt this request completed is an authentication to record.
-            if (prompted) sessionAuthManager?.recordAuthentication(requestSessionId())
+            if (prompted) recordPrompt(session)
 
             val signatureBase64 = Base64.getEncoder().encodeToString(signature)
             val result = SignResult(
@@ -1729,7 +1800,10 @@ class RequestHandler private constructor(
                 when (settings.authMode) {
                     BiometricAuthMode.PER_OPERATION -> 0
                     BiometricAuthMode.TIME_WINDOW -> settings.effectiveTimeWindowSeconds
-                    BiometricAuthMode.PER_SESSION -> DEFAULT_SESSION_DURATION_SECONDS
+                    BiometricAuthMode.PER_SESSION -> minOf(
+                        DEFAULT_SESSION_DURATION_SECONDS,
+                        settings.effectiveSessionLengthSeconds ?: DEFAULT_SESSION_DURATION_SECONDS
+                    )
                 }
             }
         }
@@ -2105,8 +2179,8 @@ class RequestHandler private constructor(
             if (keystoreManager.userKeyIdInUse(keyId)) {
                 throw ProtocolException("Key already exists: $keyId", errorCode = ErrorCodes.KEY_EXISTS)
             }
-            val authDurationSeconds = calculateAuthDuration(currentSettings)
-            refusePerOperationCipherKey(genParams, algorithmName, authDurationSeconds)
+            // Refused here before the prompt, and again once it is answered.
+            refusePerOperationCipherKey(genParams, algorithmName, calculateAuthDuration(currentSettings))
             approveLocalKeyGeneration(genParams)
             // The approval waited: recheck under the id's lock, since every
             // generator replaces an existing alias, destroying that key.
@@ -2128,7 +2202,10 @@ class RequestHandler private constructor(
                             )
                         }
                         refuseExistingKey(keyId)
-                        createLocalKey(request, genParams, algorithmName, authDurationSeconds, held)
+                        withKeyWindow { authDurationSeconds ->
+                            refusePerOperationCipherKey(genParams, algorithmName, authDurationSeconds)
+                            createLocalKey(request, genParams, algorithmName, authDurationSeconds, held)
+                        }
                     }
                 }
             }
@@ -2136,6 +2213,15 @@ class RequestHandler private constructor(
             keyIds.release(reservation)
         }
     }
+
+    /**
+     * Runs [create] with the authentication window of the settings in force
+     * now, for both generators: called inside the key's lock, just before the
+     * key is made. The approval waited for the owner, and settings or a limit
+     * that arrived in that time count for the key and its row.
+     */
+    private suspend fun <T> withKeyWindow(create: suspend (authDurationSeconds: Int) -> T): T =
+        create(calculateAuthDuration(currentSettings))
 
     /**
      * Refuses, before any prompt, key or row, a Keystore key bound to each
@@ -2162,10 +2248,14 @@ class RequestHandler private constructor(
         )
     }
 
-    /** Asks the owner to approve a `local.generateKey` when verification applies. */
+    /**
+     * Asks the owner to approve a `local.generateKey` when verification
+     * applies. In the mode PER_SESSION the approval counts for the connection.
+     */
     private suspend fun approveLocalKeyGeneration(genParams: LocalGenerateKeyParams) {
         // Biometric verification before key generation
         if (genParams.requireUserVerification && currentSettings.uvPolicy != UserVerificationPolicy.DISABLED) {
+            val session = sessionBeforePrompt()
             if (biometricLauncher != null) {
                 // On a locked phone the notification opens this same prompt;
                 // the request takes down only its own notification.
@@ -2191,6 +2281,9 @@ class RequestHandler private constructor(
                     subtitle = "Verify your identity to create a new key"
                 )
             }
+            // The prompt returned, so the user was verified on this connection.
+            // It approves the session only: it does not open the time window.
+            recordPrompt(session, opensTimeWindow = false)
         }
     }
 
@@ -2781,6 +2874,7 @@ class RequestHandler private constructor(
         var userAuthenticatedAt: Long? = null
 
         val launcher = biometricLauncher
+        val session = sessionBeforePrompt()
         // Whether the key's own prompt ran for this request.
         var cryptoPrompted = false
         // The per-operation prompt reserves the key's use once its turn has come (#255 review at 9b6c00f5).
@@ -2800,7 +2894,7 @@ class RequestHandler private constructor(
                         signatureAlgorithm = jcaAlgorithm
                     ).also {
                         cryptoPrompted = true
-                        sessionAuthManager?.recordAuthentication(requestSessionId())
+                        recordPrompt(session)
                     }
                 } finally {
                     notice.close()
@@ -2821,7 +2915,7 @@ class RequestHandler private constructor(
                     onLaunch = notice.onLaunch
                 )
                 if (keyRequiresUserAuth) userAuthenticatedAt = PqcSoftwareKeyStore.userAuthenticationTime()
-                sessionAuthManager?.recordAuthentication(requestSessionId())
+                recordPrompt(session)
                 approved = true
             } finally {
                 notice.close()
@@ -3020,7 +3114,8 @@ class RequestHandler private constructor(
      * operation ([com.automatethethings.xkey.crypto.useWithAuthentication]):
      * a time-window key whose window expired gets one prompt
      * ([authenticateKeyUse]) and runs once more; a key bound to each use is
-     * refused with no prompt.
+     * refused with no prompt. A time-window key on a connection with no
+     * session approval gets that prompt too ([needsSessionApproval]).
      *
      * Each run takes the use gate on its own, and the prompt waits between
      * them holding nothing of the key, as a prompt that waits for its queue
@@ -3080,6 +3175,7 @@ class RequestHandler private constructor(
                         }
                     } else {
                         val made = try {
+                            if (needsSessionApproval(keyId)) throw BiometricRequiredException()
                             use(permit)
                         } catch (e: BiometricRequiredException) {
                             selectedRow = keyDao.getByKeyId(keyId)
@@ -3093,6 +3189,22 @@ class RequestHandler private constructor(
                 }
             }
         )
+    }
+
+    /**
+     * Whether the use of the general key [keyId] waits for this connection's
+     * approval: in the mode PER_SESSION, for a key with an authentication
+     * window, while the connection has none. The Keystore cannot tell: its
+     * window is open for the whole phone after a prompt on any connection.
+     */
+    private suspend fun needsSessionApproval(keyId: String): Boolean {
+        val sessions = sessionAuthManager ?: return false
+        if ((keyDao.getByKeyId(keyId)?.authDurationSeconds ?: return false) <= 0) return false
+        val connection = requestSessionId()
+        val settings = currentSettings
+        return settings.uvPolicy == UserVerificationPolicy.REQUIRED &&
+            settings.authMode == BiometricAuthMode.PER_SESSION &&
+            sessions.isBiometricRequired(settings, connection)
     }
 
     /**
@@ -3139,6 +3251,7 @@ class RequestHandler private constructor(
     private suspend fun authenticateKeyUse(operationType: String, purpose: String) {
         val title = "Key Use"
         val subtitle = "Verify your identity to $purpose with this key"
+        val session = sessionBeforePrompt()
         if (biometricLauncher != null) {
             val notice = OwnNotifications(operationType = operationType, rpName = null)
             try {
@@ -3159,7 +3272,7 @@ class RequestHandler private constructor(
                 )
             helper.authenticateWithoutCrypto(title = title, subtitle = subtitle)
         }
-        sessionAuthManager?.recordAuthentication(requestSessionId())
+        recordPrompt(session)
     }
 
     /**
@@ -3775,6 +3888,7 @@ class RequestHandler private constructor(
             errorCode = ErrorCodes.OPERATION_DENIED
         )
         val notice = OwnNotifications(operationType = "key use", rpName = null)
+        val session = sessionBeforePrompt()
         try {
             launcher.requestAuthentication(
                 title = "Key Use Request",
@@ -3782,8 +3896,8 @@ class RequestHandler private constructor(
                 showOnLockScreen = keyguardManager.isKeyguardLocked,
                 onLaunch = notice.onLaunch
             )
-            sessionAuthManager?.let { sessions ->
-                sessions.recordAuthentication(requestSessionId())
+            if (sessionAuthManager != null) {
+                recordPrompt(session)
                 softwareKeyCheckedAt[keyId] = row to PqcSoftwareKeyStore.userAuthenticationTime()
             }
         } catch (e: kotlin.coroutines.cancellation.CancellationException) {
@@ -5368,6 +5482,7 @@ class RequestHandler private constructor(
         val presenceOnly = !perOperation &&
             currentSettings.uvPolicy == UserVerificationPolicy.DISABLED &&
             (!assertionParams.userVerificationRequired || !currentSettings.strictUserVerification)
+        val session = sessionBeforePrompt()
         val check = if (perOperation) {
             AssertionUserCheck.KEY_BOUND
         } else if (presenceOnly) {
@@ -5397,7 +5512,7 @@ class RequestHandler private constructor(
                 AssertionUserCheck.VERIFIED
             } finally {
                 notice.close()
-            }.also { sessionAuthManager?.recordAuthentication(requestSessionId()) }
+            }.also { recordPrompt(session) }
         }
         requireCompliant(check)
 
@@ -5434,7 +5549,7 @@ class RequestHandler private constructor(
                                 keyAlias = alias,
                                 onLaunch = notice.onLaunch,
                                 signatureAlgorithm = jcaAlgorithm
-                            ).also { sessionAuthManager?.recordAuthentication(requestSessionId()) }
+                            ).also { recordPrompt(session) }
                         } finally {
                             notice.close()
                         }

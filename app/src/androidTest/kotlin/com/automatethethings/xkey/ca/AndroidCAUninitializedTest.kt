@@ -19,7 +19,6 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import kotlinx.coroutines.runBlocking
 import org.junit.After
-import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
@@ -27,6 +26,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.util.UUID
 
 /**
  * Instrumented tests for [AndroidCA] in its *uninitialised* state, and for
@@ -39,33 +39,39 @@ import org.junit.runner.RunWith
  * proves the same holds after a reset, and that a bare root key with no stored
  * certificate is still reported as "not generated".
  *
- * The CA lives at fixed Keystore aliases and a fixed SharedPreferences file, so
- * every test starts from a reset and the class resets again in `@AfterClass`,
- * leaving the device in the pristine (uninitialised) state the app ships with.
+ * Every test has an authority of its own: its Keystore aliases and its
+ * SharedPreferences file carry an id of the run, so nothing is under them when
+ * the test starts, and a reset removes only what the test made. The app's
+ * authority is never reset.
  */
 @RunWith(AndroidJUnit4::class)
 class AndroidCAUninitializedTest {
+
+    /** The prefix of every name this test makes. */
+    private val run = "uninitialized_ca_test_${UUID.randomUUID()}"
 
     private lateinit var context: Context
     private lateinit var ca: AndroidCA
 
     @Before
-    fun setUp() = runBlocking<Unit> {
+    fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        ca = AndroidCA(context)
-        ca.reset()
+        ca = AndroidCA(
+            context,
+            rootAlias = "${run}_root",
+            intermediateAlias = "${run}_intermediate",
+            prefsName = "${run}_ca",
+            sshAlias = "${run}_ssh",
+            sshRecordName = "${run}_ssh_record"
+        )
     }
 
     @After
-    fun tearDown() = runBlocking<Unit> {
-        ca.reset()
-    }
-
-    companion object {
-        @JvmStatic
-        @AfterClass
-        fun resetSharedCaState() = runBlocking<Unit> {
-            AndroidCA(ApplicationProvider.getApplicationContext<Context>()).reset()
+    fun tearDown() {
+        try {
+            runBlocking { ca.reset() }
+        } finally {
+            context.deleteSharedPreferences("${run}_ca")
         }
     }
 

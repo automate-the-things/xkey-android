@@ -18,10 +18,12 @@ package com.automatethethings.xkey.media
 import android.app.Application
 import androidx.exifinterface.media.ExifInterface
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.media.MediaSigningServiceFixture.Capture
 import com.automatethethings.xkey.media.MediaSigningServiceFixture.Companion.IMAGES
 import com.automatethethings.xkey.media.MediaSigningServiceFixture.Companion.KEY_ID
 import com.automatethethings.xkey.media.MediaSigningServiceFixture.Companion.VIDEOS
+import io.mockk.coEvery
 import io.mockk.verify
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -217,6 +219,27 @@ class MediaSigningExistingSignatureTest {
         XmpMetadataHelper.privateStore!!.put(coSigned(hashOf(video)))
 
         assertSkipped(video)
+    }
+
+    /** While the key is used, a copy of the capture is signed into the private store and co-signed. */
+    @Test
+    fun `signatures stored for the content while the key was used are not replaced`() {
+        val jpeg = jpeg(withPath = false).apply { writable = false }
+        val stored = coSigned(hashOf(jpeg))
+        var uses = 0
+        coEvery { anyConstructed<KeystoreManager>().signApproved(any(), any(), any(), any()) } answers {
+            uses++
+            XmpMetadataHelper.privateStore!!.put(stored)
+            MediaSigningServiceFixture.SIGNATURE.copyOf()
+        }
+
+        fixture.deliver(jpeg.uri)
+
+        assertEquals("the key was used", 1, uses)
+        assertEquals(stored, XmpMetadataHelper.privateStore!!.get(hashOf(jpeg)))
+        fixture.assertUnsigned(jpeg)
+        verify(exactly = 0) { AuditLogger.logMediaAutoSigned(any(), any(), any()) }
+        assertNoAudit()
     }
 
     // -------------------------------------------------------------------------

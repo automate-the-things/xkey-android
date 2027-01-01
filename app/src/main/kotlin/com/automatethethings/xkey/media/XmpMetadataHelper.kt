@@ -24,7 +24,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.NoSuchFileException
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.CancellationException
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 object XmpMetadataHelper {
 
@@ -86,6 +89,26 @@ object XmpMetadataHelper {
         }
     }
 
+    /**
+     * The locks of [withContentLock]. A fixed number, so they need no
+     * clean-up; contents that share one only wait for each other.
+     */
+    private val contentLocks = Array(32) { ReentrantLock() }
+
+    /**
+     * Runs [change] while no other thread of the app changes the stored
+     * signature data of the content [contentHash] (in upper or lower case),
+     * inside the media or in [privateStore]. Every change that depends on
+     * what is stored reads, checks and writes in one [change]; otherwise a
+     * later write can remove a signature stored in between.
+     *
+     * The thread that holds the lock may take it again for the same content.
+     * [change] is for file work: it cannot suspend, must not wait for the
+     * user or the main thread, and must not take the lock of other content.
+     */
+    fun <T> withContentLock(contentHash: String, change: () -> T): T =
+        contentLocks[Math.floorMod(contentHash.lowercase().hashCode(), contentLocks.size)].withLock { change() }
+
     /** Where [persistSignature] put a signature. */
     enum class SignatureLocation { IN_FILE, PRIVATE_STORE }
 
@@ -105,19 +128,22 @@ object XmpMetadataHelper {
      * Writes [data] with [writeInFile]; when the write is refused (on API
      * 30+ the app may not write to another app's media) keeps it in
      * [privateStore] instead, keyed by its content hash. Throws when
-     * neither holds it, so the caller can audit the failure.
+     * neither holds it, so the caller can audit the failure. It replaces
+     * what is there: a caller that must keep it checks first, in the same
+     * [withContentLock].
      */
-    fun persistSignature(data: ContentAuthenticityData, writeInFile: () -> Unit): SignatureLocation {
-        try {
-            writeInFile()
-            return SignatureLocation.IN_FILE
-        } catch (e: Exception) {
-            if (e !is IOException && e !is SecurityException) throw e
-            val store = privateStore ?: throw IOException("no write access to the media and no private store", e)
-            store.put(data)
-            return SignatureLocation.PRIVATE_STORE
+    fun persistSignature(data: ContentAuthenticityData, writeInFile: () -> Unit): SignatureLocation =
+        withContentLock(data.contentHash) {
+            try {
+                writeInFile()
+                SignatureLocation.IN_FILE
+            } catch (e: Exception) {
+                if (e !is IOException && e !is SecurityException) throw e
+                val store = privateStore ?: throw IOException("no write access to the media and no private store", e)
+                store.put(data)
+                SignatureLocation.PRIVATE_STORE
+            }
         }
-    }
 
     /**
      * Writes [data] into the JPEG at [uri] through [contentResolver], which
@@ -165,13 +191,19 @@ object XmpMetadataHelper {
         return store.get(contentHash)
     }
 
+    /** Adds [entry] to the signature data of the file at [filePath]; throws when it has none. */
     fun appendSignature(filePath: String, entry: SignatureEntry) {
-        val existing = readSignature(filePath)
-        if (existing != null) {
-            val updated = existing.copy(signatures = existing.signatures + entry)
-            writeSignature(filePath, updated)
-        } else {
-            throw IllegalStateException("No existing signature data found to append to")
+        fun stored() = readSignature(filePath)
+            ?: throw IllegalStateException("No existing signature data found to append to")
+
+        // The first read names the content to lock; only the one under the lock is written back.
+        val contentHash = stored().contentHash
+        withContentLock(contentHash) {
+            val existing = stored()
+            check(existing.contentHash.equals(contentHash, ignoreCase = true)) {
+                "The signature data was replaced by data for other content"
+            }
+            writeSignature(filePath, existing.copy(signatures = existing.signatures + entry))
         }
     }
 
@@ -242,16 +274,29 @@ object XmpMetadataHelper {
  */
 class PrivateSignatureStore(private val dir: File) {
 
-    /** Stores [data] under its content hash, replacing any earlier one. */
+    /**
+     * Stores [data] under its content hash, replacing any earlier one. Each
+     * call writes a temporary file of its own, so two calls never mix; a
+     * caller that adds to the earlier entry reads it in the same
+     * [XmpMetadataHelper.withContentLock].
+     */
     fun put(data: ContentAuthenticityData) {
         val target = file(data.contentHash)
             ?: throw IllegalArgumentException("content hash is not a SHA-256 hex digest")
-        if (!dir.isDirectory && !dir.mkdirs()) throw IOException("cannot create $dir")
-        val temp = File(dir, "${target.name}.tmp")
-        temp.writeText(data.toJsonString())
-        if (!temp.renameTo(target)) {
-            temp.delete()
-            throw IOException("cannot store signature in $dir")
+        // Asked again after mkdirs: another call may have created it meanwhile.
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) throw IOException("cannot create $dir")
+        val temp = File.createTempFile("${target.name}.", ".tmp", dir)
+        var stored = false
+        try {
+            temp.writeText(data.toJsonString())
+            // Not File.renameTo: it answers only true or false, and with writes at the
+            // same time it was seen to refuse a move that Files.move then made.
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE)
+            stored = true
+        } catch (e: IOException) {
+            throw IOException("cannot store signature in $dir", e)
+        } finally {
+            if (!stored) temp.delete()
         }
     }
 

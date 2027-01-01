@@ -74,6 +74,12 @@ Things that follow from the code:
   content, the co-signature is added to that entry and the photo is not
   opened for writing. The block comes first: when writing the photo fails,
   the co-signature is not stored privately instead.
+- Reading the signature data, the check for a signer already present and the
+  write are one step, for the block in the photo and for the private entry.
+  The co-sign screens, the signing of a file and the automatic signer take
+  the same lock for the same content (`XmpMetadataHelper.withContentLock`),
+  so of two answers that arrive together both are kept, and a second answer
+  of the same witness is refused.
 - A co-signature in the private entry stays on this device, as the signature
   it joins does. xKey shows and checks it here, but a shared copy of the
   photo carries neither.

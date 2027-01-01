@@ -989,7 +989,12 @@ class MediaSigningService : Service() {
                 .withUsableKey(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) { permit ->
                     signContentHash(keyId, keyEntity, contentHash, permit)
                 }
-            XmpMetadataHelper.persistSignature(data) { writeIntoMedia(uri, filePath, hashType, data) }
+            // Asked again with the write: while the key was used, a copy of this
+            // capture may have been signed into the private store and co-signed.
+            XmpMetadataHelper.withContentLock(contentHash) {
+                if (hasSignatureFor(contentHash, uri, filePath, hashType)) null
+                else XmpMetadataHelper.persistSignature(data) { writeIntoMedia(uri, filePath, hashType, data) }
+            } ?: return AutoSignQueue.Outcome.SKIPPED
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (e: Exception) {
