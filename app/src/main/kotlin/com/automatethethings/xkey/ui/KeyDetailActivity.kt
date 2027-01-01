@@ -161,6 +161,7 @@ class KeyDetailActivity : AppCompatActivity() {
     }
     private val keystoreManager by lazy { KeystoreManager(this) }
 
+    private val messages = HeldMessages()
     private lateinit var coordinatorLayout: CoordinatorLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var heroIconContainer: LinearLayout
@@ -2085,12 +2086,12 @@ class KeyDetailActivity : AppCompatActivity() {
                 }
             }
             if (pem == null) {
-                refused?.let { Snackbar.make(coordinatorLayout, getString(it), Snackbar.LENGTH_SHORT).show() }
+                refused?.let { messages.show(Snackbar.make(coordinatorLayout, getString(it), Snackbar.LENGTH_SHORT)) }
                 return@launch
             }
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("Public Key", pem))
-            Snackbar.make(coordinatorLayout, getString(R.string.key_public_key_copied), Snackbar.LENGTH_SHORT).show()
+            messages.show(Snackbar.make(coordinatorLayout, getString(R.string.key_public_key_copied), Snackbar.LENGTH_SHORT))
         }
     }
 
@@ -2102,7 +2103,7 @@ class KeyDetailActivity : AppCompatActivity() {
             // It needs the key store, which may not open: then nothing is deleted.
             val store = readStoredData("KeyDetailActivity", { keyPolicyStore }) { null }
             if (store == null) {
-                Snackbar.make(coordinatorLayout, getString(R.string.key_delete_failed), Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(coordinatorLayout, getString(R.string.key_delete_failed), Snackbar.LENGTH_LONG))
                 return@launch
             }
             // With its policy row and grant rows, in one transaction (#193);
@@ -2111,7 +2112,7 @@ class KeyDetailActivity : AppCompatActivity() {
             val outcome = deleteUserKey(key, store,
                 com.automatethethings.xkey.storage.keyMaterialDeleter(this@KeyDetailActivity, row = key))
             outcome.refusal?.let { refusal ->
-                Snackbar.make(coordinatorLayout, getString(refusal), Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(coordinatorLayout, getString(refusal), Snackbar.LENGTH_LONG))
                 return@launch
             }
             finish()

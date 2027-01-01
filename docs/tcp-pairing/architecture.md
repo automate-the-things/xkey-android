@@ -143,7 +143,7 @@ sequenceDiagram
   prints one line, `link public key: <value>`: the public key a paired desktop
   stores for the phone, in standard base64. The target fails when the device
   reports no key.
-- `make e2e-setup` checks the desktop checkout named by `GOXKMS`, runs
+- `make e2e-setup` checks the desktop checkout named by `GOXKEY_DIR`, runs
   `make e2e-device` and prints the command that runs the desktop's
   `cmd/e2eprobe`.
 

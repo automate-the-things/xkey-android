@@ -78,6 +78,7 @@ class PinManagementActivity : AppCompatActivity() {
     // Views
     // -------------------------------------------------------------------------
 
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
 
@@ -1079,10 +1080,10 @@ class PinManagementActivity : AppCompatActivity() {
     }
 
     private fun showSuccess(message: String) {
-        Snackbar.make(rootLayout, message, Snackbar.LENGTH_SHORT).show()
+        messages.show(Snackbar.make(rootLayout, message, Snackbar.LENGTH_SHORT))
     }
 
     private fun showError(message: String) {
-        Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG).show()
+        messages.show(Snackbar.make(rootLayout, message, Snackbar.LENGTH_LONG))
     }
 }

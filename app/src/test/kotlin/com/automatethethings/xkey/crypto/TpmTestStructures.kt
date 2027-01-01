@@ -115,7 +115,8 @@ object TpmTestStructures {
 
     /**
      * The contents block of a TCG-CSR-IDEVID: sixteen big-endian uint32 sizes
-     * followed by the fields they describe, in declaration order.
+     * followed by the fields they describe, in declaration order. [structVer]
+     * is TCG_IDEVID_CONTENT.structVer.
      */
     fun csrContents(
         hashAlgId: Int = TpmAlg.SHA256,
@@ -131,10 +132,11 @@ object TpmTestStructures {
         signingPub: ByteArray,
         sgnCertifyInfo: ByteArray = ByteArray(0),
         sgnCertifyInfoSig: ByteArray = ByteArray(0),
-        pad: ByteArray = ByteArray(0)
+        pad: ByteArray = ByteArray(0),
+        structVer: Int = 0x0000_0100
     ): ByteArray {
         val out = ByteArrayOutputStream()
-        out.writeU32(0x0100_0000)            // contents StructVer
+        out.writeU32(structVer)
         out.writeU32(hashAlgId)
         out.writeU32(32)                     // HashSz
         out.writeU32(prodModel.size)
@@ -158,10 +160,13 @@ object TpmTestStructures {
         return out.toByteArray()
     }
 
-    /** Wraps [contents] and [signature] into a packed TCG-CSR-IDEVID. */
-    fun packCsr(contents: ByteArray, signature: ByteArray): ByteArray {
+    /**
+     * Wraps [contents] and [signature] into a packed TCG-CSR-IDEVID.
+     * [structVer] is TCG_CSR_IDEVID.structVer.
+     */
+    fun packCsr(contents: ByteArray, signature: ByteArray, structVer: Int = 0x0100_0100): ByteArray {
         val out = ByteArrayOutputStream()
-        out.writeU32(0x0100_0000)            // StructVer
+        out.writeU32(structVer)
         out.writeU32(1)                      // Contents
         out.writeU32(signature.size)
         out.write(contents)

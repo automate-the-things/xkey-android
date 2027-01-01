@@ -56,8 +56,7 @@ they give the known answers.
 
 ## Available targets
 
-`make help` prints the targets that have a description, except those with a digit
-in their name, such as `e2e-setup`. The ones you will use:
+`make help` prints every target that has a description. The ones you will use:
 
 ```bash
 make build              # debug APK (./gradlew assembleDebug)
@@ -80,7 +79,7 @@ make install            # build and install the debug APK over adb
 make integration-test   # every instrumented test on a connected device or emulator
 make protocol-test      # the wire-protocol suite only
 make webauthn-test      # passkey ceremonies against the go-xkms relying party
-make e2e-setup          # prepare a device for the go-xkey e2eprobe (checks $GOXKMS first)
+make e2e-setup          # prepare a device for the go-xkey e2eprobe (checks $GOXKEY_DIR first)
 make e2e-device         # the same device setup, without the checkout check
 make e2e-setup-usb      # like e2e-setup, with Native USB Mode on and no adb forward
 make e2e-device-usb     # like e2e-device, with Native USB Mode on and no adb forward
@@ -223,17 +222,17 @@ checks that hardware keys never export private material.
 
 `cmd/e2eprobe` in go-xkey drives the phone from the real Go initiator over an
 adb-forwarded socket. You need Go and a
-[go-xkey](https://github.com/automate-the-things/go-xkey) checkout at
-`~/sources/go-xkey`, or set `GOXKMS` to its path and use that path below.
+[go-xkey](https://github.com/automate-the-things/go-xkey) checkout next to
+this repository, or set `GOXKEY_DIR` to its path and use that path below.
 
 ```bash
 make e2e-setup                  # installs, turns on TCP pairing, forwards :8444
 # open the app and turn BLE on
-cd ~/sources/go-xkey && go run ./cmd/e2eprobe --enable-tcp localhost:8444
+cd ../go-xkey && go run ./cmd/e2eprobe --enable-tcp localhost:8444
 # approve the pairing dialog on the phone
 ```
 
-`make e2e-setup` first checks that `GOXKMS` (default `~/sources/go-xkey`) is a
+`make e2e-setup` first checks that `GOXKEY_DIR` (default `../go-xkey`) is a
 go-xkey checkout, and prints the probe command to run from it, with
 `--enable-tcp` when that checkout has the flag. `make e2e-device` sets the phone
 up only and needs no desktop checkout. Both also set user verification to
@@ -252,7 +251,7 @@ example relying party. The server checks the attestation and the assertion, so
 a pass means the backend accepted real output.
 
 `scripts/webauthn-backend.sh` builds `examples/webauthn/server` from the go-xkms
-checkout in `GO_XKMS` (default `~/sources/go-xkms`), runs it
+checkout in `GOXKMS_DIR` (default `../go-xkms`, next to this repository), runs it
 over plain HTTP, and uses `adb reverse` so the phone sees it at
 `http://localhost`. WebAuthn treats localhost as a secure context, so no
 certificate has to be installed on the phone. The script needs Go, curl and a

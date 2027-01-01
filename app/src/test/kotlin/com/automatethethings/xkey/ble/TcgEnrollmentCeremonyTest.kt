@@ -844,6 +844,10 @@ class TcgEnrollmentCeremonyTest {
         assertEnrolled(SoftwareTpm(ekRsaBits = 3072))
 
     @Test
+    fun `a TPM with an RSA 4096 endorsement key is challenged and enrolled`() =
+        assertEnrolled(SoftwareTpm(ekRsaBits = 4096))
+
+    @Test
     fun `a desktop that sends its TPM's TPMT_SIGNATUREs is enrolled`() =
         // The certification, the CSR self-signature and the quote arrive as
         // the TPM returned them, not as bare signatures.
@@ -1313,6 +1317,59 @@ class TcgEnrollmentCeremonyTest {
         assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
         assertEquals(emptyList<String>(), tpm.calls)
         verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.refusal == refusal }) }
+    }
+
+    @Test
+    fun `a request of another version is refused before a challenge`() =
+        assertVersionRefused(
+            structVer = 0x0200_0100,
+            detail = "CSR structure version is 0x02000100, expected 0x01000100"
+        )
+
+    @Test
+    fun `a request whose content has another version is refused before a challenge`() =
+        assertVersionRefused(
+            contentStructVer = 0x0000_0200,
+            detail = "CSR content structure version is 0x00000200, expected 0x00000100"
+        )
+
+    /** A package that is genuine and correctly signed except for its version. */
+    private fun assertVersionRefused(
+        detail: String,
+        structVer: Int = 0x0100_0100,
+        contentStructVer: Int = 0x0000_0100
+    ) {
+        val tpm = SoftwareTpm()
+        val (certifyInfo, certifySig) = tpm.certify()
+        val contents = TpmTestStructures.csrContents(
+            ekCert = tpm.ekCertificate.encoded,
+            attestPub = tpm.iakPublicArea,
+            signingPub = tpm.idevidPublicArea,
+            sgnCertifyInfo = certifyInfo,
+            sgnCertifyInfoSig = certifySig,
+            structVer = contentStructVer
+        )
+        val selfSignature = Signature.getInstance("SHA256withRSA").apply {
+            initSign(tpm.idevidKeys.private)
+            update(contents)
+        }.sign()
+        val anotherVersion = RemoteGetTCGCSRIDevIDResult(
+            csr = TpmTestStructures.packCsr(contents, selfSignature, structVer),
+            ekCert = tpm.ekCertificate.encoded,
+            iakPublicKey = tpm.iakPublicArea,
+            idevidPublicKey = tpm.idevidPublicArea,
+            platformManufacturer = "",
+            platformModel = "",
+            platformSerial = ""
+        ).toJson()
+
+        assertRefusedWith(
+            tpm,
+            EnrollmentRefusal.MalformedPackage::class.java,
+            detail = detail,
+            reply = mapOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID to anotherVersion.toString())
+        )
+        assertEquals(listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID), methods)
     }
 
     @Test

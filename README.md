@@ -271,8 +271,8 @@ Building and testing the debug app needs only `ANDROID_HOME`, or `sdk.dir` in
 | `ANDROID_SDK_ROOT` | second place to look for `adb` | none | No | none |
 | `ADB` | the `adb` to use | found in the SDK, then `PATH`, then `~/Android/Sdk` | No | none |
 | `BUNDLETOOL` | bundletool jar for `make release-check` | the pinned version, downloaded | No | none |
-| `GOXKMS` | go-xkey checkout for the live probe | `~/sources/go-xkey` | No | none |
-| `GO_XKMS` | go-xkms checkout for the WebAuthn suite | `~/sources/go-xkms` | No | none |
+| `GOXKEY_DIR` | go-xkey checkout for the live probe | `../go-xkey`, next to this repository | No | none |
+| `GOXKMS_DIR` | go-xkms checkout for the WebAuthn suite | `../go-xkms`, next to this repository | No | none |
 | `WEBAUTHN_PORT` | port of the WebAuthn test server; the device test always uses `18443` | `18443` | No | none |
 | `XKEY_KEYSTORE_FILE` | release keystore path | none | For a release build, unless in `keystore.properties` | release workflow |
 | `XKEY_KEYSTORE_BASE64` | release keystore, base64-encoded | none | For the release workflow | release workflow secret |

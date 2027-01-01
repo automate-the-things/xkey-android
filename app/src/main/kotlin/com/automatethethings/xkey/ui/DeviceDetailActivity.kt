@@ -1491,11 +1491,11 @@ class DeviceDetailActivity : AppCompatActivity() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(clip)
 
-        Snackbar.make(
+        messages.show(Snackbar.make(
             rootLayout,
             getString(R.string.device_fingerprint_copied),
             Snackbar.LENGTH_SHORT
-        ).show()
+        ))
     }
 
     /**
@@ -1589,7 +1589,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             getString(R.string.device_reattest_connecting),
             Snackbar.LENGTH_INDEFINITE
         )
-        snackbar.show()
+        messages.show(snackbar)
 
         reattestJob = launchPhoneInitiatedReattest(snackbar) step@{
                 // A corrupt or unreadable key store is logged as such and gets
@@ -1751,7 +1751,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             getString(R.string.device_reattest_in_progress),
             Snackbar.LENGTH_INDEFINITE
         )
-        snackbar.show()
+        messages.show(snackbar)
 
         reattestJob = activityScope.launch {
             val result = service.requestDeviceAttestation(publicKeyHex)
@@ -1798,7 +1798,7 @@ class DeviceDetailActivity : AppCompatActivity() {
             getString(R.string.device_reattest_waiting),
             Snackbar.LENGTH_INDEFINITE
         ).setAction(getString(R.string.button_cancel)) {}
-        snackbar.show()
+        messages.show(snackbar)
 
         activityScope.launch {
             var timeoutMs = 60_000L
@@ -1843,11 +1843,11 @@ class DeviceDetailActivity : AppCompatActivity() {
                     return@setPositiveButton
                 }
                 finish()
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.device_unpaired),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
             .showCounted()

@@ -17,6 +17,7 @@ package com.automatethethings.xkey.crypto
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
@@ -85,6 +86,19 @@ class SoftwareTpmTest {
                 tpm.ekKeys.private as RSAPrivateKey, other, toIak.credentialBlob, toIak.encryptedSecret
             )
         }
+    }
+
+    @Test
+    fun `a software TPM with an RSA 4096 endorsement key activates the phone's challenge`() {
+        val tpm = SoftwareTpm(ekRsaBits = 4096)
+        val ek = tpm.ekCertificate.publicKey as java.security.interfaces.RSAPublicKey
+        assertEquals(4096, ek.modulus.bitLength())
+        val challenge = TpmMakeCredential.make(ek, tpm.iak.name())
+
+        assertArrayEquals(
+            challenge.secret,
+            tpm.activateCredential(challenge.credentialBlob, challenge.encryptedSecret)
+        )
     }
 
     @Test

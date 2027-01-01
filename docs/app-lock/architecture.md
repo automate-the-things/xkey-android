@@ -1,6 +1,7 @@
 # App lock architecture
 
-> **Status: REFERENCE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: app lock and seal states, what each hides, wipes and refuses, and the policy fields · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
 
 Code paths are relative to
 `app/src/main/kotlin/com/automatethethings/xkey/`.

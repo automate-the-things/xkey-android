@@ -1,6 +1,7 @@
 # Key sharing architecture
 
-> **Status: REFERENCE** · Scope: how a key's sharing policy is stored and enforced, and how the phone sends keys to a paired desktop · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: how a key's sharing policy is stored and enforced, and how the phone sends keys to a paired desktop · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
 
 Source paths on this page are relative to
 `app/src/main/kotlin/com/automatethethings/xkey/` unless they start with `app/`.

@@ -1117,11 +1117,11 @@ class TrustStoreActivity : AppCompatActivity() {
                         )
                         if (settings == null) {
                             bootstrapProgress.visibility = View.GONE
-                            Snackbar.make(
+                            messages.show(Snackbar.make(
                                 rootLayout,
                                 getString(R.string.bootstrap_ca_url_refused),
                                 Snackbar.LENGTH_LONG
-                            ).show()
+                            ))
                             return@launch
                         }
 

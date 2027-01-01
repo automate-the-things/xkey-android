@@ -1,6 +1,8 @@
 # Request generation echo architecture
 
-> **Status: REFERENCE** · Scope: copying a request's `generation` into its response · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: copying a request's `generation` into its response · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+>
 > How the phone copies a request's top-level `generation` into its response. The desktop half is in go-xkms.
 
 ## Summary

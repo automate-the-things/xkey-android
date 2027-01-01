@@ -1,6 +1,8 @@
 # Remote backup password architecture
 
-> **Status: REFERENCE** · Scope: desktop backup and restore started from the phone · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: desktop backup and restore started from the phone · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > The phone-initiated desktop backup and restore, which send the required backup password.
 
 ## Summary

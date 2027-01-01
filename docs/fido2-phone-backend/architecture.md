@@ -1,6 +1,8 @@
 # FIDO2 phone backend architecture
 
-> **Status: REFERENCE** · Scope: phone passkeys as a FIDO2 backend · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: phone passkeys as a FIDO2 backend · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > How a paired desktop discovers and uses passkeys held on the phone, and how the phone serves the same passkeys as a CTAP2 authenticator over BLE.
 
 ## Overview

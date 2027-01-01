@@ -75,6 +75,7 @@ class CoSignActivity : AppCompatActivity() {
     private lateinit var keystoreManager: KeystoreManager
     private var selectedUri: Uri? = null
     private var currentSignatureData: ContentAuthenticityData? = null
+    private val messages = HeldMessages()
     private lateinit var rootLayout: LinearLayout
     private lateinit var signaturesContainer: LinearLayout
     private lateinit var qrImageView: ImageView
@@ -156,7 +157,7 @@ class CoSignActivity : AppCompatActivity() {
         when (scan) {
             is QrScanResult.Scanned -> onScanned(scan.value)
             QrScanResult.CameraDenied ->
-                Snackbar.make(rootLayout, getString(R.string.qr_camera_denied), Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(rootLayout, getString(R.string.qr_camera_denied), Snackbar.LENGTH_LONG))
             QrScanResult.Cancelled -> Unit
         }
     }
@@ -459,7 +460,7 @@ class CoSignActivity : AppCompatActivity() {
             layoutParams = lp
             setOnClickListener {
                 if (currentSignatureData == null || selectedUri == null) {
-                    Snackbar.make(rootLayout, getString(R.string.cosign_select_media_first), Snackbar.LENGTH_SHORT).show()
+                    messages.show(Snackbar.make(rootLayout, getString(R.string.cosign_select_media_first), Snackbar.LENGTH_SHORT))
                 } else {
                     responseScanner.launch(coSignScanIntent())
                 }
@@ -599,7 +600,7 @@ class CoSignActivity : AppCompatActivity() {
                     currentSignatureData = sigData
                     updateSignaturesDisplay(sigData)
                     if (sigData == null) {
-                        Snackbar.make(rootLayout, getString(R.string.cosign_no_signature_data), Snackbar.LENGTH_LONG).show()
+                        messages.show(Snackbar.make(rootLayout, getString(R.string.cosign_no_signature_data), Snackbar.LENGTH_LONG))
                     }
                 }
             } catch (e: Exception) {
@@ -607,11 +608,11 @@ class CoSignActivity : AppCompatActivity() {
                     if (!isCurrentMedia(selection)) return@withContext
                     // The card would otherwise keep the previous media's signatures.
                     showInsteadOfSignatures(R.string.verified_viewer_check_failed, R.color.security_warning)
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         getString(R.string.cosign_read_signatures_error, e.message ?: ""),
                         Snackbar.LENGTH_SHORT
-                    ).show()
+                    ))
                 }
             }
         }
@@ -680,7 +681,7 @@ class CoSignActivity : AppCompatActivity() {
         val data = currentSignatureData
         if (data == null) {
             val message = if (selectedUri == null) R.string.cosign_select_media_first else R.string.cosign_no_signature_data
-            Snackbar.make(rootLayout, getString(message), Snackbar.LENGTH_SHORT).show()
+            messages.show(Snackbar.make(rootLayout, getString(message), Snackbar.LENGTH_SHORT))
             return
         }
 
@@ -724,7 +725,7 @@ class CoSignActivity : AppCompatActivity() {
             }
             if (!isCurrentMedia(selection)) return@launch
             if (pubKeyDer == null) {
-                refusal?.let { Snackbar.make(rootLayout, getString(it), Snackbar.LENGTH_SHORT).show() }
+                refusal?.let { messages.show(Snackbar.make(rootLayout, getString(it), Snackbar.LENGTH_SHORT)) }
                 return@launch
             }
             val fingerprint = MediaHasher.hashBytes(pubKeyDer)
@@ -765,7 +766,7 @@ class CoSignActivity : AppCompatActivity() {
                     .orRefuse(R.string.cosign_owner_key_unavailable) { refusal = it }
                 if (pubKeyDer == null) {
                     withContext(Dispatchers.Main) {
-                        Snackbar.make(rootLayout, getString(refusal), Snackbar.LENGTH_SHORT).show()
+                        messages.show(Snackbar.make(rootLayout, getString(refusal), Snackbar.LENGTH_SHORT))
                     }
                     return@launch
                 }
@@ -815,11 +816,13 @@ class CoSignActivity : AppCompatActivity() {
                     witnessQrImage.setImageBitmap(bitmap)
                     witnessQrImage.visibility = View.VISIBLE
                     witnessQrLabel.visibility = View.VISIBLE
-                    Snackbar.make(rootLayout, getString(R.string.cosign_success), Snackbar.LENGTH_SHORT).show()
+                    messages.show(Snackbar.make(rootLayout, getString(R.string.cosign_success), Snackbar.LENGTH_SHORT))
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    Snackbar.make(rootLayout, getString(R.string.cosign_error, e.message ?: "Unknown"), Snackbar.LENGTH_SHORT).show()
+                    messages.show(
+                        Snackbar.make(rootLayout, getString(R.string.cosign_error, e.message ?: "Unknown"), Snackbar.LENGTH_SHORT)
+                    )
                 }
             }
         }
@@ -833,11 +836,11 @@ class CoSignActivity : AppCompatActivity() {
         val request = when (val parsed = CoSignPayload.parseRequest(raw)) {
             is CoSignParseResult.Ok -> parsed.value
             is CoSignParseResult.Failed -> {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.cosign_request_refused, payloadErrorText(parsed.error)),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
                 return
             }
         }
@@ -885,17 +888,17 @@ class CoSignActivity : AppCompatActivity() {
         // and the append reads the stored data itself anyway.
         val uri = selectedUri
         if (uri == null) {
-            Snackbar.make(rootLayout, getString(R.string.cosign_select_media_first), Snackbar.LENGTH_SHORT).show()
+            messages.show(Snackbar.make(rootLayout, getString(R.string.cosign_select_media_first), Snackbar.LENGTH_SHORT))
             return
         }
         val response = when (val parsed = CoSignPayload.parseResponse(raw)) {
             is CoSignParseResult.Ok -> parsed.value
             is CoSignParseResult.Failed -> {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.cosign_response_refused, payloadErrorText(parsed.error)),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
                 return
             }
         }
@@ -909,21 +912,21 @@ class CoSignActivity : AppCompatActivity() {
         val selection = currentMedia()
         val requestHash = currentRequestHash()
         if (requestHash == null) {
-            Snackbar.make(
+            messages.show(Snackbar.make(
                 rootLayout,
                 getString(R.string.cosign_response_refused, getString(R.string.cosign_error_not_for_media)),
                 Snackbar.LENGTH_LONG
-            ).show()
+            ))
             return
         }
         val accepted = when (val checked = CoSignPayload.acceptResponse(response, requestHash, Clock.systemUTC())) {
             is CoSignAcceptance.Accepted -> checked
             is CoSignAcceptance.Refused -> {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.cosign_response_refused, refusalText(checked.reason)),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
                 return
             }
         }
@@ -942,18 +945,18 @@ class CoSignActivity : AppCompatActivity() {
                         is CoSignAppendResult.Appended -> {
                             currentSignatureData = result.data
                             updateSignaturesDisplay(result.data)
-                            Snackbar.make(
+                            messages.show(Snackbar.make(
                                 rootLayout,
                                 getString(R.string.cosign_appended, response.signerName),
                                 Snackbar.LENGTH_SHORT
-                            ).show()
+                            ))
                         }
                         is CoSignAppendResult.DuplicateSigner -> {
-                            Snackbar.make(
+                            messages.show(Snackbar.make(
                                 rootLayout,
                                 getString(R.string.cosign_duplicate_signer, result.fingerprint.take(16)),
                                 Snackbar.LENGTH_LONG
-                            ).show()
+                            ))
                         }
                     }
                 }
@@ -962,11 +965,11 @@ class CoSignActivity : AppCompatActivity() {
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         getString(R.string.cosign_append_failed, e.message ?: e.javaClass.simpleName),
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    ))
                 }
             }
         }
@@ -1046,7 +1049,7 @@ class CoSignActivity : AppCompatActivity() {
     /** Says why there is no key to sign with: none is stored, or the stored keys could not be read. */
     private fun showNoKeySelected() {
         val message = if (signingKeysUnread) R.string.stored_data_load_failed else R.string.file_operation_no_keys
-        Snackbar.make(rootLayout, getString(message), Snackbar.LENGTH_SHORT).show()
+        messages.show(Snackbar.make(rootLayout, getString(message), Snackbar.LENGTH_SHORT))
     }
 
     private fun loadSigningKeys(): Job =

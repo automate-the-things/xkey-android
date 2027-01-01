@@ -1,6 +1,8 @@
 # Exportable symmetric keys architecture
 
-> **Status: REFERENCE** · Scope: software-backed AES and HMAC keys that may leave the phone · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: software-backed AES and HMAC keys that may leave the phone · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > This page describes software-backed (exportable) AES and HMAC keys: how `local.generateKey` with `exportable` creates them, where their material lives, and when it may leave the phone.
 
 ## Overview
