@@ -23,6 +23,8 @@ import com.automatethethings.xkey.ca.EnrolledDevice
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.ca.EnrollmentRefusalRecord
+import com.automatethethings.xkey.ca.TcgDeviceIdentityName
+import com.automatethethings.xkey.ca.TcgDeviceIdentityNameException
 import com.automatethethings.xkey.crypto.TcgCsrException
 import com.automatethethings.xkey.crypto.TcgCsrIDevID
 import com.automatethethings.xkey.crypto.TpmCertifyVerifier
@@ -292,6 +294,18 @@ class TcgEnrollmentCeremony(
             }
 
             val ekCertificate = verifyEndorsementKey(csr, packageResult, publicKeyHex, deviceName)
+            // The name both certificates carry. It comes from the certificate
+            // just verified; what the desktop calls itself has no part in it.
+            val tpmName = try {
+                TcgDeviceIdentityName(ekCertificate)
+            } catch (e: TcgDeviceIdentityNameException) {
+                refuseEnrollment(
+                    publicKeyHex, deviceName,
+                    EnrollmentRefusal.UntrustedEndorsement(
+                        "the EK certificate does not name its TPM: ${e.message}"
+                    )
+                )
+            }
             val ekFingerprint = MessageDigest.getInstance("SHA-256")
                 .digest(ekCertificate.encoded).toHexString()
 
@@ -416,12 +430,12 @@ class TcgEnrollmentCeremony(
             val iakCertificate = ca.issueForPublicKey(
                 publicKey = iak.publicKey,
                 subject = enrollmentSubject(deviceName, publicKeyHex, "IAK"),
-                profile = CertificateProfile.IDevID()
+                profile = CertificateProfile.TcgIAK(tpmName)
             )
             val idevidCertificate = ca.issueForPublicKey(
                 publicKey = idevid.publicKey,
                 subject = enrollmentSubject(deviceName, publicKeyHex, "IDevID"),
-                profile = CertificateProfile.IDevID()
+                profile = CertificateProfile.TcgIDevID(tpmName)
             )
             Log.i(TAG, "Issued IAK and IDevID certificates for $deviceName")
 

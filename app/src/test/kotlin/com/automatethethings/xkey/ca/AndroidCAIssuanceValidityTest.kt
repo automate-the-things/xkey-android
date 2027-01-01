@@ -19,6 +19,7 @@ import android.content.SharedPreferences
 import android.util.Base64
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.crypto.SoftwareTpm
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -28,14 +29,21 @@ import io.mockk.mockkStatic
 import com.automatethethings.xkey.testing.releaseMocks
 import io.mockk.verify
 import kotlinx.coroutines.runBlocking
+import org.bouncycastle.asn1.ASN1Encodable
+import org.bouncycastle.asn1.ASN1ObjectIdentifier
+import org.bouncycastle.asn1.ASN1OctetString
+import org.bouncycastle.asn1.ASN1Primitive
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.CertificatePolicies
 import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.GeneralNames
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -258,22 +266,26 @@ class AndroidCAIssuanceValidityTest {
             "idevid", "tls-server", "tls-client", "code-signing", "email",
             "ocsp-responder", "timestamping", "subordinate-ca"
         )
+        // No name stands for the two that need a verified TPM.
+        val profiles = names.map { CertificateProfile.fromName(it) } + listOf(
+            CertificateProfile.TcgIAK(tpmName), CertificateProfile.TcgIDevID(tpmName)
+        )
         // A profile added later belongs in the list.
         assertEquals(
-            CertificateProfile::class.java.declaredClasses.count {
+            CertificateProfile::class.java.declaredClasses.filter {
                 CertificateProfile::class.java.isAssignableFrom(it)
-            },
-            names.size
+            }.toSet(),
+            profiles.map { it.javaClass }.toSet()
         )
 
-        for (name in names) {
-            val profile = CertificateProfile.fromName(name)
+        for (profile in profiles) {
+            val name = profile.javaClass.simpleName
             val leaf = parse(issue(profile).certificate)
 
             assertEquals(name, profile.extendedKeyUsageOIDs, leaf.extendedKeyUsage)
             assertEquals(
                 "$name: critical extended key usage",
-                name == "timestamping",
+                profile is CertificateProfile.Timestamping,
                 Extension.extendedKeyUsage.id in leaf.criticalExtensionOIDs
             )
         }
@@ -287,6 +299,87 @@ class AndroidCAIssuanceValidityTest {
 
         assertEquals(listOf("1.3.6.1.5.5.7.3.8"), leaf.extendedKeyUsage)
         assertTrue(Extension.extendedKeyUsage.id in leaf.criticalExtensionOIDs)
+    }
+
+    // -------------------------------------------------------------------------
+    // The certificates of a desktop TPM's two keys
+    // -------------------------------------------------------------------------
+
+    private val tpmName by lazy { TcgDeviceIdentityName(SoftwareTpm().ekCertificate) }
+
+    private fun X509Certificate.extension(oid: ASN1ObjectIdentifier): ASN1Encodable =
+        ASN1OctetString.getInstance(getExtensionValue(oid.id)).let { ASN1Primitive.fromByteArray(it.octets) }
+
+    private fun X509Certificate.extensionOIDs(): Set<String> = criticalExtensionOIDs + nonCriticalExtensionOIDs
+
+    private val usualExtensions = setOf(
+        Extension.basicConstraints.id, Extension.keyUsage.id,
+        Extension.subjectKeyIdentifier.id, Extension.authorityKeyIdentifier.id
+    )
+
+    private val digitalSignatureOnly = List(9) { it == 0 }
+
+    /** Issues [profile] and checks all its extensions, its validity and what is stored of it. */
+    private fun assertTpmKeyCertificate(
+        profile: CertificateProfile, policies: List<String>, purposes: List<String>?
+    ) {
+        caWithIntermediate(daysFromNow(-10), daysFromNow(1000))
+
+        val leaf = parse(issue(profile).certificate)
+
+        assertEquals(
+            usualExtensions + Extension.subjectAlternativeName.id + Extension.certificatePolicies.id +
+                (if (purposes == null) emptySet() else setOf(Extension.extendedKeyUsage.id)),
+            leaf.extensionOIDs()
+        )
+        assertEquals(setOf(Extension.basicConstraints.id, Extension.keyUsage.id), leaf.criticalExtensionOIDs)
+        assertEquals(-1, leaf.basicConstraints)
+        assertEquals(digitalSignatureOnly, leaf.keyUsage.toList())
+        assertEquals(purposes, leaf.extendedKeyUsage)
+        assertEquals(
+            tpmName.toGeneralNames(),
+            GeneralNames.getInstance(leaf.extension(Extension.subjectAlternativeName)).names.toList()
+        )
+        val issuedPolicies = CertificatePolicies.getInstance(leaf.extension(Extension.certificatePolicies))
+            .policyInformation
+        assertEquals(policies, issuedPolicies.map { it.policyIdentifier.id })
+        issuedPolicies.forEach { assertNull("a policy has a qualifier", it.policyQualifiers) }
+
+        assertEquals("CN=leaf.example.com", leaf.subjectX500Principal.name)
+        assertEquals(365L, (leaf.notAfter.time - leaf.notBefore.time) / DAY)
+        coVerify(exactly = 1) { dao.insert(match { it.profile == "idevid" && !it.isCA }) }
+    }
+
+    @Test
+    fun `an attestation key's certificate names its TPM and has the two IAK policies`() =
+        assertTpmKeyCertificate(
+            CertificateProfile.TcgIAK(tpmName),
+            policies = listOf("2.23.133.11.1.1", "2.23.133.11.1.3"),
+            purposes = null
+        )
+
+    @Test
+    fun `a signing key's certificate names its TPM and has the two IDevID policies`() =
+        assertTpmKeyCertificate(
+            CertificateProfile.TcgIDevID(tpmName),
+            policies = listOf("2.23.133.11.1.1", "2.23.133.11.1.2"),
+            purposes = listOf("1.3.6.1.5.5.7.3.2")
+        )
+
+    @Test
+    fun `the certificate screen's IDevID profile is unchanged`() {
+        caWithIntermediate(daysFromNow(-10), daysFromNow(1000))
+        val profile = CertificateProfile.fromName("idevid")
+
+        val leaf = parse(issue(profile).certificate)
+
+        assertEquals(CertificateProfile.IDevID(), profile)
+        assertEquals(usualExtensions, leaf.extensionOIDs())
+        assertEquals(setOf(Extension.basicConstraints.id, Extension.keyUsage.id), leaf.criticalExtensionOIDs)
+        assertEquals(-1, leaf.basicConstraints)
+        assertEquals(digitalSignatureOnly, leaf.keyUsage.toList())
+        assertEquals(365L, (leaf.notAfter.time - leaf.notBefore.time) / DAY)
+        coVerify(exactly = 1) { dao.insert(match { it.profile == "idevid" }) }
     }
 
     // -------------------------------------------------------------------------
@@ -324,7 +417,7 @@ class AndroidCAIssuanceValidityTest {
     // Android Keystore's.
     // -------------------------------------------------------------------------
 
-    private class InMemoryKeyStoreSpi : KeyStoreSpi() {
+    internal class InMemoryKeyStoreSpi : KeyStoreSpi() {
         private val entries = linkedMapOf<String, Pair<Key, Array<Certificate>>>()
 
         fun put(alias: String, key: PrivateKey, cert: Certificate) {

@@ -27,12 +27,14 @@ import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x500.X500NameBuilder
 import org.bouncycastle.asn1.x500.style.BCStyle
 import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.CertificatePolicies
 import org.bouncycastle.asn1.x509.ExtendedKeyUsage
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.asn1.x509.GeneralName
 import org.bouncycastle.asn1.x509.GeneralNames
 import org.bouncycastle.asn1.x509.KeyPurposeId
 import org.bouncycastle.asn1.x509.KeyUsage
+import org.bouncycastle.asn1.x509.PolicyInformation
 import org.bouncycastle.asn1.x509.SubjectKeyIdentifier
 import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier
 import org.bouncycastle.asn1.x509.CRLNumber
@@ -819,7 +821,7 @@ class AndroidCA internal constructor(
      * Apply X.509 extensions based on the certificate profile.
      *
      * Always adds: BasicConstraints(false), SubjectKeyIdentifier, AuthorityKeyIdentifier.
-     * Conditionally adds: KeyUsage, ExtendedKeyUsage, SubjectAlternativeName.
+     * Conditionally adds: KeyUsage, ExtendedKeyUsage, SubjectAlternativeName, CertificatePolicies.
      */
     private fun applyProfileExtensions(
         certBuilder: JcaX509v3CertificateBuilder,
@@ -849,20 +851,28 @@ class AndroidCA internal constructor(
             )
         }
 
+        val names = mutableListOf<GeneralName>()
         profile.san?.let { san ->
-            val names = mutableListOf<GeneralName>()
             san.dnsNames.forEach { names.add(GeneralName(GeneralName.dNSName, it)) }
             san.ipAddresses.forEach { ip ->
                 names.add(GeneralName(GeneralName.iPAddress, ip))
             }
             san.emailAddresses.forEach { names.add(GeneralName(GeneralName.rfc822Name, it)) }
+        }
+        profile.tcgDeviceIdentityName?.let { names.addAll(it.toGeneralNames()) }
+        if (names.isNotEmpty()) {
+            certBuilder.addExtension(
+                Extension.subjectAlternativeName, false,
+                GeneralNames(names.toTypedArray())
+            )
+        }
 
-            if (names.isNotEmpty()) {
-                certBuilder.addExtension(
-                    Extension.subjectAlternativeName, false,
-                    GeneralNames(names.toTypedArray())
-                )
-            }
+        if (profile.certificatePolicyOIDs.isNotEmpty()) {
+            val policies = profile.certificatePolicyOIDs.map { PolicyInformation(ASN1ObjectIdentifier(it)) }
+            certBuilder.addExtension(
+                Extension.certificatePolicies, false,
+                CertificatePolicies(policies.toTypedArray())
+            )
         }
     }
 

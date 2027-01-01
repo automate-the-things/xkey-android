@@ -54,8 +54,11 @@ All paths are under `app/src/main/kotlin/com/automatethethings/xkey/`.
   and no pairing or unpairing replaces it.
 - `ui/EnrollmentRefusalLabel.kt`: the labels the screens show for the refusal
   cases.
-- `ca/AndroidCA.kt`: `issueForPublicKey` with `CertificateProfile.IDevID()`,
-  and `getCABundle` for the chain.
+- `ca/AndroidCA.kt`: `issueForPublicKey` with `CertificateProfile.TcgIAK` and
+  `CertificateProfile.TcgIDevID`, and `getCABundle` for the chain.
+- `ca/TcgDeviceIdentityName.kt`: the name of the desktop's TPM, built from its
+  verified EK certificate, which both certificates carry (see
+  [The issued certificates](#the-issued-certificates)).
 - `truststore/IDevIDVerifier.kt`: checks the EK certificate against the trust
   store's TPM vendor roots (see
   [trust-store-bootstrap](../trust-store-bootstrap/architecture.md)). A stored
@@ -130,11 +133,11 @@ names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 | Step | What happens | Request |
 |------|--------------|---------|
 | 1 | Ask for the enrollment package: the TCG-CSR-IDEVID, the IAK and IDevID public areas, and the EK certificate. | `remote.getTCGCSRIDevID` |
-| 2 | Verify the package: the CSR parses; the IAK and IDevID public areas beside it equal the ones inside it; its self-signature verifies; the EK certificate is present, the copies inside and beside the CSR agree when both are sent, it parses, is in date, and `IDevIDVerifier` returns `Trusted`. | none |
+| 2 | Verify the package: the CSR parses; the IAK and IDevID public areas beside it equal the ones inside it; its self-signature verifies; the EK certificate is present, the copies inside and beside the CSR agree when both are sent, it parses, is in date, and `IDevIDVerifier` returns `Trusted`. Then build the TPM's name from that certificate, which needs its TPM manufacturer, authority key identifier and positive serial number. | none |
 | 3 | Credential activation: a random secret is wrapped to the endorsement key and bound to the IAK's Name with `TpmMakeCredential.make`, under the profile `TpmMakeCredential.ekProfile` takes from the EK certificate's key (RSA 2048 and ECC P-256: SHA-256, AES-128; RSA 3072 and ECC P-384: SHA-384, AES-256; ECC P-521: SHA-512, AES-256), with RSA-OAEP for an RSA EK and ECDH plus KDFe for an ECC EK; the desktop must return exactly that secret. | `remote.activateCredential` |
 | 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR, name the IAK as its signer and verify under the IAK (`TpmQuoteVerifier`; see [The signer's name](#the-signers-name)). | `remote.getAttestationQuote` |
 | 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. It must name the IAK as its signer, as in step 4, and the IDevID as the certified object. | none |
-| 6 | If no xkms server is configured by now (see [The settings gate](#the-settings-gate)) and the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate with the IDevID profile. | none |
+| 6 | If no xkms server is configured by now (see [The settings gate](#the-settings-gate)) and the desktop is still paired on its session, issue the IAK certificate and the IDevID certificate, each with its own profile and both with the one name of step 2 (see [The issued certificates](#the-issued-certificates)). | none |
 | 7 | If there is still no xkms server configured, hand both certificates and the CA bundle back. Then, if there is still no xkms server configured and the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its IDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
 
 Activation (step 3) is what gives the EK certificate meaning: everything else
@@ -142,6 +145,37 @@ in the package is public. The quote (step 4) shows the IAK signs this TPM's
 current state now. Certification (step 5) is what ties the IDevID to the same
 TPM; the CSR's self-signature alone only shows that someone holds the IDevID
 private key, which a software key satisfies.
+
+### The issued certificates
+
+Both certificates follow TCG "TPM 2.0 Keys for Device Identity and
+Attestation", Version 1.1 (23 April 2025), section 8, so that a verifier can
+tell which TPM they belong to and which of the two kinds each one is.
+
+The subjectAltName, not critical, has two `otherName` entries, the same in both
+certificates:
+
+| Entry | Value |
+|-------|-------|
+| hardwareModuleName 1.3.6.1.5.5.7.8.4 (RFC 4108) | `hwType` 2.23.133.1.2 (a TPM 2.0); `hwSerialNum`: the TPM manufacturer, the EK certificate's authority key identifier and its serial number, joined with colons, for example `id:49465800:0A1BCD00EF:1234` |
+| permanentIdentifier 1.3.6.1.5.5.7.8.3 (RFC 4043) | the SHA-256 digest of the EK certificate in lower-case hexadecimal, assigner 2.23.133.12.1 |
+
+The manufacturer is the attribute 2.23.133.2.1 of the EK certificate. It is
+looked for in the subject, then in the subjectDirectoryAttributes, then in a
+directory name of the subjectAltName. The hexadecimal digits of `hwSerialNum`
+are upper-case, two for each byte, and the serial number has no leading zero
+byte.
+
+| | IAK | IDevID |
+|---|-----|--------|
+| Certificate policies, not critical, without qualifiers | 2.23.133.11.1.1 (verified TPM residency), 2.23.133.11.1.3 | 2.23.133.11.1.1 (verified TPM residency), 2.23.133.11.1.2 |
+| Key usage | `digitalSignature` | `digitalSignature` |
+| Extended key usage | none | client authentication |
+
+`TcgDeviceIdentityName` takes the EK certificate that step 2 has verified and
+nothing else. The name the desktop gives itself appears only in the subject. A
+certificate issued before this form is not rewritten: the desktop keeps its
+pairing, and its next enrollment issues the new form.
 
 ### The signer's name
 
@@ -430,7 +464,7 @@ attested. The labels change nothing that is stored or enforced.
 | Case (audit name) | Recorded when |
 |-------------------|---------------|
 | `MalformedPackage` (`malformed-package`) | Step 1 reply does not parse (for example a missing `csr`); the CSR does not parse; a public area beside the CSR differs from the one inside it; the CSR self-signature fails; an EK certificate copy does not parse or the two copies disagree; the IAK's name algorithm has no PCR bank. |
-| `UntrustedEndorsement` (`untrusted-endorsement`) | No EK certificate; it is not currently valid; no `IDevIDVerifier` is configured; the verifier answers self-signed, untrusted, no certificate or error. |
+| `UntrustedEndorsement` (`untrusted-endorsement`) | No EK certificate; it is not currently valid; no `IDevIDVerifier` is configured; the verifier answers self-signed, untrusted, no certificate or error; it is trusted but has no TPM manufacturer of the form `id:` and eight hexadecimal digits, no authority key identifier or no positive serial number. |
 | `ActivationUnsupported` (`activation-unsupported`) | The desktop answers an error, or gives no answer, at step 1, 3, 4 or 7; the step 3 or step 7 reply does not parse; the desktop answers `stored = false` at step 7; the EK's key is outside the EK templates; the challenge cannot be built; with onboarding required, the ceremony fails any other way or cannot run (see Policy). |
 | `ActivationMismatch` (`activation-mismatch`) | The desktop returns a different secret at step 3: it does not hold the endorsement key it presented. |
 | `QuoteInvalid` (`quote-invalid`) | The step 4 reply does not parse; the quote echoes another nonce, carries no PCR values, omits a requested PCR, or fails verification. |
@@ -526,13 +560,20 @@ These are the current behaviour, not plans:
 Unit tests (JVM, `app/src/test`), run in CI:
 
 - `ble.TcgEnrollmentCeremonyTest`: the whole ceremony against `SoftwareTpm`,
-  at least one refusal of every case except `UntrustedEndorsement` (see
+  at least one refusal of every case (more of `UntrustedEndorsement` in
   `ble.GattServerEndorsementVerifierTest`), desktop error answers and missing
   replies, the step 7 cases, unpairing during the ceremony, an xkms server
   configured before issuing, before sending and before recording, settings that
   cannot be read, a failed ceremony with onboarding required, a failure after
   the desktop was unpaired or paired again, and an enrolled record, a refusal
-  or an unpairing that cannot be written.
+  or an unpairing that cannot be written. It also covers the TPM's name in both
+  certificates, and an EK certificate that cannot give one refused before any
+  challenge.
+- `ca.TcgDeviceIdentityNameTest`: the name from EK certificates of each form,
+  and the forms it refuses.
+- `ca.TcgIdentityPairTest`: a check of the two certificates written from the
+  rules above, on certificates `AndroidCA` signed: the pair of one TPM, its
+  policies exchanged, and a pair of two TPMs.
 - `settings.TrustedComputingPolicyTest`: what each policy setting refuses and
   allows, and that trusted computing off ignores them.
 - `ble.NewDevicePairingGateTest`: `trustNewDevices` before the pairing prompt.
