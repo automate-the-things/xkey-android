@@ -1,4 +1,5 @@
-# nightly-template: v1.15 — the known-red and long-horizon jobs, off the push path.
+# nightly-template: v1.16 — the known-red and long-horizon jobs, off the push path.
+# v1.16 (2027-01-01): github/codeql-action v3.38.3 -> v3.39.7.
 # v1.15 (2026-12-31): the `scans` job grants `packages: read`, which scans.yml
 # v1.1.2 requests to pull the published toolchain image.
 # v1.14 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81): a
@@ -226,7 +227,7 @@ jobs:
 
       - name: Upload Trivy SARIF
         if: always() && github.server_url == 'https://github.com'
-        uses: github/codeql-action/upload-sarif@9f759ee644a3e7c15c1390abf49868036c00067b # v3.38.3
+        uses: github/codeql-action/upload-sarif@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
         with:
           sarif_file: trivy-results.sarif
           category: trivy-fs
