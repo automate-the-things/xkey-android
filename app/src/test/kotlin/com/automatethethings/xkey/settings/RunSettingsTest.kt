@@ -63,6 +63,9 @@ class RunSettingsTest {
     private val appStores = File(app.filesDir, "datastore")
     private val run = RunSettings()
 
+    /** Stands in for the app lock settings of a run: a store that holds nothing. */
+    private val appLockOfTheRun get() = AppLockSettingsRepository(app.plain)
+
     private fun write(store: DataStore<Preferences>) = runBlocking { store.edit { it[KEY] = "value" } }
 
     private fun appCopy() = app.getSharedPreferences(AppSealStartupSettings.PREFS_NAME, Context.MODE_PRIVATE)
@@ -108,19 +111,45 @@ class RunSettingsTest {
     }
 
     @Test
-    fun `the app's start-up copy is read and the run's is written`() {
+    fun `the app decides about its seal by its own settings, whoever is first`() {
         appCopy().edit().putLong("seal_timeout_ms", 7L).putInt("seal_timeout_hours", 1)
             .putBoolean("seal_on_reboot", true).commit()
         val before = appCopy().all.toMap()
+        val held = AppSealStartupValues(sealTimeoutMs = 7L, sealOnReboot = true)
+        val orders = mapOf<String, (write: () -> Unit, read: () -> Unit) -> Unit>(
+            "the settings are written first" to { write, read -> write(); read() },
+            "the decision is first" to { write, read -> read(); write() },
+        )
+        for ((order, start) in orders) {
+            val ofRun = RunSettings()
+            val context = RunSettingsContext(app)
+            context.useRun(ofRun)
+            fun copy() = AppSealStartupSettings(
+                context.getSharedPreferences(AppSealStartupSettings.PREFS_NAME, Context.MODE_PRIVATE)
+            )
+            // As the app does it: made at the start of onCreate, written by another thread.
+            val followed = copy()
+            var decidedBy: AppSealStartupValues? = null
+
+            start({ followed.write(AppLockSettingsData().effective(null)) }, { decidedBy = copy().read() })
+            assertEquals(order, held, decidedBy)
+
+            context.started(appLockOfTheRun)
+            assertEquals(order, AppSealStartupValues(sealTimeoutMs = null, sealOnReboot = false), copy().read())
+            assertEquals(order, before, appCopy().all)
+            assertTrue(order, ofRun.remove(app))
+        }
+    }
+
+    @Test
+    fun `a run that has written no seal settings has the defaults once the app is started`() {
+        appCopy().edit().putBoolean("seal_on_reboot", true).commit()
         val context = RunSettingsContext(app)
         context.useRun(run)
+        context.started(appLockOfTheRun)
+
         val copy = context.getSharedPreferences(AppSealStartupSettings.PREFS_NAME, Context.MODE_PRIVATE)
-        assertEquals(before, copy.all)
-
-        AppSealStartupSettings(copy).write(AppLockSettingsData().effective(null))
-
-        assertFalse(copy.getBoolean("seal_on_reboot", true))
-        assertEquals(before, appCopy().all)
+        assertEquals(null, AppSealStartupSettings(copy).read())
     }
 
     @Test
@@ -158,9 +187,16 @@ class RunSettingsTest {
         }
     }
 
+    private fun writeStartupCopy() {
+        val context = RunSettingsContext(app).apply { useRun(run) }
+        context.getSharedPreferences(AppSealStartupSettings.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().putInt("written", 1).commit()
+        assertEquals(listOf("${run.startupCopyName}.xml"), preferencesFiles())
+    }
+
     @Test
     fun `a run deletes its own files at its end`() {
-        RunSettingsContext(app).useRun(run)
+        writeStartupCopy()
         run.bind(app, listOf(plainStore))
         write(app.plain)
         appCopy().edit().putInt("kept", 1).commit()
@@ -174,7 +210,7 @@ class RunSettingsTest {
 
     @Test
     fun `the next start deletes what a killed run left and nothing beside it`() {
-        RunSettingsContext(app).useRun(run)
+        writeStartupCopy()
         run.bind(app, listOf(plainStore))
         write(app.plain)
         val name = run.directory(app).name

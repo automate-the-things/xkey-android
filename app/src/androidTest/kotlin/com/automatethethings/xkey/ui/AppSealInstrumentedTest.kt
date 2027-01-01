@@ -22,7 +22,6 @@ import android.content.Context
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
-import android.provider.Settings
 import android.util.Log
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.EditText
@@ -42,13 +41,12 @@ import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import com.automatethethings.xkey.R
-import com.automatethethings.xkey.XKeyApplication
 import com.automatethethings.xkey.XKeyTestRunner
 import com.automatethethings.xkey.auth.SessionAuthManager
-import com.automatethethings.xkey.crypto.AppSealKeyring
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.AppSeal
+import com.automatethethings.xkey.lock.RunAppSeal
 import com.automatethethings.xkey.lock.SealReason
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.Request
@@ -57,6 +55,7 @@ import com.automatethethings.xkey.protocol.Response
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -65,12 +64,14 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
+import java.util.UUID
 
 /**
  * The app seal end to end, on an Android emulator only: the test sets a
  * screen lock PIN in its setup and removes it after, which it never does on
  * a phone (it skips unless the device is an emulator with no screen lock).
+ * It fails, before it changes anything, when the app holds a keyring or a sealed
+ * record, and it deletes the keyring it makes at its end ([RunAppSeal]).
  *
  * Seal from the app bar, a paired request is refused with "App is sealed",
  * unseal with the PIN on the system credential screen through UiAutomator,
@@ -83,29 +84,40 @@ class AppSealInstrumentedTest {
     private val context: Context = instrumentation.targetContext
     private var scenario: ActivityScenario<MainActivity>? = null
     private var pinSet = false
+    private val seal = RunAppSeal(context, "AppSealInstrumentedTest ${UUID.randomUUID()}")
 
     @Before
     fun setUp() {
         assumeTrue("runs on an emulator only", isEmulator())
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         assumeFalse("a screen lock is already set; it is never replaced", keyguard?.isDeviceSecure == true)
+        seal.requireNothingHeld()
         shell("locksettings set-pin $PIN")
         pinSet = true
         awaitCondition("the test PIN was not set") { keyguard?.isDeviceSecure == true }
         XKeyTestRunner.keepAppUnlocked = false
-        ensureUnsealedKeyring()
+        // The app started before the test's PIN existed, so it made no keyring.
+        seal.create()
+        assertFalse("the app is sealed", AppSeal.isSealed)
     }
 
     @After
     fun tearDown() {
-        scenario?.close()
-        XKeyTestRunner.keepAppUnlocked = true
-        AppLock.machine.unlocked()
-        if (pinSet) {
-            // A run that failed after the seal leaves the app sealed; removing
-            // the PIN then strands the keyring, so reset it first.
-            resetIfStillSealed(context)
-            shell("locksettings clear --old $PIN")
+        // Closing the activity can fail, and then the keyring and the PIN still have to go.
+        try {
+            scenario?.close()
+        } finally {
+            XKeyTestRunner.keepAppUnlocked = true
+            AppLock.machine.unlocked()
+            if (pinSet) {
+                // Removing the PIN destroys the key that opens a sealed keyring, so
+                // the keyring goes first.
+                try {
+                    seal.remove()
+                } finally {
+                    shell("locksettings clear --old $PIN")
+                }
+            }
         }
     }
 
@@ -140,20 +152,6 @@ class AppSealInstrumentedTest {
         awaitCondition("the PIN did not unseal the app", PROMPT_TIMEOUT_MS) { !AppSeal.isSealed }
         assertTrue(!AppLock.machine.isLocked)
         assertNull("refused after the unseal", call(handler).error)
-    }
-
-    /**
-     * The app started before the test's PIN existed, so it made no keyring;
-     * make it now, as a start with a screen lock does.
-     */
-    private fun ensureUnsealedKeyring() {
-        if (AppSealKeyring.installed() == null) {
-            val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
-            val dir = File(context.noBackupFilesDir, XKeyApplication.APP_SEAL_DIR)
-            AppSeal.createAtLaunch(AppSealKeyring(dir, bootCount = { bootCount }))
-        }
-        assumeTrue("the app has no keyring", AppSealKeyring.installed() != null)
-        assumeFalse("the app is already sealed", AppSeal.isSealed)
     }
 
     /**
@@ -344,22 +342,6 @@ class AppSealInstrumentedTest {
                 for (i in 0 until node.childCount) node.getChild(i)?.let { queue.addLast(it) }
             }
             return null
-        }
-
-        /**
-         * Resets the app seal when a test ends with the app still sealed: the
-         * test's PIN is about to be removed, which destroys the credential key,
-         * so the sealed data key can never be opened again. The keyring is
-         * deleted and forgotten, so the next run makes a new one instead of
-         * skipping as already sealed.
-         */
-        fun resetIfStillSealed(context: Context) {
-            if (!AppSeal.isSealed) return
-            Log.w(TAG, "the app is still sealed at the end of the test; resetting its keyring")
-            runCatching {
-                File(context.noBackupFilesDir, XKeyApplication.APP_SEAL_DIR).deleteRecursively()
-            }.onFailure { Log.w(TAG, "could not delete the keyring", it) }
-            AppSealKeyring.uninstallForTest()
         }
     }
 }

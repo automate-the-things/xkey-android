@@ -17,13 +17,23 @@ package com.automatethethings.xkey.settings
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.AuditOperationType
+import com.automatethethings.xkey.audit.NoAuditEntries
+import com.automatethethings.xkey.audit.RunAuditRows
+import com.automatethethings.xkey.audit.names
+import com.automatethethings.xkey.storage.XKeyDatabase
+import kotlin.concurrent.thread
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -40,6 +50,10 @@ import org.junit.runner.RunWith
  */
 @RunWith(AndroidJUnit4::class)
 class MediaSigningSettingsRepositoryTest {
+
+    /** The changes are made in the store of the test, so the log of the app says nothing of them. */
+    @get:Rule
+    val noAuditEntries = NoAuditEntries()
 
     private lateinit var repository: MediaSigningSettingsRepository
     private lateinit var preferences: RunPreferences
@@ -100,6 +114,28 @@ class MediaSigningSettingsRepositoryTest {
         repository.setAutoSignEnabled(false)
 
         assertFalse(repository.getSettings().autoSignEnabled)
+    }
+
+    /** Shows that [NoAuditEntries] holds over the log the app really keeps. */
+    @Test
+    fun aChangeInTheStoreOfTheTestLeavesNoAuditEntry() = runBlocking {
+        val log = XKeyDatabase.getInstance(ApplicationProvider.getApplicationContext()).auditLogDao()
+        val before = log.getByOperationType(AuditOperationType.SETTINGS_CHANGED).map { it.id }
+
+        repository.setAutoSignEnabled(true)
+        // Written from another thread, so it comes. The entry of the test would have come with it.
+        val marker = "no-audit-entries-${System.nanoTime()}"
+        val rows = RunAuditRows(XKeyDatabase.getInstance(ApplicationProvider.getApplicationContext()))
+        rows.expect(AuditOperationType.SETTINGS_CHANGED, marker)
+        thread { AuditLogger.logSettingsChanged(settingName = marker, newValue = "true") }.join()
+        withTimeoutOrNull(5_000) {
+            while (rows.rows(AuditOperationType.SETTINGS_CHANGED, marker).isEmpty()) delay(20)
+        }
+        val added = log.getByOperationType(AuditOperationType.SETTINGS_CHANGED).filter { it.id !in before }
+        rows.removeExpected()
+
+        assertTrue("the log of the app does not write", added.any { it.names(marker) })
+        assertFalse("the change of the test is in the log", added.any { it.names("mediaAutoSign") })
     }
 
     @Test

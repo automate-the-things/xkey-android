@@ -24,7 +24,6 @@ import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.SyncCodec
 import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.pin.SystemLockoutClock
-import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.piv.PivSlot
 import com.automatethethings.xkey.piv.RunPivSlot
 import com.automatethethings.xkey.settings.AttestationBiometricPolicy
@@ -121,7 +120,7 @@ class RequestHandlerPinAndDataFamilyTest {
                 sessionAuthManager = SessionAuthManager(),
                 pairedDeviceRepository = pairedDevices,
                 pinManager = PinManager(pinSettings, { false }),
-                pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(context).pivSlotDao())
+                pivKeyManager = ownPivSlot.manager(context, XKeyDatabase.getInstance(context).pivSlotDao())
             )
             pairedDevices.addDevice(peerKeyHex, "PinAndDataFamilyTest Desktop $runId")
         }
@@ -147,8 +146,9 @@ class RequestHandlerPinAndDataFamilyTest {
                 for (oathId in createdOathIds) {
                     runCatching { db.oathCredentialDao().deleteByOathId(oathId) }
                 }
+                // The app gives a credential an id of its own; the account name is this suite's.
                 for (credential in db.oathCredentialDao().getAll()) {
-                    if (credential.oathId.contains(runId)) {
+                    if (credential.oathId.contains(runId) || credential.accountName.contains(runId)) {
                         runCatching { db.oathCredentialDao().deleteByOathId(credential.oathId) }
                     }
                 }
@@ -157,9 +157,7 @@ class RequestHandlerPinAndDataFamilyTest {
                     runCatching { db.contactDao().deleteByFingerprint(fingerprint) }
                 }
 
-                if (ownPivSlot.holdsOwnKey()) {
-                    runCatching { PivKeyManager(db.pivSlotDao()).deleteKey(pivSlot) }
-                }
+                runCatching { ownPivSlot.remove(db.pivSlotDao()) }
             }
             pairedDevices.removeDevice(peerKeyHex)
             preferences.close()
@@ -381,11 +379,8 @@ class RequestHandlerPinAndDataFamilyTest {
     fun pivListSlotsReportsALastUsedTimeOnceASlotHasSigned() {
         val slotId = pivSlot.hexId
         runBlocking { ownPivSlot.claim(context) }
-        try {
-            call("local.pivGenerateKey", JSONObject().put("slot", slotId).put("algorithm", "ES256"))
-        } finally {
-            ownPivSlot.made()
-        }
+        // Refused when the slot has got a key since the check, see RunPivSlot.manager.
+        call("local.pivGenerateKey", JSONObject().put("slot", slotId).put("algorithm", "ES256"))
 
         assertNull(
             "a freshly generated slot has never been used",

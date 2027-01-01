@@ -121,6 +121,9 @@ class FileOperationFlowTest {
     /** Files the tests create, deleted in teardown. */
     private val scratch = mutableListOf<File>()
 
+    /** The files of [scratch] a test encrypts into. */
+    private val encryptedFiles = mutableListOf<File>()
+
     @Before
     fun setUp() {
         val db = XKeyDatabase.getInstance(context)
@@ -172,6 +175,9 @@ class FileOperationFlowTest {
     @After
     fun tearDown() {
         Intents.release()
+
+        // A test that failed before its own check may have left a one-time key.
+        encryptedFiles.filter { it.length() > 0 }.forEach { file -> runCatching { removeOneTimeKey(file) } }
 
         // Keystore first: deleting a key is itself audited, so the audit rows
         // below have to go after it.
@@ -537,7 +543,7 @@ class FileOperationFlowTest {
 
     @Test
     fun encryptOperation_writesAnXkeyencFileForTheSelectedRecipient() {
-        val encrypted = scratchFile("xkey-fileop-out-$suffix.xkeyenc")
+        val encrypted = encryptedFile("xkey-fileop-out-$suffix.xkeyenc")
         stubDocumentPicker(Intent.ACTION_CREATE_DOCUMENT, uriFor(encrypted))
         val scenario = launch(textFile)
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_encrypt))
@@ -558,7 +564,7 @@ class FileOperationFlowTest {
 
     @Test
     fun encryptOperation_auditsTheRecipientFingerprint() {
-        val encrypted = scratchFile("xkey-fileop-audit-$suffix.xkeyenc")
+        val encrypted = encryptedFile("xkey-fileop-audit-$suffix.xkeyenc")
         stubDocumentPicker(Intent.ACTION_CREATE_DOCUMENT, uriFor(encrypted))
         val scenario = launch(textFile)
         clickClickableWithExactText(scenario, string(scenario, R.string.file_operation_encrypt))
@@ -580,7 +586,7 @@ class FileOperationFlowTest {
      */
     @Test
     fun decryptOperation_recoversAFileEncryptedForTheSelectedKey() {
-        val encrypted = scratchFile("xkey-fileop-round-$suffix.xkeyenc")
+        val encrypted = encryptedFile("xkey-fileop-round-$suffix.xkeyenc")
         runBlocking {
             FileOutputStream(encrypted).use { output ->
                 FileEncryptor(
@@ -610,7 +616,7 @@ class FileOperationFlowTest {
 
     @Test
     fun decryptOperation_recordsKeyUsageAndWritesAnAuditEntry() {
-        val encrypted = scratchFile("xkey-fileop-used-$suffix.xkeyenc")
+        val encrypted = encryptedFile("xkey-fileop-used-$suffix.xkeyenc")
         runBlocking {
             FileOutputStream(encrypted).use { output ->
                 FileEncryptor(
@@ -709,6 +715,8 @@ class FileOperationFlowTest {
 
     private fun scratchFile(name: String): File =
         File(context.cacheDir, name).also { scratch.add(it) }
+
+    private fun encryptedFile(name: String): File = scratchFile(name).also { encryptedFiles.add(it) }
 
     /**
      * Embeds signature metadata into [file] the way a signed photo carries it:
@@ -884,6 +892,11 @@ class FileOperationFlowTest {
      * entry it is, so a key the app made for something else is never taken.
      */
     private fun assertOneTimeKeyIsGone(encrypted: File) {
+        assertEquals("encrypting must not leave its one-time key behind", emptyList<String>(), removeOneTimeKey(encrypted))
+    }
+
+    /** Deletes the one-time key [encrypted] was made with and gives the aliases it was found under. */
+    private fun removeOneTimeKey(encrypted: File): List<String> {
         val oneTimeKey = oneTimePublicKeyOf(encrypted.readBytes())
         val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
         val left = keyStore.aliases().toList().filter { alias ->
@@ -891,7 +904,7 @@ class FileOperationFlowTest {
             runCatching { keyStore.getCertificate(alias)?.publicKey?.encoded }.getOrNull().contentEquals(oneTimeKey)
         }
         left.forEach { keyStore.deleteEntry(it) }
-        assertEquals("encrypting must not leave its one-time key behind", emptyList<String>(), left)
+        return left
     }
 
     private companion object {

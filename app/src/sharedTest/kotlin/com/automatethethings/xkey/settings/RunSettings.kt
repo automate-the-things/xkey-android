@@ -112,14 +112,15 @@ internal class RunSettings {
          *
          * @return Whether nothing is left.
          */
-        fun removeLeftovers(app: Context): Boolean {
+        fun removeLeftovers(app: Context): Boolean = leftovers(app).map { remove(app, it) }.all { it }
+
+        /** The names under which runs, this one too, keep settings at the moment. */
+        fun leftovers(app: Context): List<String> {
             val directories = app.cacheDir.list().orEmpty().toList()
             // A write that was cut short leaves the preferences as <name>.xml.bak.
             val preferences = File(app.dataDir, "shared_prefs").list().orEmpty()
                 .map { it.removeSuffix(".bak").removeSuffix(".xml") }
             return (directories + preferences).distinct().filter(RUN_NAME::matches)
-                .map { remove(app, it) }
-                .all { it }
         }
 
         private fun remove(app: Context, name: String): Boolean {
@@ -224,20 +225,45 @@ internal class RunSettingsContext(base: Context) : ContextWrapper(base) {
     @Volatile
     private var startupCopy: String? = null
 
+    @Volatile
+    private var starting = false
+
     /** Leaves the start-up copy the app's own. */
     fun useApp() {
         startupCopy = AppSealStartupSettings.PREFS_NAME
     }
 
-    /** Gives [run] a start-up copy of its own, which starts with the values of the app's. */
+    /**
+     * Gives [run] a start-up copy of its own. Until [started] only writes go there,
+     * and the app's own copy is what is read. The app decides in its onCreate
+     * whether its keyring opens, while another thread already writes the settings of
+     * the run, so the decision must not depend on which of the two is first.
+     */
     fun useRun(run: RunSettings) {
-        val own = baseContext.getSharedPreferences(run.startupCopyName, MODE_PRIVATE)
-        fill(own, baseContext.getSharedPreferences(AppSealStartupSettings.PREFS_NAME, MODE_PRIVATE).all)
+        starting = true
         startupCopy = run.startupCopyName
     }
 
-    override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences =
-        super.getSharedPreferences(redirected(name), mode)
+    /**
+     * Ends the start of the app: from now on the run reads what it wrote, and the
+     * seal settings in force are those of the run, which [settings] holds.
+     *
+     * The app's start puts the values it decides by in force. Its collector puts
+     * those of the run there, but only once, so if it was first the app's own would
+     * stay. Here the values of the run are put there again. The collector takes them
+     * from the same store under the same policy, so it may come before or after this.
+     */
+    fun started(settings: AppLockSettingsRepository) {
+        if (!starting) return
+        starting = false
+        runBlocking(Dispatchers.IO) { settings.getEffectiveSettings() }.applyToSeal()
+    }
+
+    override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
+        val preferences = super.getSharedPreferences(redirected(name), mode)
+        if (!starting || name != AppSealStartupSettings.PREFS_NAME) return preferences
+        return StartingCopy(super.getSharedPreferences(name, mode), preferences)
+    }
 
     override fun deleteSharedPreferences(name: String?): Boolean = super.deleteSharedPreferences(redirected(name))
 
@@ -247,19 +273,8 @@ internal class RunSettingsContext(base: Context) : ContextWrapper(base) {
         checkNotNull(startupCopy) { "$name was used before the run decided whose settings it uses" }
     }
 
-    private fun fill(preferences: SharedPreferences, values: Map<String, *>) {
-        val editor = preferences.edit()
-        for ((key, value) in values) {
-            when (value) {
-                is Boolean -> editor.putBoolean(key, value)
-                is Int -> editor.putInt(key, value)
-                is Long -> editor.putLong(key, value)
-                is Float -> editor.putFloat(key, value)
-                is String -> editor.putString(key, value)
-                is Set<*> -> editor.putStringSet(key, value.map { it as String }.toSet())
-                else -> error("$key has a value of an unknown kind")
-            }
-        }
-        check(editor.commit()) { "the start-up copy of this run could not be written" }
+    /** Reads the copy of the [app] and writes the one of the [run]. */
+    private class StartingCopy(app: SharedPreferences, private val run: SharedPreferences) : SharedPreferences by app {
+        override fun edit(): SharedPreferences.Editor = run.edit()
     }
 }
