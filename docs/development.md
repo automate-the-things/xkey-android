@@ -51,8 +51,10 @@ sums=$PWD/app/src/main/cpp/argon2/SHA256SUMS
 ```
 
 `make argon2-reference-kat` compiles the files for your machine and checks that
-they give the known answers. It also makes the memory and each thread fail and
-checks what `argon2_jni.c` answers, and that it overwrites its working memory.
+they give the known answers. It also makes memory, the start of a thread and the
+join of a thread fail, and checks what `argon2_jni.c` answers, that it overwrites
+its working memory and gives it back, and that no thread still computes when it
+returns.
 
 ## Available targets
 
