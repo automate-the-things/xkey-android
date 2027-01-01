@@ -153,7 +153,9 @@ class DnsTlsaResolver internal constructor(
      * Looks up TLSA records for [hostname]:[port]. Throws [DaneTlsaException]
      * when the lookup fails, DNSSEC is required but the AD flag is absent, or
      * no TLSA records exist. With an [EncryptedDns] each of these is an
-     * [EncryptedDnsException], which names the server that answered.
+     * [EncryptedDnsException], which names the server that answered, and so is
+     * an answer without one record that [DaneVerifier] can use. Records it cannot
+     * use are returned beside one that it can.
      */
     fun lookupTlsa(hostname: String, port: Int): List<TlsaRecord> {
         require(hostname.isNotBlank() && hostname.length <= 253) { "invalid hostname" }
@@ -283,6 +285,9 @@ class DnsTlsaResolver internal constructor(
             )
         }
         if (records.isEmpty()) throw DaneTlsaException("no TLSA records for query")
+        if (encryptedDns != null && records.none(DaneVerifier::isUsable)) {
+            throw DaneTlsaException("each has a usage, selector or matching type that is not supported")
+        }
         return records
     }
 }
@@ -318,6 +323,18 @@ object DaneVerifier {
         }
     }
 
+    /**
+     * Whether [record] can take part in [verifyPeerChain]: a DANE-TA or DANE-EE
+     * record with a selector and a matching type [computeTlsaData] supports. Any
+     * other record matches no certificate (RFC 6698 Section 4.1).
+     */
+    fun isUsable(record: TlsaRecord): Boolean =
+        (record.usage == TlsaRecord.USAGE_DANE_TA || record.usage == TlsaRecord.USAGE_DANE_EE) &&
+            (record.selector == TlsaRecord.SELECTOR_FULL_CERT || record.selector == TlsaRecord.SELECTOR_SPKI) &&
+            (record.matchingType == TlsaRecord.MATCHING_EXACT ||
+                record.matchingType == TlsaRecord.MATCHING_SHA256 ||
+                record.matchingType == TlsaRecord.MATCHING_SHA512)
+
     /** Verifies a single certificate against a single TLSA record. */
     fun matches(cert: X509Certificate, record: TlsaRecord): Boolean = try {
         MessageDigest.isEqual(computeTlsaData(cert, record.selector, record.matchingType), record.certData)
@@ -327,14 +344,13 @@ object DaneVerifier {
 
     /**
      * Verifies a presented chain against TLSA [records] for [hostname]. Any
-     * single matching DANE-TA or DANE-EE record satisfies the policy. Throws
+     * single matching DANE-TA or DANE-EE record satisfies the policy; a record
+     * that is not [usable][isUsable] is passed over. Throws
      * [DaneTlsaException] when no usable records exist or nothing matches.
      */
     fun verifyPeerChain(chain: List<X509Certificate>, records: List<TlsaRecord>, hostname: String) {
         if (chain.isEmpty()) throw DaneTlsaException("empty peer certificate chain")
-        val usable = records.filter {
-            it.usage == TlsaRecord.USAGE_DANE_TA || it.usage == TlsaRecord.USAGE_DANE_EE
-        }
+        val usable = records.filter(::isUsable)
         if (usable.isEmpty()) throw DaneTlsaException("no usable (DANE-TA/DANE-EE) TLSA records")
 
         val leaf = chain[0]

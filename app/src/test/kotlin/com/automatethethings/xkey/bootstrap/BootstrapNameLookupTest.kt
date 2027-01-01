@@ -251,6 +251,44 @@ class BootstrapNameLookupTest {
         assertEquals(0, ca.connections)
     }
 
+    /** Direct would succeed. The records are right for [leaf], except that the app cannot use them. */
+    @Test
+    fun anAnswerWithoutAUsableTlsaRecordEndsTheDownload() {
+        val ca = caServer()
+        val settings = settings("https://$HOST:${ca.port}").only(BootstrapMethod.DANE, BootstrapMethod.DIRECT)
+        val cases = UNUSABLE_RECORDS.map { listOf(it) } + listOf(UNUSABLE_RECORDS)
+        cases.forEach { records ->
+            val dns = dnsServer(tlsa = records.map { (usage, selector, matching) -> leafRecord(usage, selector, matching) })
+            val failure = downloadFailure(settings, lookup(dns))
+            assertEquals("$records: Direct is not tried", listOf(BootstrapMethod.DANE), failure.attempts.map { it.method })
+            assertSays("${nameOf(dns)} gave no usable TLSA record", failure.message!!)
+            assertTrue("$records: a failed lookup", causesOf(failure.attempts.single().error).any { it is EncryptedDnsException })
+            assertEquals("$records: no address is asked for", listOf("_${ca.port}._tcp.$HOST."), dns.queriedNames)
+        }
+        assertEquals("no connection is opened", 0, ca.connections)
+    }
+
+    @Test
+    fun aUsableTlsaRecordBesideUnusableOnesDecides() {
+        val ca = caServer()
+        val settings = settings("https://$HOST:${ca.port}")
+        val unusable = UNUSABLE_RECORDS.map { (usage, selector, matching) -> leafRecord(usage, selector, matching) }
+        listOf(unusable + leafRecord(), listOf(leafRecord()) + unusable).forEach { records ->
+            assertEquals(2, fetch(BootstrapMethod.DANE, settings, lookup(dnsServer(tlsa = records))).certificates.size)
+        }
+        assertEquals(2, ca.requests.size)
+
+        // The usable record is for another certificate, and the others do not stand in for it.
+        val other = DnsWire.tlsaRdata(
+            TlsaRecord.USAGE_DANE_EE, TlsaRecord.SELECTOR_SPKI, TlsaRecord.MATCHING_SHA256, ByteArray(32)
+        )
+        assertSays(
+            "Network error fetching",
+            failure(BootstrapMethod.DANE, settings, lookup(dnsServer(tlsa = unusable + other)))
+        )
+        assertEquals("no request without a match", 2, ca.requests.size)
+    }
+
     @Test
     fun aWrongDnsCertificateIsMetOnceAndNoQueryIsSent() {
         val ca = caServer()
@@ -341,8 +379,19 @@ class BootstrapNameLookupTest {
         respond: (ByteArray) -> ByteArray? = { null }
     ) = DnsTlsStubServer(identity, version, 0, respond).also { closeables.add(it) }
 
-    /** Knows the hosts of this test, and a DANE-EE record of [leaf] for each TLSA query. */
-    private fun dnsServer(tlsaFlags: Int = DnsWire.FLAGS_OK, delayMs: Long = 0): DnsTlsStubServer {
+    /** The data of a TLSA record with the SHA-256 of [leaf]'s public key, whatever its three fields say. */
+    private fun leafRecord(
+        usage: Int = TlsaRecord.USAGE_DANE_EE,
+        selector: Int = TlsaRecord.SELECTOR_SPKI,
+        matching: Int = TlsaRecord.MATCHING_SHA256
+    ): ByteArray = DnsWire.tlsaRdata(usage, selector, matching, sha256(leaf.certificate.publicKey.encoded))
+
+    /** Knows the hosts of this test, and the records [tlsa] for each TLSA query. */
+    private fun dnsServer(
+        tlsaFlags: Int = DnsWire.FLAGS_OK,
+        delayMs: Long = 0,
+        tlsa: List<ByteArray> = listOf(leafRecord())
+    ): DnsTlsStubServer {
         val addresses = DnsTlsStubServer.answering(
             mapOf(
                 HOST to listOf("127.0.0.1"),
@@ -355,12 +404,8 @@ class BootstrapNameLookupTest {
         return stub { query ->
             Thread.sleep(delayMs)
             if (DnsWire.queriedType(query) != DnsWire.TYPE_TLSA) return@stub addresses(query)
-            val rdata = DnsWire.tlsaRdata(
-                TlsaRecord.USAGE_DANE_EE, TlsaRecord.SELECTOR_SPKI, TlsaRecord.MATCHING_SHA256,
-                sha256(leaf.certificate.publicKey.encoded)
-            )
-            val answer = DnsAnswer(DnsWire.queriedName(query), DnsWire.TYPE_TLSA, rdata)
-            DnsWire.replyTo(query, listOf(answer), flags = tlsaFlags)
+            val answers = tlsa.map { DnsAnswer(DnsWire.queriedName(query), DnsWire.TYPE_TLSA, it) }
+            DnsWire.replyTo(query, answers, flags = tlsaFlags)
         }
     }
 
@@ -494,5 +539,11 @@ class BootstrapNameLookupTest {
         const val NOISE_HOST = "noise.example.test"
         const val PROXY_HOST = "proxy.example.test"
         val HTTPS_METHODS = BootstrapMethod.entries - BootstrapMethod.NOISE
+
+        /** Usage, selector and matching type of records of which one field is none the app can use. */
+        val UNUSABLE_RECORDS = listOf(
+            Triple(0, 1, 1), Triple(1, 1, 1), Triple(4, 1, 1), Triple(255, 1, 1),
+            Triple(3, 2, 1), Triple(2, 255, 1), Triple(3, 1, 3), Triple(2, 1, 255)
+        )
     }
 }
