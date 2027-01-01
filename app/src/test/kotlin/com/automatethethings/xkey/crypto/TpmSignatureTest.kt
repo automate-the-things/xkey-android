@@ -17,6 +17,7 @@ package com.automatethethings.xkey.crypto
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -286,6 +287,29 @@ class TpmSignatureTest {
         assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it + 0, 32) })
         assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it, 32 + 1) })
         assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { ByteArray(256) })
+    }
+
+    @Test
+    fun `an RSA-PSS signature declared as RSASSA is refused for an IDevID with no scheme of its own`() {
+        val keys = TpmTestStructures.generateRsaKeyPair()
+
+        for (salt in listOf(32, maxSalt(keys))) {
+            // One request and one signature over it, sent in three forms: only
+            // what the signature declares differs between them.
+            val bare = pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it, salt) }
+            fun declaredAs(sigAlg: Int): TcgCsrIDevID = TcgCsrIDevID.parse(
+                TpmTestStructures.packCsr(
+                    bare.contents, TpmTestStructures.tpmtRsaSignature(sigAlg, bare.hashAlgId, bare.signature)
+                )
+            )
+
+            bare.verifySelfSignature()
+            declaredAs(TpmAlg.RSAPSS).verifySelfSignature()
+
+            val declaredRsassa = declaredAs(TpmAlg.RSASSA)
+            val error = assertThrows(TcgCsrException::class.java) { declaredRsassa.verifySelfSignature() }
+            assertEquals("CSR signature does not verify under the IDevID public key", error.message)
+        }
     }
 
     private fun assertDoesNotVerify(csr: TcgCsrIDevID) {

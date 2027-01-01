@@ -10,7 +10,8 @@
 # then (k) the setup targets against a stubbed Gradle and adb: under -j an
 # invalid checkout stops them before either runs, a checkout path holding a
 # quote or $(...) is data, and e2e-device(-usb) need no checkout; then (p)
-# webauthn-backend.sh's go-xkms checkout, GOXKMS_DIR, and (q) that `make help`
+# webauthn-backend.sh's go-xkms checkout, GOXKMS_DIR, also through
+# `make webauthn-test`, and (q) that `make help`
 # lists every target with a description.
 # `make e2eprobe-args-test`.
 set -euo pipefail
@@ -1001,6 +1002,58 @@ rp "${WITH_APP}" "${T}/home" GOXKMS_DIR=link/../go-xkms
 check "(p) webauthn-backend.sh, GOXKMS_DIR link/../go-xkms: builds in the checked tree" \
 	eq "${RC}/${GODIR}" "0/${T}/rprel/elsewhere/go-xkms"
 cd "${ROOT}"
+# A repository and a caller's directory whose names end in a line feed.
+NL_APP="${T_P}/nlapp/xkey-android"$'\n'
+mkdir -p "${NL_APP}" "${T}/nlapp/go-xkms/examples/webauthn/server"
+cp -r "${WITH_APP}/scripts" "${WITH_APP}/gradlew" "${NL_APP}/"
+goxkey_tree "${T}/nlapp/go-xkey"
+rp "${NL_APP}" "${T}/home-empty"
+check "(p) webauthn-backend.sh, repository ending in a newline: builds in ../go-xkms" \
+	eq "${RC}/${GODIR}" "0/${T_P}/nlapp/go-xkms"
+APP="${NL_APP}" dev "${T}/home-empty"
+check "(p) dev-interactive.sh, repository ending in a newline: the probe builds in ../go-xkey" \
+	eq "${RC}/${GOCALLS}" "0/${T_P}/nlapp/go-xkey|build -o /tmp/xkey-e2eprobe ./cmd/e2eprobe"
+mkdir -p "${NL_APP}/sub/go-xkms/examples/webauthn/server"
+cd "${NL_APP}"
+rp "${WITH_APP}" "${T}/home-empty" GOXKMS_DIR=sub/go-xkms
+check "(p) webauthn-backend.sh, relative GOXKMS_DIR from a directory ending in a newline: builds in it" \
+	eq "${RC}/${GODIR}" "0/${NL_APP}/sub/go-xkms"
+cd "${ROOT}"
+
+# make webauthn-test with the real backend script and the fakes above; the
+# stubbed adb and Gradle come from PATH, as the script reads ADB as one word.
+# wt [NAME=VALUE...] -- <make args>: in WITH_APP; sets RC, CALLED and GODIR.
+wt() {
+	local envs=()
+	while [ "$1" != -- ]; do
+		envs+=("$1")
+		shift
+	done
+	shift
+	: > "${GOLOG}"
+	rm -f "${T:?}/rp/xkey-webauthn-backend/rp.pid"
+	ROOT="${WITH_APP}" setup "${T}/home-empty" TMPDIR="${T}/rp" PATH="${STUB}:${FAKE_PATH}" \
+		"${envs[@]}" -- ADB=adb GRADLEW=gradlew "$@" webauthn-test
+	GODIR=$(< "${GOLOG}")
+	GODIR=${GODIR%%|*}
+}
+# The name holds what make would expand: $(HOME), and $$ to one $.
+RP_MAKE="${T}/odd/\$(HOME) d\$\$ \$(shell touch ${T}/pwned)/go-xkms"
+mkdir -p "${RP_MAKE}/examples/webauthn/server"
+wt -- GOXKMS_DIR="${RP_MAKE}"
+check "(p) make webauthn-test GOXKMS_DIR=<\$(HOME) and \$\$>: builds in the literal path" \
+	eq "${RC}/${GODIR}" "0/${RP_MAKE}"
+check "(p) make webauthn-test GOXKMS_DIR=<\$(HOME) and \$\$>: runs nothing in the name" \
+	eq "$([ -e "${T}/pwned" ] && echo ran)" ''
+check "(p) make webauthn-test: runs the WebAuthn test after the backend" has "${CALLED}" "e2e.WebAuthnE2ETest"
+wt GOXKMS_DIR="${RP_MAKE}" --
+check "(p) make webauthn-test, exported GOXKMS_DIR with \$(HOME) and \$\$: builds in the literal path" \
+	eq "${RC}/${GODIR}" "0/${RP_MAKE}"
+check "(p) make webauthn-test, exported GOXKMS_DIR: runs nothing in the name" \
+	eq "$([ -e "${T}/pwned" ] && echo ran)" ''
+wt --
+check "(p) make webauthn-test, no GOXKMS_DIR: builds in the script's default" \
+	eq "${RC}/${GODIR}" "0/${RP_DEFAULT}"
 
 # ---- (q) make help lists every target with a description ----
 # The targets are read here without the recipe's own pattern: any rule line
