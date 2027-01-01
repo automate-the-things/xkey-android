@@ -52,9 +52,4 @@ internal object PreferenceStoreProbe {
     suspend fun writeRaw(repository: Any, block: (MutablePreferences) -> Unit) {
         storeOf(repository).edit { block(it) }
     }
-
-    /** Empties the repository's backing store. */
-    suspend fun clear(repository: Any) {
-        storeOf(repository).edit { it.clear() }
-    }
 }

@@ -29,33 +29,25 @@ import org.junit.runner.RunWith
  * Instrumented tests for [SyncStateRepository], the timestamp behind
  * `local.syncStatus` / `remote.syncStatus`.
  *
- * The repository has no clear method, so the suite empties its DataStore
- * directly and restores whatever the device had once it is done.
+ * Each test starts on an empty file of its own ([RunPreferences]), so the time of
+ * the app's last sync is never touched.
  */
 @RunWith(AndroidJUnit4::class)
 class SyncStateRepositoryTest {
 
     private lateinit var repository: SyncStateRepository
-    private var snapshot: Long = 0L
+    private lateinit var preferences: RunPreferences
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = SyncStateRepository(context)
-        runBlocking {
-            snapshot = repository.getLastSyncMillis()
-            PreferenceStoreProbe.clear(repository)
-        }
+        preferences = RunPreferences(context.cacheDir, "SyncStateRepositoryTest")
+        repository = SyncStateRepository(preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            PreferenceStoreProbe.clear(repository)
-            if (snapshot != 0L) {
-                repository.setLastSyncMillis(snapshot)
-            }
-        }
+        preferences.close()
     }
 
     @Test
@@ -84,7 +76,7 @@ class SyncStateRepositoryTest {
     fun aSecondInstanceSeesTheSamePersistedValue() = runBlocking {
         repository.setLastSyncMillis(1_700_000_123_000L)
 
-        val other = SyncStateRepository(ApplicationProvider.getApplicationContext<Context>())
+        val other = SyncStateRepository(preferences.reopen())
 
         assertEquals(1_700_000_123_000L, other.getLastSyncMillis())
     }

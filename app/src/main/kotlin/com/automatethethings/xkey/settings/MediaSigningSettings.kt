@@ -39,9 +39,11 @@ private val Context.mediaSigningSettingsDataStore: DataStore<Preferences> by pre
     name = "media_signing_settings"
 )
 
-class MediaSigningSettingsRepository(private val context: Context) {
+/** @param dataStore The store holding the settings. */
+class MediaSigningSettingsRepository internal constructor(private val dataStore: DataStore<Preferences>) {
 
-    private val dataStore: DataStore<Preferences> = context.mediaSigningSettingsDataStore
+    /** @param context The Android context used to access the app's own store. */
+    constructor(context: Context) : this(context.mediaSigningSettingsDataStore)
 
     val settingsFlow: Flow<MediaSigningSettingsData> = dataStore.data.map { preferences ->
         mapPreferencesToSettings(preferences)
