@@ -5,7 +5,8 @@
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native \
 	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test argon2-reference-kat argon2-timing store-graphics test-pkgs-test tlsproof
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test argon2-reference-kat argon2-timing store-graphics test-pkgs-test tlsproof \
+	protocol-test webauthn-test
 
 .DEFAULT_GOAL := help
 
