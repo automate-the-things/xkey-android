@@ -23,6 +23,7 @@ import android.util.Log
 import android.view.WindowManager
 import androidx.test.runner.AndroidJUnitRunner
 import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.settings.AppLockSettingsRepository
 import com.automatethethings.xkey.settings.RunSettings
 import com.automatethethings.xkey.settings.RunSettingsContext
 import com.automatethethings.xkey.settings.SettingsOwner
@@ -96,10 +97,13 @@ class XKeyTestRunner : AndroidJUnitRunner() {
         super.onCreate(arguments)
     }
 
-    /** In its onCreate the app decides about its seal, by the settings it had before the run. */
+    /**
+     * In its onCreate the app decides about its seal, by the settings it had before
+     * the run. After that the settings of the run are in force.
+     */
     override fun callApplicationOnCreate(app: Application) {
         super.callApplicationOnCreate(app)
-        appContext.started()
+        appContext.started(AppLockSettingsRepository(app))
     }
 
     override fun onStart() {

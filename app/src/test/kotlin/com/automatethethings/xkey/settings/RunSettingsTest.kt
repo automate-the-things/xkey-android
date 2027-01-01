@@ -63,6 +63,9 @@ class RunSettingsTest {
     private val appStores = File(app.filesDir, "datastore")
     private val run = RunSettings()
 
+    /** Stands in for the app lock settings of a run: a store that holds nothing. */
+    private val appLockOfTheRun get() = AppLockSettingsRepository(app.plain)
+
     private fun write(store: DataStore<Preferences>) = runBlocking { store.edit { it[KEY] = "value" } }
 
     private fun appCopy() = app.getSharedPreferences(AppSealStartupSettings.PREFS_NAME, Context.MODE_PRIVATE)
@@ -131,7 +134,7 @@ class RunSettingsTest {
             start({ followed.write(AppLockSettingsData().effective(null)) }, { decidedBy = copy().read() })
             assertEquals(order, held, decidedBy)
 
-            context.started()
+            context.started(appLockOfTheRun)
             assertEquals(order, AppSealStartupValues(sealTimeoutMs = null, sealOnReboot = false), copy().read())
             assertEquals(order, before, appCopy().all)
             assertTrue(order, ofRun.remove(app))
@@ -143,7 +146,7 @@ class RunSettingsTest {
         appCopy().edit().putBoolean("seal_on_reboot", true).commit()
         val context = RunSettingsContext(app)
         context.useRun(run)
-        context.started()
+        context.started(appLockOfTheRun)
 
         val copy = context.getSharedPreferences(AppSealStartupSettings.PREFS_NAME, Context.MODE_PRIVATE)
         assertEquals(null, AppSealStartupSettings(copy).read())

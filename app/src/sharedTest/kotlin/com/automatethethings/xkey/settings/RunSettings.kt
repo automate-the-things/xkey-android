@@ -244,9 +244,19 @@ internal class RunSettingsContext(base: Context) : ContextWrapper(base) {
         startupCopy = run.startupCopyName
     }
 
-    /** Ends the start of the app: from now on the run reads what it wrote. */
-    fun started() {
+    /**
+     * Ends the start of the app: from now on the run reads what it wrote, and the
+     * seal settings in force are those of the run, which [settings] holds.
+     *
+     * The app's start puts the values it decides by in force. Its collector puts
+     * those of the run there, but only once, so if it was first the app's own would
+     * stay. Here the values of the run are put there again. The collector takes them
+     * from the same store under the same policy, so it may come before or after this.
+     */
+    fun started(settings: AppLockSettingsRepository) {
+        if (!starting) return
         starting = false
+        runBlocking(Dispatchers.IO) { settings.getEffectiveSettings() }.applyToSeal()
     }
 
     override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences {
