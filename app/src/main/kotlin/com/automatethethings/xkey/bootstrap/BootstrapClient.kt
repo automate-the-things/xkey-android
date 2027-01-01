@@ -83,8 +83,9 @@ import javax.net.ssl.X509TrustManager
  *   restricted to TLS 1.3 ([TlsPolicy]); the rest of it is used as supplied.
  * @param encryptedDns Optional lookup that every method then uses for every name,
  *   in place of [httpClient]'s own and of the DNS server in the DANE settings. All
- *   lookups of one method share the method's time limit. A lookup that fails is
- *   the method's failure; the name is not looked up in another way.
+ *   lookups of one method share the method's time limit. A lookup that fails ends
+ *   the whole download: the name is not looked up in another way, and
+ *   [fetchCABundle] tries no other method.
  */
 class BootstrapClient(
     private val settings: BootstrapSettingsData,
@@ -158,9 +159,13 @@ class BootstrapClient(
      * and returns the first successful result. If all methods fail, throws
      * [BootstrapFailedException] containing errors from all attempts.
      *
+     * A failed lookup of the [EncryptedDns], also of a name that does not exist,
+     * ends the download with a [BootstrapFailedException] of the attempts so far:
+     * another method would ask again, or go on without the answer.
+     *
      * @return The CA bundle result from the first successful method.
      * @throws NoMethodsConfiguredException If no methods are enabled.
-     * @throws BootstrapFailedException If all methods fail.
+     * @throws BootstrapFailedException If all methods fail, or a lookup does.
      */
     suspend fun fetchCABundle(): CABundleResult = withContext(Dispatchers.IO) {
         val enabledMethods = settings.getEnabledMethods()
@@ -179,6 +184,7 @@ class BootstrapClient(
             } catch (e: Exception) {
                 Log.w(TAG, "Bootstrap method $method failed: ${e.message}")
                 attempts.add(MethodAttemptError(method, e))
+                if (encryptedDns != null && TlsPolicy.isLookupFailure(e)) break
             }
         }
 

@@ -109,6 +109,9 @@ internal object TlsPolicy {
     fun lookupFailureMessage(message: String, failure: Throwable): String =
         lookupFailure(failure)?.let { "$message: ${it.message}" } ?: message
 
+    /** Whether [failure] or one of its causes is a failed lookup of an [EncryptedDns]. */
+    fun isLookupFailure(failure: Throwable): Boolean = lookupFailure(failure) != null
+
     private fun lookupFailure(failure: Throwable): EncryptedDnsException? =
         causes(failure).filterIsInstance<EncryptedDnsException>().firstOrNull()
 

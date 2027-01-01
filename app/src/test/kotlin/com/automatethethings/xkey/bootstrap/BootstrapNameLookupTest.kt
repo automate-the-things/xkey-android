@@ -26,6 +26,7 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ServerSocket
+import java.net.UnknownHostException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -263,6 +264,63 @@ class BootstrapNameLookupTest {
         assertEquals(0, ca.connections)
     }
 
+    /**
+     * The second method would succeed: by address it needs no lookup, and by name
+     * it would ask once more.
+     */
+    @Test
+    fun aFailedLookupEndsTheWholeDownload() {
+        val ca = caServer()
+        val noise = noiseServer()
+        listOf(HOST, "127.0.0.1").forEach { secondHost ->
+            val settings = settings("https://$HOST:${ca.port}", noise)
+                .copy(directServerUrl = "https://$secondHost:${ca.port}")
+            (BootstrapMethod.entries - BootstrapMethod.DIRECT).forEach { first ->
+                val silent = stub()
+                val lookups = failingLookups() + ("did not answer in time" to (lookup(silent) to silent))
+                lookups.forEach { (words, lookup) ->
+                    val (encryptedDns, server) = lookup
+                    val limited = settings.only(first, BootstrapMethod.DIRECT)
+                        .copy(perMethodTimeoutSeconds = if (server === silent) 1 else 20)
+                    val failure = downloadFailure(limited, encryptedDns)
+                    val case = "$first, then $secondHost: $words"
+                    assertEquals(case, listOf(first), failure.attempts.map { it.method })
+                    assertSays(nameOf(server), failure.message!!)
+                    assertEquals(case, if (words.startsWith("this needs")) 0 else 1, server.connections)
+                }
+            }
+        }
+        assertEquals("no request of another method", 0, ca.connections)
+        assertEquals(null, noise.receivedRequest)
+    }
+
+    @Test
+    fun aFailureThatIsNoLookupLeadsToTheNextMethod() {
+        val ca = caServer()
+        val dns = dnsServer()
+        val settings = settings("https://$HOST:${ca.port}").copy(spkiPinSha256 = "0".repeat(64))
+            .only(BootstrapMethod.SPKI, BootstrapMethod.DIRECT)
+        val result = runBlocking { BootstrapClient(settings, http(), lookup(dns)).fetchCABundle() }
+        assertEquals(BootstrapMethod.DIRECT, result.method)
+        assertEquals(List(4) { "$HOST." }, dns.queriedNames)
+    }
+
+    @Test
+    fun withoutAnEncryptedLookupAnUnknownNameLeadsToTheNextMethod() {
+        val ca = PlainServer("200 OK", body = TestPki.bundle(2))
+        val settings = settings("https://$HOST").copy(directServerUrl = "http://127.0.0.1:${ca.port}")
+            .only(BootstrapMethod.SPKI, BootstrapMethod.DIRECT)
+        val asked = mutableListOf<String>()
+        val client = http().newBuilder().dns(object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                asked.add(hostname)
+                throw UnknownHostException(hostname)
+            }
+        }).build()
+        assertEquals(BootstrapMethod.DIRECT, runBlocking { BootstrapClient(settings, client).fetchCABundle() }.method)
+        assertEquals(listOf(HOST), asked)
+    }
+
     @Test
     fun theLookupsOfOneMethodShareItsTimeLimit() {
         val ca = caServer()
@@ -341,6 +399,14 @@ class BootstrapNameLookupTest {
         directServerUrl = url
     )
 
+    /** These settings with no other method than [methods] enabled. */
+    private fun BootstrapSettingsData.only(vararg methods: BootstrapMethod) = copy(
+        daneEnabled = BootstrapMethod.DANE in methods,
+        noiseEnabled = BootstrapMethod.NOISE in methods,
+        spkiEnabled = BootstrapMethod.SPKI in methods,
+        directEnabled = BootstrapMethod.DIRECT in methods
+    )
+
     /** A client that trusts [leaf] and whose own lookup must not be used. */
     private fun http(): OkHttpClient {
         val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
@@ -364,6 +430,11 @@ class BootstrapNameLookupTest {
 
     private fun failure(method: BootstrapMethod, settings: BootstrapSettingsData, dns: EncryptedDns): String =
         assertThrows(BootstrapException::class.java) { fetch(method, settings, dns) }.message!!
+
+    private fun downloadFailure(settings: BootstrapSettingsData, dns: EncryptedDns): BootstrapFailedException =
+        assertThrows(BootstrapFailedException::class.java) {
+            runBlocking { BootstrapClient(settings, http(), dns).fetchCABundle() }
+        }
 
     /** How a message names [server]. */
     private fun nameOf(server: DnsTlsStubServer): String = "DNS server 127.0.0.1:${server.port}#$DNS_NAME"
