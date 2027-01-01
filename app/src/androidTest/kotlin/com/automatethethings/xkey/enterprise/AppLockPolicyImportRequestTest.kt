@@ -53,8 +53,9 @@ import java.security.SecureRandom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -80,13 +81,13 @@ import org.junit.runner.RunWith
  * The path is the app's: the policy goes into the process's policy store,
  * the app lock settings in force follow it into
  * [AppLockState.requestsAllowedWhileLocked], and [RequestHandler]'s lock gate
- * reads that. The test starts from no policy by replacing the store, and the
+ * reads that. The test starts from no policy with a store of its own, and the
  * application's own settings follower keeps the store it opened at start-up,
  * so the test follows the new store the same way the application does.
  *
- * The screen uses the app's own policy record and Keystore keys, so the test
- * fails at its start in an app that holds any, and otherwise deletes them
- * after ([AppPolicyGuard]). It also makes one paired-device entry, removed after.
+ * The store the screen opens is this test's own ([RunPolicyStore]), so a policy
+ * the app holds or receives meanwhile is neither read nor changed. The test
+ * also makes one paired-device entry, removed after.
  * The audit entries it causes stay, as every audit entry does.
  */
 @RunWith(AndroidJUnit4::class)
@@ -100,7 +101,10 @@ class AppLockPolicyImportRequestTest {
     private lateinit var context: Context
     private lateinit var pairedDevices: PairedDeviceRepository
     private lateinit var server: TcpHsmServer
-    private val policyGuard = AppPolicyGuard(ApplicationProvider.getApplicationContext())
+    private lateinit var policyStore: RunPolicyStore
+
+    /** Whether the app allowed requests while locked when the test began. */
+    private val allowedBefore = AppLockState.requestsAllowedWhileLocked
     private val soKey = p256()
     private val registeredPeers = mutableSetOf<String>()
     private val follower = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -108,7 +112,8 @@ class AppLockPolicyImportRequestTest {
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        policyGuard.requireTheAppHoldsNoPolicy()
+        policyStore = RunPolicyStore(context)
+        policyStore.install()
         AuditLogger.initialize(context)
         followSettingsInForce()
         pairedDevices = PairedDeviceRepository(context)
@@ -131,21 +136,20 @@ class AppLockPolicyImportRequestTest {
 
     @After
     fun tearDown() {
-        // setUp failed before it changed anything, so there is nothing to put back.
-        if (!policyGuard.appHeldNoPolicy) return
         AppLock.machine.unlocked()
         if (::server.isInitialized) server.stop()
         for (peer in registeredPeers) {
             runCatching { pairedDevices.removeDevice(peer) }
         }
-        follower.cancel()
-        policyGuard.deleteTheTestsPolicy()
-        AppLockState.requestsAllowedWhileLocked = false
+        // Joined, so it writes nothing after the value is put back.
+        runBlocking { follower.coroutineContext.job.cancelAndJoin() }
+        if (::policyStore.isInitialized) policyStore.remove()
+        AppLockState.requestsAllowedWhileLocked = allowedBefore
     }
 
     @Test
     fun aUserImportAllowingRequestsWhileLockedLetsALockedReadReachItsHandler() {
-        val store = EnterprisePolicyStoreHolder.get(context)
+        val store = policyStore.store
         val pinned = runBlocking {
             store.applyPolicy(policy(1, allow = false), PolicySourceKind.MANAGED_CONFIGURATION, null, spki(soKey))
         }
@@ -196,7 +200,7 @@ class AppLockPolicyImportRequestTest {
             }
             scenario.onActivity { it.confirmDialog!!.getButton(AlertDialog.BUTTON_POSITIVE).performClick() }
             awaitCondition("the import should apply serial 2") {
-                appliedSerial(EnterprisePolicyStoreHolder.get(context)) == 2L
+                appliedSerial(policyStore.store) == 2L
             }
         }
     }

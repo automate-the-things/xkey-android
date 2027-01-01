@@ -47,6 +47,7 @@ import com.google.android.material.snackbar.Snackbar
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.AppAuthority
 import com.automatethethings.xkey.ca.CertificateEntity
 import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.crypto.AlgorithmClass
@@ -157,7 +158,7 @@ class CertificateDetailActivity : AppCompatActivity() {
     }
 
     private val certificateDao by lazy { XKeyDatabase.getInstance(this).certificateDao() }
-    private val androidCA by lazy { AndroidCA(this).also {
+    private val androidCA by lazy { AppAuthority.of(this).also {
         it.certificateDao = certificateDao
     }}
 

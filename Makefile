@@ -5,7 +5,7 @@
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native \
 	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test argon2-reference-kat argon2-timing store-graphics test-pkgs-test tlsproof
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test argon2-reference-kat argon2-timing store-graphics test-pkgs-test tlsproof
 
 .DEFAULT_GOAL := help
 
@@ -74,6 +74,12 @@ IMAGE_NAMESPACE ?= trusted
 # make leaves IMAGE_FRESH false and reuses tags as before.
 IMAGE_FRESH ?= false
 IMAGE_ID_DIR ?= build/image-ids
+# The toolchain image a job has pulled and checked (scripts/ci-image-cache.sh
+# pull), by its local tag; empty by default. The integration build then takes
+# the Android SDK, Gradle, the JDK and the warmed dependency cache from it, in
+# place of the Dockerfile's `fetch` and `warm` stages, and downloads none of
+# them. IMAGE_FRESH=true ignores it. Never set it from an unchecked name.
+SDK_IMAGE ?=
 # The run's trust class, read as scripts/ci-image-cache.sh reads it:
 # CI_CACHE_CLASS, else main for a push or schedule, mq for a merge queue run,
 # pr for the rest (a developer's make included). A main or mq run never keeps
@@ -226,7 +232,7 @@ lint: android-lint ## Android lint on the debug variant (the repository's own ga
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test argon2-reference-kat ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals + the Argon2 source against its known answers
+lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test argon2-reference-kat ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + the CodeQL job's Android SDK + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals + the Argon2 source against its known answers
 
 # The Argon2 reference implementation of app/src/main/cpp, compiled for this
 # host with gcc: SHA256SUMS, the pin and passphrase records of
@@ -285,6 +291,9 @@ image-build-args-test: ## Test that no Dockerfile ARG/ENV, Makefile or script bu
 
 image-tag-test: ## Test that the package index sums move the integration image tag and never the toolchain's, and scripts/apt-index-sum.sh against a stubbed docker (bash)
 	./scripts/image-tag-test.sh
+
+ci-android-sdk-test: ## Test that a CI job takes the Android SDK out of the published toolchain image, or from archives checked against scripts/tool-pins.sh, against a stubbed docker (bash)
+	./scripts/ci-android-sdk-test.sh
 
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
 	./scripts/fetch-test.sh
@@ -407,8 +416,11 @@ docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and 
 # APT_INDEX_SUM (scripts/apt-index-sum.sh), goes to
 # the integration build alone too, whose stage declares it and runs
 # `apt-get upgrade`, so a new sum rebuilds with the fixed packages.
+# With SDK_IMAGE set (above) the integration build takes its `fetch` and `warm`
+# stages from that image; a toolchain build never does, nor a fresh one.
 DOCKER_BUILD_IMAGE = env $(DOCKER_BUILD) --label "ci.image.repository=$${tag%%:*}" --target $(2) \
-	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}")
+	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}" $(SDK_CONTEXTS))
+SDK_CONTEXTS = $(if $(filter true,$(IMAGE_FRESH)),,$(if $(SDK_IMAGE),--build-context "fetch=docker-image://$(SDK_IMAGE)" --build-context "warm=docker-image://$(SDK_IMAGE)"))
 reuse_or_build = iid="$(IMAGE_ID_DIR)/$(1).iid" id=; mkdir -p "$(IMAGE_ID_DIR)" && rm -f "$$iid" "$(IMAGE_ID_DIR)/$(1).tag" || exit; \
 	if [ "$(IMAGE_FRESH)" = true ]; then \
 		case "$(BASE_IMAGE)" in *@sha256:*) ;; *) echo "BASE_IMAGE=$(BASE_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \

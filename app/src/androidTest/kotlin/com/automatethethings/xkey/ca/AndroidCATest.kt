@@ -131,8 +131,8 @@ class AndroidCATest {
         @BeforeClass
         fun generateHierarchy() = runBlocking<Unit> {
             val ca = newCa(ApplicationProvider.getApplicationContext())
-            CaTestSupport.assumeCaGenerated(ca.generateRootCA(ROOT_SUBJECT), "Root CA generation")
-            CaTestSupport.assumeCaGenerated(
+            CaTestSupport.requireCaGenerated(ca.generateRootCA(ROOT_SUBJECT), "Root CA generation")
+            CaTestSupport.requireCaGenerated(
                 ca.generateIntermediateCA(INTERMEDIATE_SUBJECT),
                 "Intermediate CA generation"
             )

@@ -97,7 +97,7 @@ android {
 
     defaultConfig {
         applicationId = "com.automatethethings.xkey"
-        minSdk = 28  // Android 9 - Keystore StrongBox support
+        minSdk = 31  // Android 12 - the platform's TLS exporters
         // Google Play's target API requirement for new apps: API 36 since 2026-08-31
         // (docs/play-store/versioning.md cites the source).
         targetSdk = 36
@@ -335,27 +335,20 @@ configurations.named("kotlinAbiValidationCompatClasspath") {
     }
 }
 
-// Resolve Robolectric's android-all jars here so unit tests run offline.
+// Resolve Robolectric's android-all jar here so unit tests run offline.
 val robolectricAndroidAll = configurations.create("robolectricAndroidAll") {
-    isCanBeConsumed = false
-    isTransitive = false
-}
-
-// The API 30 jar is another version of the same module: in one configuration the newer wins.
-val robolectricAndroidAllApi30 = configurations.create("robolectricAndroidAllApi30") {
     isCanBeConsumed = false
     isTransitive = false
 }
 
 dependencies {
     robolectricAndroidAll(libs.robolectric.android.all)
-    robolectricAndroidAllApi30(libs.robolectric.android.all.api30)
 }
 
 val robolectricDependencyDir = layout.buildDirectory.dir("robolectric-deps")
 
 val syncRobolectricAndroidAll = tasks.register<Sync>("syncRobolectricAndroidAll") {
-    from(robolectricAndroidAll, robolectricAndroidAllApi30)
+    from(robolectricAndroidAll)
     into(robolectricDependencyDir)
 }
 

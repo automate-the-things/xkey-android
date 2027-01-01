@@ -30,11 +30,12 @@ import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
-import com.automatethethings.xkey.ca.AndroidCA
-import com.automatethethings.xkey.ca.CASubject
+import com.automatethethings.xkey.ca.AppAuthority
 import com.automatethethings.xkey.ca.CaTestSupport
-import com.automatethethings.xkey.ca.CertificateDao
+import com.automatethethings.xkey.ca.RunAuthority
+import com.automatethethings.xkey.ca.RunKeys
 import com.automatethethings.xkey.ca.commonNameOf
+import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeyDao
 import kotlinx.coroutines.runBlocking
@@ -64,48 +65,45 @@ import java.security.KeyStore
  *
  * ## Shared state
  *
- * The CA is device-wide and the app ships uninitialised, so @BeforeClass builds
- * a hierarchy of its own and @AfterClass resets it. The `keys` and
- * `certificates` tables and Android Keystore are shared with every other suite,
- * so only rows and aliases that were absent before a test are removed after it.
+ * The authority is this class's own, under names that carry an id of the run:
+ * the screen gets it through [AppAuthority], so the app's authority is never
+ * read, reset or issued from. The `keys` and `certificates` tables, the Android
+ * Keystore and the audit log are the app's, so a test asks only about, and
+ * removes only, the certificates its own authority signed and the keys whose
+ * label holds the run's id.
  */
 @RunWith(AndroidJUnit4::class)
 class CertificateIssuanceRollbackTest {
 
     private lateinit var context: Context
-    private lateinit var certificateDao: CertificateDao
     private lateinit var keyDao: KeyDao
 
-    private var serialsBefore: Set<String> = emptySet()
-    private var keyIdsBefore: Set<String> = emptySet()
-    private var aliasesBefore: Set<String> = emptySet()
+    private val runId = System.nanoTime().toString()
 
-    private val runId = System.nanoTime()
+    /** How the app opens its authority, put back once the screen is closed. */
+    private val appAuthority = AppAuthority.open
+
+    /** The screen the test launched. */
+    private var launched: ActivityScenario<CertificateManagementActivity>? = null
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        certificateDao = XKeyDatabase.getInstance(context).certificateDao()
         keyDao = XKeyDatabase.getInstance(context).keyDao()
-
-        runBlocking {
-            serialsBefore = certificateDao.getAll().map { it.serialNumber }.toSet()
-            keyIdsBefore = keyDao.getAll().map { it.keyId }.toSet()
-        }
-        aliasesBefore = generalKeyAliases()
+        AppAuthority.open = AUTHORITY::open
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            certificateDao.getAll()
-                .filter { it.serialNumber !in serialsBefore }
-                .forEach { certificateDao.deleteBySerial(it.serialNumber) }
-            keyDao.getAll()
-                .filter { it.keyId !in keyIdsBefore }
-                .forEach { keyDao.deleteByKeyId(it.keyId) }
+        try {
+            launched?.close()
+        } finally {
+            AppAuthority.open = appAuthority
         }
-        (generalKeyAliases() - aliasesBefore).forEach { TestCertificates.deleteAlias(it) }
+        runBlocking {
+            AUTHORITY.removeIssued(context)
+            RunKeys.remove(context, runId)
+        }
     }
 
     // -----------------------------------------------------------------
@@ -125,15 +123,21 @@ class CertificateIssuanceRollbackTest {
         issue(scenario, commonName = tooLong("Rollback Fail $runId"))
 
         assertIssuanceFailed(scenario)
+        // The row and the alias may be gone already; the audit log still names
+        // the key the issuance made.
+        awaitCondition(
+            "The issuance should have recorded the key it made in the audit log",
+            ROLLBACK_TIMEOUT_MS
+        ) { keyIds().isNotEmpty() }
+        val abandoned = keyIds()
         awaitCondition(
             "The abandoned keys row should have been deleted",
             ROLLBACK_TIMEOUT_MS
-        ) { newKeyRows().isEmpty() }
+        ) { ownKeyRows().isEmpty() }
         awaitCondition(
             "The abandoned Keystore alias should have been deleted",
             ROLLBACK_TIMEOUT_MS
-        ) { (generalKeyAliases() - aliasesBefore).isEmpty() }
-        scenario.close()
+        ) { abandoned.none(::isInKeystore) }
     }
 
     /** A failure that rolls back its key must not have issued anything either. */
@@ -147,9 +151,8 @@ class CertificateIssuanceRollbackTest {
         assertEquals(
             "A failed issuance must not write a certificate row",
             0,
-            runBlocking { certificateDao.getAll() }.count { it.serialNumber !in serialsBefore }
+            issued().size
         )
-        scenario.close()
     }
 
     // -----------------------------------------------------------------
@@ -174,20 +177,17 @@ class CertificateIssuanceRollbackTest {
             "A certificate for CN=$commonName should have been issued",
             ISSUE_TIMEOUT_MS
         ) {
-            runBlocking { certificateDao.getAll() }.any {
-                it.serialNumber !in serialsBefore && it.subjectDN.contains("CN=$commonName")
-            }
+            issued().any { it.subjectDN.contains("CN=$commonName") }
         }
         awaitCondition(
             "The signing key should still be recorded after a successful issuance",
             ROLLBACK_TIMEOUT_MS
-        ) { newKeyRows().any { row -> row.label.startsWith(commonName) } }
-        val keyId = newKeyRows().first { it.label.startsWith(commonName) }.keyId
+        ) { ownKeyRows().any { row -> row.label.startsWith(commonName) } }
+        val keyId = ownKeyRows().first { it.label.startsWith(commonName) }.keyId
         assertTrue(
             "The signing key should still be in the Keystore",
-            generalKeyAliases().contains("$GENERAL_ALIAS_PREFIX$keyId")
+            isInKeystore(keyId)
         )
-        scenario.close()
     }
 
     /** A comma is part of the common name, never the start of another attribute. */
@@ -202,11 +202,8 @@ class CertificateIssuanceRollbackTest {
             "A certificate for \"$commonName\" should have been issued",
             ISSUE_TIMEOUT_MS
         ) {
-            runBlocking { certificateDao.getAll() }.any {
-                it.serialNumber !in serialsBefore && commonNameOf(it.subjectDN) == commonName
-            }
+            issued().any { commonNameOf(it.subjectDN) == commonName }
         }
-        scenario.close()
     }
 
     // -----------------------------------------------------------------
@@ -217,7 +214,7 @@ class CertificateIssuanceRollbackTest {
     private fun tooLong(name: String): String = name.padEnd(65, 'x')
 
     private fun launch(): ActivityScenario<CertificateManagementActivity> =
-        ActivityScenario.launch(CertificateManagementActivity::class.java)
+        ActivityScenario.launch(CertificateManagementActivity::class.java).also { launched = it }
 
     private fun string(
         scenario: ActivityScenario<CertificateManagementActivity>,
@@ -260,23 +257,24 @@ class CertificateIssuanceRollbackTest {
         )
     }
 
-    private fun newKeyRows() =
-        runBlocking { keyDao.getAll() }.filter { it.keyId !in keyIdsBefore }
+    /** The certificates this class's authority signed. */
+    private fun issued() = runBlocking { AUTHORITY.issued(context) }
 
-    /** Every general-purpose xKey alias currently in Android Keystore. */
-    private fun generalKeyAliases(): Set<String> {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        return keyStore.aliases().toList().filter { it.startsWith(GENERAL_ALIAS_PREFIX) }.toSet()
-    }
+    /** The ids of the keys made for this run, also of those removed again. */
+    private fun keyIds(): Set<String> = runBlocking { RunKeys.idsOf(context, runId) }
+
+    private fun ownKeyRows() =
+        runBlocking { keyDao.getAll() }.filter { runId in it.label }
+
+    private fun isInKeystore(keyId: String): Boolean =
+        KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            .containsAlias(KeystoreManager.generalKeyAlias(keyId))
 
     // JUnit needs the lifecycle hooks below to be public statics, so the
     // companion cannot be private.
     companion object {
 
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-
-        /** The prefix `KeystoreManager` gives general-purpose key aliases. */
-        private const val GENERAL_ALIAS_PREFIX = "xkey_key_"
 
         /**
          * The stable prefix of `cert_issue_error`, whose suffix is the parser's
@@ -290,50 +288,23 @@ class CertificateIssuanceRollbackTest {
         /** The rollback runs after the failure, on the IO dispatcher. */
         private const val ROLLBACK_TIMEOUT_MS = 15_000L
 
-        private val CA_SUBJECT = CASubject(
-            cn = "xKey Rollback CA",
-            org = "Automate The Things",
-            country = "US"
-        )
-
-        /** Start of the run, used to purge the audit rows issuance writes. */
-        private var startedAt = 0L
+        /** The authority of this run, which the screen issues from. */
+        private val AUTHORITY = RunAuthority("certificate_issuance_rollback_test")
 
         @JvmStatic
         @BeforeClass
         fun generateCaHierarchy() {
-            runBlocking {
-                startedAt = System.currentTimeMillis()
-                val ca = AndroidCA(ApplicationProvider.getApplicationContext<Context>())
-                ca.reset()
-                CaTestSupport.assumeCaGenerated(ca.generateRootCA(CA_SUBJECT), "Root CA generation")
-                CaTestSupport.assumeCaGenerated(
-                    ca.generateIntermediateCA(CA_SUBJECT),
-                    "Intermediate CA generation"
-                )
-            }
+            CaTestSupport.ensureInitialized(
+                AUTHORITY.open(ApplicationProvider.getApplicationContext()),
+                AUTHORITY.subject
+            )
         }
 
-        /**
-         * Returns the device to the uninitialised state the app ships with, and
-         * removes the audit rows issuance wrote.
-         *
-         * Certificate events carry no key id, so they cannot be removed through
-         * the DAO; they are deleted by timestamp and operation type instead.
-         */
+        /** Removes the class's own authority; the app's is not touched. */
         @JvmStatic
         @AfterClass
-        fun resetSharedCaState() {
-            runBlocking {
-                val context = ApplicationProvider.getApplicationContext<Context>()
-                AndroidCA(context).reset()
-                XKeyDatabase.getInstance(context).openHelper.writableDatabase.delete(
-                    "audit_logs",
-                    "timestamp >= ? AND operation_type IN " +
-                        "('CERTIFICATE_ISSUED', 'CSR_SIGNED', 'KEY_CREATED', 'KEY_DELETED')",
-                    arrayOf(startedAt.toString())
-                )
-            }
+        fun removeCaHierarchy() {
+            runBlocking { AUTHORITY.remove(ApplicationProvider.getApplicationContext()) }
         }
     }
 }

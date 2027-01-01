@@ -75,6 +75,8 @@ FOR ORGANISATIONS
   downloaded from your own server.
 • The phone as a certificate authority that issues certificates.
 
+xKey needs Android 12 or later.
+
 xKey is open source under the GNU AGPL v3, with a commercial licence
 available.
 

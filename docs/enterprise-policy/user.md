@@ -282,7 +282,7 @@ lost password.
 ## App upgrades
 
 The release build has the application ID `com.automatethethings.xkey` and needs
-Android 9 (API 28) or later. Android installs an upgrade over the app only if
+Android 12 (API 31) or later. Android installs an upgrade over the app only if
 both are signed with the same key; see
 [release signing](../release-signing/architecture.md). The debug build has the
 application ID `com.automatethethings.xkey.debug` and is a separate app with

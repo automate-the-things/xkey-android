@@ -73,6 +73,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.util.ReflectionHelpers
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
@@ -1042,16 +1043,25 @@ class SSHCertificateClassTest {
 
     // --- before API 31, where a key does not say its level -------------
 
+    /** Runs [block] with the version of API 30 and gives the static, which other classes share, its value back. */
+    private fun onApi30(block: suspend () -> Unit) {
+        val original = Build.VERSION.SDK_INT
+        ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", Build.VERSION_CODES.R)
+        try {
+            runBlocking { block() }
+        } finally {
+            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", original)
+        }
+    }
+
     @Test
-    @Config(sdk = [30])
-    fun `on API 30 a software key is refused and deleted`() = runBlocking<Unit> {
+    fun `on API 30 a software key is refused and deleted`() = onApi30 {
         reportedLevel = { KeyProperties.SECURITY_LEVEL_SOFTWARE }
         assertMadeKeyRefused<IllegalStateException>(true)
     }
 
     @Test
-    @Config(sdk = [30])
-    fun `on API 30 the key of the StrongBox attempt is accepted as one in StrongBox`() = runBlocking {
+    fun `on API 30 the key of the StrongBox attempt is accepted as one in StrongBox`() = onApi30 {
         phoneHasStrongBox()
         policy = appliedPolicy(PhonePolicy(phoneRequireStrongbox = true))
         val issued = issueUser()
@@ -1060,8 +1070,7 @@ class SSHCertificateClassTest {
     }
 
     @Test
-    @Config(sdk = [30])
-    fun `on API 30 a policy that requires StrongBox leaves no key in the TEE`() = runBlocking {
+    fun `on API 30 a policy that requires StrongBox leaves no key in the TEE`() = onApi30 {
         phoneHasStrongBox()
         policy = appliedPolicy(PhonePolicy(phoneRequireStrongbox = true))
         beforeGenerate = { if (it.isStrongBoxBacked) throw StrongBoxUnavailableException() }

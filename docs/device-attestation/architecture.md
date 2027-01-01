@@ -8,8 +8,8 @@
 The phone holds one persistent device attestation key (DAK), an EC P-256
 Keystore key minted once under the fixed `AttestTranscript.GENESIS_CHALLENGE`
 (`"xkey-device-attestation-v1"`). The key is requested in StrongBox, and only a
-StrongBox-unavailable failure falls back to the TEE. The app needs Android 9
-(API 28) or later, the first with StrongBox. Its attestation chain proves once
+StrongBox-unavailable failure falls back to the TEE. The app needs Android 12
+(API 31) or later. Its attestation chain proves once
 that the key is hardware-backed, and its leaf reports the boot state. Freshness
 comes from a live ECDSA signature by the same key over a transcript that commits
 to the desktop's nonce, the purpose, a channel binding the phone derives from

@@ -67,7 +67,7 @@ Each feature has a folder under `docs/` with the detail.
 
 | | |
 |---|---|
-| Minimum | Android 9 (API 28), `minSdk` in `app/build.gradle.kts` |
+| Minimum | Android 12 (API 31), `minSdk` in `app/build.gradle.kts` |
 | Target | Android 16 (API 36), `targetSdk`: Google Play's requirement for new apps ([docs/play-store/versioning.md](docs/play-store/versioning.md#target-api-level)) |
 | Compile | API 37, `compileSdk` |
 | Package | `com.automatethethings.xkey`; debug builds add `.debug` |
@@ -76,13 +76,7 @@ Some features need a newer release than the minimum:
 
 - The passkey provider needs Android 14 (API 34), where Android added the
   credential provider API.
-- `local.ecdh` needs Android 12 (API 31), the first release where Keystore EC
-  keys can do key agreement. Below that the phone refuses the call and
-  `local.getCapabilities` does not list ECDH.
 - Ed25519 keys need Android 13 (API 33). Below that the phone refuses to make one.
-- Keys bound to biometric authentication use `setUserAuthenticationParameters`
-  on Android 11 (API 30) and later, and the older validity-duration call below
-  that.
 
 ## Hardware
 
@@ -107,10 +101,9 @@ Class 3 (`BIOMETRIC_STRONG`) biometrics only. Class 2 face unlock does not
 qualify. The app unlock prompt, the Audit Log and the prompt that creates a passkey
 also accept the device PIN, pattern or password (`DEVICE_CREDENTIAL`), and unsealing
 the app accepts only that. Signing in with a passkey accepts it when the phone has no
-Class 3 biometric enrolled, or when the passkey's key has a time window. On Android 9 and 10 a prompt that accepts the screen lock also
-accepts a Class 2 biometric. A phone with no strong biometric enrolled can still run the
-app with user verification turned off, but it cannot create keys that need a
-Class 3 biometric.
+Class 3 biometric enrolled, or when the passkey's key has a time window. A phone with no
+strong biometric enrolled can still run the app with user verification turned off, but it
+cannot create keys that need a Class 3 biometric.
 
 **USB.** Native USB uses Android Open Accessory: the desktop is the USB host and
 the phone is the accessory. No ADB is involved.
