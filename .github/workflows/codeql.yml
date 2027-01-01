@@ -141,11 +141,12 @@ jobs:
           category: /language:${{ matrix.language }}
 
       # CUSTOMIZE (per repository), v1.7: a build that succeeds does not show
-      # that CodeQL saw each compiler call.
+      # that CodeQL saw each compiler call. env is evaluated even when the step
+      # is skipped, hence the '{}' for an Analyze that left no output.
       - name: Check that the database holds every C file
         if: matrix.language == 'c-cpp'
         env:
-          DATABASE: ${{ fromJSON(steps.analyze.outputs.db-locations).cpp }}
+          DATABASE: ${{ fromJSON(steps.analyze.outputs.db-locations || '{}').cpp }}
         run: scripts/codeql-sources.sh "$DATABASE" app/build/cxx
 
   # v1.1 (ci-template v1.81): the workflow's ONE failure issue, opened or

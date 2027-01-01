@@ -165,7 +165,9 @@ check "codeql.yml: a step after Analyze runs the script" \
 check "codeql.yml: the step runs for c-cpp" \
 	eq "$([[ ${step} == *"if: matrix.language == 'c-cpp'"* ]] && echo yes)" yes
 check "codeql.yml: the step takes the database from Analyze" \
-	eq "$([[ ${step} == *'fromJSON(steps.analyze.outputs.db-locations).cpp'* ]] && echo yes)" yes
+	eq "$([[ ${step} == *'fromJSON(steps.analyze.outputs.db-locations '*').cpp'* ]] && echo yes)" yes
+check "codeql.yml: the step's env can be evaluated when Analyze left no output" \
+	eq "$([[ ${step} == *"fromJSON(steps.analyze.outputs.db-locations || '{}').cpp"* ]] && echo yes)" yes
 
 [ "${FAILED}" = 0 ] || exit 1
 echo "codeql-sources-test: ok"
