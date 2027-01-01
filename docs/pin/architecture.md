@@ -160,9 +160,9 @@ it has not been run on a phone.
   [A PIN stored without a record](#a-pin-stored-without-a-record).
 - **A correct entry against a version 1 record while the policy asks for version
   2** replaces the hash, the salt and the record by those of version 2, in the
-  write that clears the counter and before the entry is answered. After that no check of this PIN runs Argon2id. If PBKDF2
-  or the write fails, the entry fails, the old record stays and no attempt is
-  counted. A wrong entry converts nothing. A PIN that the same call replaces is
+  write that clears the counter and before the entry is answered. After that no
+  check of this PIN runs Argon2id. If PBKDF2 or the write fails, the entry fails,
+  the old record stays and no attempt is counted. A wrong entry converts nothing. A PIN that the same call replaces is
   not converted first.
 - **A PIN nobody enters** keeps its version 1 record until its own correct entry.
 - **Nothing converts back.** Without the policy a version 2 record still
