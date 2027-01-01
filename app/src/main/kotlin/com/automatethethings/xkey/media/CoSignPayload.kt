@@ -14,10 +14,11 @@
  */
 package com.automatethethings.xkey.media
 
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import org.json.JSONException
 import org.json.JSONObject
 import java.security.KeyFactory
-import java.security.MessageDigest
 import java.security.spec.X509EncodedKeySpec
 import java.time.Clock
 import java.time.Instant
@@ -230,7 +231,7 @@ object CoSignPayload {
 
     /** A key's fingerprint: the lowercase hex SHA-256 of its SPKI DER, as a witness names its key. */
     fun fingerprint(publicKeyDer: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(publicKeyDer).joinToString("") { "%02x".format(it) }
+        sha256(publicKeyDer).toLowerHex()
 
     private fun isSpki(der: ByteArray): Boolean = listOf("EC", "RSA").any { type ->
         try {

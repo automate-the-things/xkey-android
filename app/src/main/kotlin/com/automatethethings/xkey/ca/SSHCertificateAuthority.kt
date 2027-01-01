@@ -32,6 +32,8 @@ import com.automatethethings.xkey.crypto.SSHCertificateEncoder
 import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.password.VaultFiles
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -44,7 +46,6 @@ import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.Signature
@@ -610,13 +611,11 @@ class SSHCertificateAuthority private constructor(
             caPublicKey = signer.publicKey
         )
 
-        val digest = MessageDigest.getInstance("SHA-256")
         val certBytes = android.util.Base64.decode(
             certificate.substringAfter(' '),
             android.util.Base64.NO_WRAP
         )
-        val fingerprint = digest.digest(certBytes)
-            .joinToString("") { "%02x".format(it) }
+        val fingerprint = sha256(certBytes).toLowerHex()
 
         Log.i(TAG, "SSH $certificateTypeLabel certificate issued: serial=$serial, keyId=$keyId")
 

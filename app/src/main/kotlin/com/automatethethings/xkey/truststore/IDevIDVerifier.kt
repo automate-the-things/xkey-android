@@ -15,6 +15,8 @@
 package com.automatethethings.xkey.truststore
 
 import android.util.Log
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import java.io.ByteArrayInputStream
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -164,9 +166,5 @@ class IDevIDVerifier(
         }
     }
 
-    private fun computeFingerprint(cert: X509Certificate): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        val hash = digest.digest(cert.encoded)
-        return hash.joinToString("") { "%02x".format(it) }
-    }
+    private fun computeFingerprint(cert: X509Certificate): String = sha256(cert.encoded).toLowerHex()
 }

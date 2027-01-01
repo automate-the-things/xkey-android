@@ -17,6 +17,8 @@ package com.automatethethings.xkey.truststore
 import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -25,7 +27,6 @@ import java.io.File
 import java.io.IOException
 import java.security.GeneralSecurityException
 import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.cert.CertPathValidator
 import java.security.cert.CertificateException
 import java.security.cert.CertificateFactory
@@ -753,13 +754,11 @@ public class TrustStoreRepository(
             val ks = KeyStore.getInstance("AndroidCAStore")
             ks.load(null)
             val aliases = ks.aliases()
-            val digest = MessageDigest.getInstance("SHA-256")
             while (aliases.hasMoreElements()) {
                 val alias = aliases.nextElement()
                 try {
                     val cert = ks.getCertificate(alias) as? X509Certificate ?: continue
-                    val hash = digest.digest(cert.encoded)
-                    systemFingerprints.add(hash.joinToString("") { "%02x".format(it) })
+                    systemFingerprints.add(sha256(cert.encoded).toLowerHex())
                 } catch (_: Exception) {
                     // Skip unreadable entries
                 }
@@ -830,11 +829,7 @@ public class TrustStoreRepository(
         return cert.subjectX500Principal == cert.issuerX500Principal
     }
 
-    private fun computeFingerprint(cert: X509Certificate): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val hash = digest.digest(cert.encoded)
-        return hash.joinToString("") { "%02x".format(it) }
-    }
+    private fun computeFingerprint(cert: X509Certificate): String = sha256(cert.encoded).toLowerHex()
 
     /**
      * The file of the certificate with [fingerprint]. No path is made of a

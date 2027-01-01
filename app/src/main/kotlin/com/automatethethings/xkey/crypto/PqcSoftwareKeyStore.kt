@@ -17,6 +17,7 @@ package com.automatethethings.xkey.crypto
 
 import android.content.Context
 import android.os.SystemClock
+import com.automatethethings.xkey.util.toLowerHex
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -582,7 +583,7 @@ internal interface PqcWrapKeyring {
         private val random = SecureRandom()
 
         /** 16 random bytes as lowercase hex. */
-        fun randomId(): String = ByteArray(16).also { random.nextBytes(it) }.joinToString("") { "%02x".format(it) }
+        fun randomId(): String = ByteArray(16).also { random.nextBytes(it) }.toLowerHex()
 
         /** Whether [id] has the form [randomId] makes. */
         fun isWrapId(id: String): Boolean = id.length == 32 && id.all { it in '0'..'9' || it in 'a'..'f' }

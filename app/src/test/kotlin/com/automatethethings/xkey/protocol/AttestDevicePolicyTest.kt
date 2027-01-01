@@ -32,6 +32,7 @@ import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.truststore.TestCertificates
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
@@ -206,6 +207,26 @@ class AttestDevicePolicyTest {
     }
 
     @Test
+    fun theBoundFingerprintIsLowerCaseHexAndTheLogShowsItsFirst16Digits() = runTest {
+        phoneReports(
+            KeyDescriptionParser.BOOT_STATE_SELF_SIGNED,
+            locked = true,
+            leafDer = TestCertificates.der(TestCertificates.ROOT_CA_A_PEM)
+        )
+
+        assertAttested(attest(AttestTranscript.PURPOSE_PAIR))
+        verify(exactly = 1) {
+            pairedDevices.updateDeviceFingerprint(
+                PAIRED_PEER,
+                "4bf2a0f4a903fa561528c7bd872d96101ce3f7d083ddcb6c494dab794cca3e91"
+            )
+        }
+        verify(exactly = 1) {
+            Log.i(any(), "Bound attested-key fingerprint for peer aa11aa11aa11aa11: 4bf2a0f4a903fa56...")
+        }
+    }
+
+    @Test
     fun anAppliedPolicyWithNoBootKeyListChangesNothing() = runTest {
         policy.value = applied(null)
         phoneReports(KeyDescriptionParser.BOOT_STATE_SELF_SIGNED, locked = true)
@@ -227,9 +248,9 @@ class AttestDevicePolicyTest {
     }
 
     /** The attestation key's leaf reports [state] and [locked] with [BOOT_KEY]. */
-    private fun phoneReports(state: Int, locked: Boolean) {
+    private fun phoneReports(state: Int, locked: Boolean, leafDer: ByteArray = LEAF_DER) {
         val leaf = mockk<X509Certificate>()
-        every { leaf.encoded } returns LEAF_DER
+        every { leaf.encoded } returns leafDer
         every { leaf.getExtensionValue(ATTESTATION_OID) } returns
             extension(rootOfTrust(BOOT_KEY, locked, state, ByteArray(32) { 0x11 }))
         every { attestationKey.chain() } returns listOf(leaf)

@@ -52,6 +52,9 @@ import com.automatethethings.xkey.remote.RemoteKeyClient
 import com.automatethethings.xkey.remote.RemotePivCertificate
 import com.automatethethings.xkey.remote.RemotePivSignature
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
+import com.automatethethings.xkey.util.toUpperHex
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -65,7 +68,6 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
@@ -928,7 +930,7 @@ class PivSlotDetailActivity : AppCompatActivity() {
 
     private fun exportPublicKey(entity: PivSlotEntity) {
         val publicKeyDer = entity.publicKeyDer ?: return
-        copyToClipboard("PIV Public Key (DER, hex)", publicKeyDer.toHexString())
+        copyToClipboard("PIV Public Key (DER, hex)", publicKeyDer.toLowerHex())
         messages.show(Snackbar.make(
             rootLayout,
             getString(R.string.piv_public_key_der_copied),
@@ -938,7 +940,7 @@ class PivSlotDetailActivity : AppCompatActivity() {
 
     private fun exportCertificate(entity: PivSlotEntity) {
         val certDer = entity.certificateDer ?: return
-        copyToClipboard("PIV Certificate (DER, hex)", certDer.toHexString())
+        copyToClipboard("PIV Certificate (DER, hex)", certDer.toLowerHex())
         messages.show(Snackbar.make(
             rootLayout,
             getString(R.string.piv_certificate_der_copied),
@@ -957,10 +959,7 @@ class PivSlotDetailActivity : AppCompatActivity() {
      * @param data The byte array to fingerprint.
      * @return The SHA-256 fingerprint as a colon-separated hex string.
      */
-    private fun computeSha256Fingerprint(data: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(data)
-        return digest.joinToString(":") { "%02X".format(it) }
-    }
+    internal fun computeSha256Fingerprint(data: ByteArray): String = sha256(data).toUpperHex(":")
 
     /** The common name in [dn], or all of [dn] when it has none. */
     private fun extractCn(dn: String): String = commonNameOf(dn) ?: dn
@@ -975,15 +974,6 @@ class PivSlotDetailActivity : AppCompatActivity() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = ClipData.newPlainText(label, text)
         clipboard.setPrimaryClip(clip)
-    }
-
-    /**
-     * Converts a [ByteArray] to a lowercase hex string.
-     *
-     * @return The hex string representation.
-     */
-    private fun ByteArray.toHexString(): String {
-        return joinToString("") { "%02x".format(it) }
     }
 }
 

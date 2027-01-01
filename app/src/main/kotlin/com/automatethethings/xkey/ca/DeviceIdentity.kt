@@ -19,12 +19,13 @@ import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder
 import java.security.KeyPairGenerator
 import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.cert.Certificate
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
@@ -456,9 +457,7 @@ class DeviceIdentity internal constructor(
     }
 
     private fun fingerprintOf(certificate: X509Certificate): String =
-        MessageDigest.getInstance("SHA-256")
-            .digest(certificate.encoded)
-            .joinToString("") { "%02x".format(it) }
+        sha256(certificate.encoded).toLowerHex()
 
     companion object {
         private const val TAG = "DeviceIdentity"

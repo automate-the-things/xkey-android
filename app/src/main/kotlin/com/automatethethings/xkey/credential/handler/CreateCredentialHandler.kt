@@ -40,10 +40,10 @@ import com.automatethethings.xkey.settings.BiometricSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import com.automatethethings.xkey.util.sha256
 import kotlinx.coroutines.flow.Flow
 import org.json.JSONException
 import org.json.JSONObject
-import java.security.MessageDigest
 import java.security.SecureRandom
 
 /**
@@ -447,7 +447,7 @@ class CreateCredentialHandler(
     ): String {
         // Build authenticator data. The UV bit must report whether the user
         // was really verified — a relying party trusts it.
-        val rpIdHash = MessageDigest.getInstance("SHA-256").digest(rpId.toByteArray())
+        val rpIdHash = sha256(rpId.toByteArray())
         val flags: Byte = UserVerificationCompliance.flags(
             userPresent = true,
             userVerified = userVerified,

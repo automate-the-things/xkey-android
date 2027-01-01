@@ -4,9 +4,10 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Bundle
 import androidx.core.content.edit
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
-import java.security.MessageDigest
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -131,8 +132,7 @@ class ManagedConfigPolicySource(
                     }
                 }
             }
-            return MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray())
-                .joinToString("") { "%02x".format(it) }
+            return sha256(bytes.toByteArray()).toLowerHex()
         }
     }
 }
