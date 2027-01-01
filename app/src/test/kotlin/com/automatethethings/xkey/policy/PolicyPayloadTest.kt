@@ -511,6 +511,28 @@ class PolicyPayloadTest {
         assertEquals(null, readWith("phone_tpm_certificate_validity" to "null").phone.phoneTpmCertificateDays)
     }
 
+    /** docs/enterprise-policy/architecture.md names these limits. */
+    @Test
+    fun `the largest validity a policy can carry is read and one day more is refused`() {
+        fun days(text: String) = readWith("phone_tpm_certificate_validity" to "\"$text\"").phone.phoneTpmCertificateDays
+        fun refused(text: String) {
+            val refusal = assertThrows(text, PolicyFormatException::class.java) { days(text) }
+            assertTrue(refusal.message, refusal.message!!.contains("phone_tpm_certificate_validity"))
+        }
+
+        assertEquals("in hours", 41_666_666, days("999999984h"))
+        assertEquals("one day more in hours", 41_666_667L * 24, 1_000_000_008L)
+        refused("1000000008h")
+
+        assertEquals("in all three parts", 42_372_685, days("999999999h999999999m999987660s"))
+        assertEquals("one day more in the seconds", 999_987_660L + 86_400, 1_000_074_060L)
+        refused("999999999h999999999m1000074060s")
+        // The longest duration there is ends before the next whole day.
+        val longest = PolicyDuration.parse("999999999h999999999m999999999s")
+        assertEquals(42_372_685, longest.toDays())
+        refused("999999999h999999999m999999999s")
+    }
+
     @Test
     fun `zero, a negative number, text and a number that is too large are refused`() {
         for (bad in listOf(

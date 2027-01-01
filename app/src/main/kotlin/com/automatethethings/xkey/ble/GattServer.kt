@@ -2122,7 +2122,9 @@ class GattServer(
             // Read anew at each call: the settings can change while the
             // ceremony waits for the desktop.
             xkmsServerConfigured = { settingsRepo.getSettings().xkmsServerConfigured },
-            tpmCertificateDays = { settingsRepo.getSettings().tpmCertificateDays },
+            daysToIssueFor = {
+                settingsRepo.getSettings().run { if (xkmsServerConfigured) null else tpmCertificateDays }
+            },
             onboardingRequired = onboardingRequired
         ).run(publicKeyHex, deviceName)
     }

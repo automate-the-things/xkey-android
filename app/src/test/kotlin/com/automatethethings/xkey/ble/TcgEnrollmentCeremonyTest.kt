@@ -228,6 +228,7 @@ class TcgEnrollmentCeremonyTest {
         isCurrent: () -> Boolean = { true },
         xkmsServerConfigured: suspend () -> Boolean = { false },
         tpmCertificateDays: suspend () -> Int = { CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS },
+        daysToIssueFor: suspend () -> Int? = { if (xkmsServerConfigured()) null else tpmCertificateDays() },
         // A request whose method is a key here throws that instead of answering.
         failOn: Map<String, Throwable> = emptyMap(),
         // A request whose method is a key here is answered with that reply.
@@ -266,7 +267,7 @@ class TcgEnrollmentCeremonyTest {
         idevidVerifier = IDevIDVerifier(trustStore(trusted)),
         isCurrent = isCurrent,
         xkmsServerConfigured = xkmsServerConfigured,
-        tpmCertificateDays = tpmCertificateDays,
+        daysToIssueFor = daysToIssueFor,
         onboardingRequired = onboardingRequired
     )
 
@@ -1338,6 +1339,32 @@ class TcgEnrollmentCeremonyTest {
 
         assertEquals(0, issued.size)
         assertNull("no certificate reaches the desktop", storeParams)
+        assertNothingRecorded(paired)
+    }
+
+    @Test
+    fun `the reading directly before the signing decides alone whether anything is issued`() {
+        val paired = pairedStore()
+        var readings = 0
+        val ceremony = ceremony(
+            SoftwareTpm(),
+            xkmsServerConfigured = { error("asked before the certificates are issued") },
+            daysToIssueFor = {
+                readings++
+                assertEquals("everything is checked", MethodNames.REMOTE_GET_ATTESTATION_QUOTE, methods.last())
+                null
+            },
+            paired = paired
+        )
+
+        assertThrows(XkmsServerConfiguredException::class.java) {
+            runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+        }
+
+        assertEquals(1, readings)
+        assertEquals(0, issued.size)
+        assertNull("no certificate reaches the desktop", storeParams)
+        assertFalse(MethodNames.REMOTE_STORE_ENROLLMENT_CERTS in methods)
         assertNothingRecorded(paired)
     }
 
