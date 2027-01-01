@@ -3607,11 +3607,6 @@ class RequestHandler private constructor(
      * Handles local.ecdh - ECDH key agreement.
      */
     private suspend fun handleLocalECDH(request: Request): Response {
-        // Keystore key agreement is API 31+; refuse before touching the Keystore.
-        if (!KeystoreCapabilities.supportsEcdh(Build.VERSION.SDK_INT)) {
-            throw ECDHException(KeystoreCapabilities.ecdhUnsupportedReason(Build.VERSION.SDK_INT))
-        }
-
         // Check device attestation requirement
         if (!isDeviceAttestationCurrent(forKeyUse = true)) {
             throw ProtocolException(
@@ -4425,7 +4420,7 @@ class RequestHandler private constructor(
 
         val startTime = System.currentTimeMillis()
         // Every attempt from here on records exactly one KEY_ATTESTED entry,
-        // whether the keystore returns no chain, throws (API 28+ reports
+        // whether the keystore returns no chain, throws (it reports
         // failures as AttestationException), or the chain cannot be read.
         var recorded = false
         fun recordAttestation(success: Boolean, securityLevel: String? = null, errorMessage: String? = null) {
@@ -4486,8 +4481,8 @@ class RequestHandler private constructor(
             keyTypes = listOf("fido2", "tls", "signing", "encryption", "secret", "hmac", "ca", "attestation"),
             hasStrongBox = keystoreManager.isStrongBoxAvailable(),
             hasBiometrics = hasBiometrics(),
-            supportsAttestation = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N,
-            supportsECDH = KeystoreCapabilities.supportsEcdh(Build.VERSION.SDK_INT),
+            supportsAttestation = true,
+            supportsECDH = true,
             supportsSymmetric = true,
             supportsHMAC = true,
             maxKeys = 256, // Android Keystore practical limit

@@ -24,7 +24,6 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
 import com.automatethethings.xkey.crypto.BiometricRequiredException
 import com.automatethethings.xkey.crypto.DecryptResult
-import com.automatethethings.xkey.crypto.KeystoreCapabilities
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.crypto.UserCancelledException
@@ -129,9 +128,6 @@ class AuthBoundKeyUseTest {
         }
         mockkObject(XKeyDatabase.Companion)
         every { XKeyDatabase.getInstance(any()) } returns database
-
-        mockkObject(KeystoreCapabilities)
-        every { KeystoreCapabilities.supportsEcdh(any()) } returns true
 
         Dispatchers.setMain(UnconfinedTestDispatcher())
 

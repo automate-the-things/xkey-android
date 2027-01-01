@@ -216,9 +216,9 @@ class DnsTlsaResolver internal constructor(
     /**
      * Performs the exchange over DNS-over-TLS ([DnsTlsConnection]): the DNS
      * server's certificate is checked against [serverHost], and the connection
-     * uses TLS 1.3 only. A platform that cannot speak TLS 1.3 (Android 9 has none
-     * in its platform provider) fails closed with a [DaneTlsaException] before any
-     * connection is made; there is no fallback to TLS 1.2.
+     * uses TLS 1.3 only. A socket that cannot speak TLS 1.3 fails closed with a
+     * [DaneTlsaException] before any connection is made; there is no fallback to
+     * TLS 1.2.
      */
     private fun exchangeTls(query: ByteArray): ByteArray {
         val serverName = serverHost.takeUnless(::isIpLiteral)

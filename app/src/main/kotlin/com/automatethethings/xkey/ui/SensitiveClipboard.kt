@@ -39,7 +39,7 @@ import java.util.UUID
  *   time is up the clip is cleared only if the clipboard still holds that
  *   token: a clip someone else set in between, or a later copy of ours, is
  *   left alone. Only the description is read back, never the secret text.
- * - Android 10 and later hide the clipboard from an app without window
+ * - Android hides the clipboard from an app without window
  *   focus. An unreadable clipboard is never cleared: the clear stays pending
  *   until the app can read the clipboard again ([retryPendingClears], called by
  *   [ClipboardFocusRetry] when any window of the app gains focus) and finds its own token there.
@@ -137,7 +137,7 @@ internal object SensitiveClipboard {
     /**
      * Clear the copies whose time is up and whose clip the clipboard still
      * holds. Called only by [ClipboardFocusRetry], when any window of the app
-     * gains focus: from Android 10 on that is when the app can read the
+     * gains focus: that is when the app can read the
      * clipboard again. A copy not yet due has its timer re-armed for the time
      * left on [clock]: the uptime timer stops while the device sleeps, so
      * after a sleep it would fire late.
@@ -189,9 +189,7 @@ internal object SensitiveClipboard {
         }
         return when {
             description != null -> TokenRead.Readable(description.extras?.getString(EXTRA_CLIP_TOKEN))
-            // Before Android 10 null means an empty clipboard; from 10 on an
-            // empty clipboard and a hidden one both read as null.
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q -> TokenRead.Readable(null)
+            // An empty clipboard and a hidden one both read as null.
             else -> TokenRead.Unreadable
         }
     }

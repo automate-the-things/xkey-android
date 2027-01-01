@@ -20,9 +20,11 @@ import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.PolicyLockedException
 import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
@@ -91,6 +93,10 @@ enum class CertificateAuthoritySource {
  * decides what each refuses.
  * @property importToSystemStore When true, import CA certificates to the Android
  *                                system trust store for system-wide trust.
+ * @property tpmCertificateDays How many days the two certificates this phone issues
+ *                              for the keys of a desktop's TPM are valid. At least
+ *                              one; read at each enrollment, so a certificate that
+ *                              was issued before a change keeps its dates.
  */
 data class TrustedComputingSettingsData(
     val enabled: Boolean = false,
@@ -106,7 +112,8 @@ data class TrustedComputingSettingsData(
     val caSubjectProvince: String = "",
     val caSubjectCountry: String = "",
     val caSubjectCommonName: String = "",
-    val platformCAAlias: String = "xkey_intermediate_ca"
+    val platformCAAlias: String = "xkey_intermediate_ca",
+    val tpmCertificateDays: Int = CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS
 ) {
     /**
      * Indicates whether an xkms server should be asked to sign.
@@ -213,10 +220,10 @@ private val Context.trustedComputingDataStore: DataStore<Preferences> by prefere
  * ```
  *
  * The enterprise policy overlays what the repository reports
- * (`attestation_mode`, `pairing_allow_unattestable_devices`) and refuses a
- * single-field write that asks for a value the policy forbids. The stored
- * user values are never changed by the policy, so lifting it brings the
- * user's choices back.
+ * (`attestation_mode`, `pairing_allow_unattestable_devices`,
+ * `phone_tpm_certificate_validity`) and refuses a single-field write that asks
+ * for a value the policy forbids. The stored user values are never changed by
+ * the policy, so lifting it brings the user's choices back.
  *
  * @param dataStore The DataStore holding the settings.
  * @param policy The enterprise policy in force.
@@ -265,8 +272,12 @@ class TrustedComputingSettingsRepository internal constructor(
      * values, and [settingsFlow] still applies the policy when they are read.
      *
      * @param settings The new settings to persist.
+     * @throws IllegalArgumentException when
+     *   [TrustedComputingSettingsData.tpmCertificateDays] is below one; nothing
+     *   is stored.
      */
     suspend fun updateSettings(settings: TrustedComputingSettingsData) {
+        requireTpmCertificateDays(settings.tpmCertificateDays)
         dataStore.edit { preferences ->
             preferences[KEY_ENABLED] = settings.enabled
             preferences[KEY_CA_SOURCE] = settings.caSource.name
@@ -290,6 +301,7 @@ class TrustedComputingSettingsRepository internal constructor(
             preferences[KEY_CA_SUBJECT_COUNTRY] = settings.caSubjectCountry
             preferences[KEY_CA_SUBJECT_CN] = settings.caSubjectCommonName
             preferences[KEY_PLATFORM_CA_ALIAS] = settings.platformCAAlias
+            preferences[KEY_TPM_CERTIFICATE_DAYS] = settings.tpmCertificateDays
         }
     }
 
@@ -386,6 +398,31 @@ class TrustedComputingSettingsRepository internal constructor(
         }
         setAudited(AUDIT_TRUST_NEW_DEVICES, { it.trustNewDevices.toString() }, trust.toString()) {
             it[KEY_TRUST_NEW_DEVICES] = trust
+        }
+    }
+
+    /**
+     * Set how many days the certificates this phone issues for the keys of a
+     * desktop's TPM are valid. It applies to certificates issued from then on.
+     *
+     * @param days The number of days, at least one.
+     * @throws IllegalArgumentException when [days] is below one; nothing is
+     *   stored.
+     * @throws PolicyLockedException when the enterprise policy sets
+     *   `phone_tpm_certificate_validity`, whatever [days] is, or cannot be
+     *   read; nothing is stored.
+     */
+    suspend fun updateTpmCertificateDays(days: Int) {
+        requireTpmCertificateDays(days)
+        when (val current = policyFlow.first()) {
+            EffectivePolicy.None -> Unit
+            EffectivePolicy.Unreadable -> refuseUnreadable(FIELD_TPM_CERTIFICATE_VALIDITY, AUDIT_TPM_CERTIFICATE_DAYS)
+            is EffectivePolicy.Applied -> current.policy.phone.phoneTpmCertificateDays?.let { set ->
+                refuseSet(FIELD_TPM_CERTIFICATE_VALIDITY, "$set days", AUDIT_TPM_CERTIFICATE_DAYS)
+            }
+        }
+        setAudited(AUDIT_TPM_CERTIFICATE_DAYS, { it.tpmCertificateDays.toString() }, days.toString()) {
+            it[KEY_TPM_CERTIFICATE_DAYS] = days
         }
     }
 
@@ -529,7 +566,9 @@ class TrustedComputingSettingsRepository internal constructor(
             caSubjectProvince = preferences[KEY_CA_SUBJECT_PROVINCE] ?: "",
             caSubjectCountry = preferences[KEY_CA_SUBJECT_COUNTRY] ?: "",
             caSubjectCommonName = preferences[KEY_CA_SUBJECT_CN] ?: "",
-            platformCAAlias = preferences[KEY_PLATFORM_CA_ALIAS] ?: "xkey_intermediate_ca"
+            platformCAAlias = preferences[KEY_PLATFORM_CA_ALIAS] ?: "xkey_intermediate_ca",
+            tpmCertificateDays = preferences[KEY_TPM_CERTIFICATE_DAYS]?.takeIf { it >= 1 }
+                ?: CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS
         )
     }
 
@@ -554,18 +593,24 @@ class TrustedComputingSettingsRepository internal constructor(
         val KEY_CA_SUBJECT_COUNTRY = stringPreferencesKey("ca_subject_country")
         val KEY_CA_SUBJECT_CN = stringPreferencesKey("ca_subject_cn")
         val KEY_PLATFORM_CA_ALIAS = stringPreferencesKey("platform_ca_alias")
+        val KEY_TPM_CERTIFICATE_DAYS = intPreferencesKey("tpm_certificate_days")
         const val AUDIT_REQUIRE_TRUSTED_IDEVID = "requireTrustedIDevID"
         const val AUDIT_REQUIRE_FULL_ATTESTATION = "requireFullAttestation"
         const val AUDIT_TRUST_NEW_DEVICES = "trustNewDevices"
+        const val AUDIT_TPM_CERTIFICATE_DAYS = "tpmCertificateDays"
         const val FIELD_ATTESTATION_MODE = "attestation_mode"
         const val FIELD_PAIRING_UNATTESTABLE = "pairing_allow_unattestable_devices"
+        const val FIELD_TPM_CERTIFICATE_VALIDITY = "phone_tpm_certificate_validity"
 
         /**
          * [settings] as the enterprise [policy] lets the phone use them:
          * `attestation_mode` (see [forcesAttestation]) forces both attestation
          * requirements on, `pairing_allow_unattestable_devices = false` forces
-         * [TrustedComputingSettingsData.trustNewDevices] off, and a policy that
-         * cannot be read gives all three their strictest values.
+         * [TrustedComputingSettingsData.trustNewDevices] off,
+         * `phone_tpm_certificate_validity` replaces
+         * [TrustedComputingSettingsData.tpmCertificateDays], longer or shorter,
+         * and a policy that cannot be read gives the first three their strictest
+         * values and the days the smaller of the user's number and the default.
          */
         fun applyPolicy(settings: TrustedComputingSettingsData, policy: EffectivePolicy): TrustedComputingSettingsData =
             when (policy) {
@@ -573,7 +618,11 @@ class TrustedComputingSettingsRepository internal constructor(
                 EffectivePolicy.Unreadable -> settings.copy(
                     requireFullAttestation = true,
                     requireTrustedIDevID = true,
-                    trustNewDevices = false
+                    trustNewDevices = false,
+                    tpmCertificateDays = minOf(
+                        settings.tpmCertificateDays,
+                        CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS
+                    )
                 )
                 is EffectivePolicy.Applied -> {
                     val phone = policy.policy.phone
@@ -584,9 +633,14 @@ class TrustedComputingSettingsRepository internal constructor(
                     if (phone.pairingAllowUnattestableDevices == false) {
                         result = result.copy(trustNewDevices = false)
                     }
+                    phone.phoneTpmCertificateDays?.let { result = result.copy(tpmCertificateDays = it) }
                     result
                 }
             }
+
+        /** Throws [IllegalArgumentException] when [days] is below one. */
+        fun requireTpmCertificateDays(days: Int) =
+            require(days >= 1) { "A certificate must be valid for at least one day, got $days" }
 
         fun refuseSet(field: String, value: String, operation: String): Nothing =
             refusePolicyWrite(field, "enterprise policy sets $field to $value", operation)

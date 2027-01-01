@@ -7,7 +7,7 @@
 -->
 <resources>
 
-    <!-- Which authority signs device identity (IDevID) certificates. -->
+    <!-- Which authority signs the certificates for a desktop's TPM keys (LDevID and LAK). -->
     <string name="settings_ca_source_title">Certificate Authority</string>
     <string name="settings_ca_source_xkms">xKMS enterprise CA</string>
     <string name="settings_ca_source_xkms_desc">Your xKMS server signs. Use this where an enterprise authority already exists.</string>

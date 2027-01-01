@@ -16,7 +16,6 @@
 package com.automatethethings.xkey.crypto
 
 import android.content.Context
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
@@ -162,13 +161,7 @@ class KeystoreUserVerificationKey(
                 .setUserAuthenticationRequired(true)
                 .setInvalidatedByBiometricEnrollment(true)
                 .setAttestationChallenge(AttestTranscript.USER_VERIFICATION_CHALLENGE)
-                .apply {
-                    // Below API 30 the default validity (-1) already means a
-                    // Class 3 biometric for every use.
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
-                    }
-                }
+                .setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)
         }
 
         // Only a StrongBox-unavailable failure takes the TEE path; any other

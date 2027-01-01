@@ -137,7 +137,7 @@ enum class PivAlgorithm(
     val pivAlgorithmId: Int?,
     val canSign: Boolean = true,
     val canAgree: Boolean = false,
-    val minSdk: Int = 28,
+    val minSdk: Int = 31,
     val mlDsaSet: MlDsaParameterSet? = null
 ) {
     // Algorithm ids: NIST SP 800-78 (Table 6-2: RSA 2048 0x07, RSA 3072

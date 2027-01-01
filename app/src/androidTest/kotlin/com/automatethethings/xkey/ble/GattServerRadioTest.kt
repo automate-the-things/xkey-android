@@ -21,7 +21,6 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.content.Context
-import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
@@ -358,10 +357,6 @@ class GattServerRadioTest {
      * notifications, and a refused encrypted frame abandons the session.
      */
     private fun acceptNotifications(): AcceptingServerHandle {
-        assumeTrue(
-            "mocking the final server handle needs API 28",
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-        )
         val handle = AcceptingServerHandle(
             probe.gattServerHandle!!, probe.responseCharacteristic!!, holdFirstFragment = false
         )

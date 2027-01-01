@@ -17,6 +17,7 @@ package com.automatethethings.xkey.ble
 import android.content.Context
 import android.util.Base64
 import android.util.Log
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CertificateProfile
@@ -43,6 +44,7 @@ import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.PeerNotPairedException
+import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.truststore.IDevIDVerifier
 import com.automatethethings.xkey.truststore.TrustStoreRepository
@@ -57,8 +59,18 @@ import io.mockk.mockkStatic
 import io.mockk.slot
 import io.mockk.verify
 import io.mockk.verifyOrder
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
+import org.bouncycastle.asn1.ASN1ObjectIdentifier
+import org.bouncycastle.asn1.ASN1OctetString
+import org.bouncycastle.asn1.ASN1Sequence
+import org.bouncycastle.asn1.ASN1TaggedObject
+import org.bouncycastle.asn1.ASN1UTF8String
 import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.AuthorityKeyIdentifier
 import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.Extension
 import org.bouncycastle.asn1.x509.GeneralName
@@ -94,6 +106,7 @@ import java.security.Security
 import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.time.Duration
 import java.util.Date
 
 /**
@@ -214,6 +227,7 @@ class TcgEnrollmentCeremonyTest {
         stored: Boolean = true,
         isCurrent: () -> Boolean = { true },
         xkmsServerConfigured: suspend () -> Boolean = { false },
+        tpmCertificateDays: suspend () -> Int = { CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS },
         // A request whose method is a key here throws that instead of answering.
         failOn: Map<String, Throwable> = emptyMap(),
         // A request whose method is a key here is answered with that reply.
@@ -252,6 +266,7 @@ class TcgEnrollmentCeremonyTest {
         idevidVerifier = IDevIDVerifier(trustStore(trusted)),
         isCurrent = isCurrent,
         xkmsServerConfigured = xkmsServerConfigured,
+        tpmCertificateDays = tpmCertificateDays,
         onboardingRequired = onboardingRequired
     )
 
@@ -883,6 +898,121 @@ class TcgEnrollmentCeremonyTest {
     }
 
     // ---------------------------------------------------------------
+    // How long the certificates are valid
+    // ---------------------------------------------------------------
+
+    /** Runs [block] with the real settings, kept in a file of their own. */
+    private fun withSettings(block: suspend (TrustedComputingSettingsRepository) -> Unit) = runBlocking {
+        every { AuditLogger.logSettingsChanged(any(), any(), any()) } just Runs
+        val job = Job()
+        val file = tempFolder.newFolder().resolve("trusted_computing.preferences_pb")
+        val store = PreferenceDataStoreFactory.create(scope = CoroutineScope(Dispatchers.IO + job)) { file }
+        try {
+            block(TrustedComputingSettingsRepository(store))
+        } finally {
+            job.cancelAndJoin()
+        }
+    }
+
+    private fun daysOf(certificate: X509Certificate): Long {
+        val valid = Duration.between(certificate.notBefore.toInstant(), certificate.notAfter.toInstant())
+        assertEquals("whole days", Duration.ofDays(valid.toDays()), valid)
+        return valid.toDays()
+    }
+
+    @Test
+    fun `the certificates of a desktop's TPM keys are valid for one year by default`() = withSettings { settings ->
+        val sent = certificatesFrom(
+            InMemoryAuthority(mockk()), SoftwareTpm(),
+            tpmCertificateDays = { settings.getSettings().tpmCertificateDays }
+        )
+
+        assertEquals(365L, daysOf(sent.iak))
+        assertEquals(365L, daysOf(sent.idevid))
+    }
+
+    @Test
+    fun `a changed number of days is used by the next enrollment`() = withSettings { settings ->
+        val authority = InMemoryAuthority(mockk())
+        for (days in listOf(30, 400, 1)) {
+            settings.updateTpmCertificateDays(days)
+
+            val sent = certificatesFrom(
+                authority, SoftwareTpm(),
+                tpmCertificateDays = { settings.getSettings().tpmCertificateDays }
+            )
+
+            assertEquals(days.toLong(), daysOf(sent.iak))
+            assertEquals(days.toLong(), daysOf(sent.idevid))
+        }
+    }
+
+    @Test
+    fun `a certificate issued before the change keeps its dates`() = withSettings { settings ->
+        val authority = InMemoryAuthority(mockk())
+        val laterKey = "d4c3b2a1"
+        val paired = pairedStore().apply { addDevice(publicKeyHex = laterKey, deviceName = "later") }
+        val first = certificatesFrom(
+            authority, SoftwareTpm(), paired = paired,
+            tpmCertificateDays = { settings.getSettings().tpmCertificateDays }
+        )
+        val before = paired.getDevice(DEVICE_KEY)
+
+        settings.updateTpmCertificateDays(30)
+        val second = certificatesFrom(
+            authority, SoftwareTpm(), paired = paired, deviceKey = laterKey,
+            tpmCertificateDays = { settings.getSettings().tpmCertificateDays }
+        )
+
+        assertEquals(30L, daysOf(second.idevid))
+        val kept = requireNotNull(paired.getDevice(DEVICE_KEY))
+        assertEquals("the whole record stays", before, kept)
+        val certificate = parse(requireNotNull(kept.idevidCertificateDER))
+        assertEquals(first.idevid, certificate)
+        assertEquals(365L, daysOf(certificate))
+        // The record's date has milliseconds, the certificate's has none.
+        assertEquals(certificate.notAfter.time / 1000, requireNotNull(kept.idevidNotAfter) / 1000)
+        assertEquals(
+            second.idevid.notAfter.time / 1000, requireNotNull(paired.getDevice(laterKey)?.idevidNotAfter) / 1000
+        )
+    }
+
+    @Test
+    fun `a validity past the authority's end is cut to it`() = withSettings { settings ->
+        val authority = InMemoryAuthority(mockk())
+        for (days in listOf(5000, Int.MAX_VALUE)) {
+            settings.updateTpmCertificateDays(days)
+
+            val sent = certificatesFrom(
+                authority, SoftwareTpm(),
+                tpmCertificateDays = { settings.getSettings().tpmCertificateDays }
+            )
+
+            assertEquals(authority.intermediate.notAfter, sent.iak.notAfter)
+            assertEquals(authority.intermediate.notAfter, sent.idevid.notAfter)
+        }
+    }
+
+    @Test
+    fun `both certificates of one enrollment have the same validity when the setting changes during it`() {
+        var reads = 0
+        val ceremony = ceremony(
+            SoftwareTpm(),
+            tpmCertificateDays = {
+                reads++
+                assertEquals("read once everything is checked", MethodNames.REMOTE_GET_ATTESTATION_QUOTE, methods.last())
+                // The setting changes as soon as the first certificate is issued.
+                if (issued.isEmpty()) 30 else 90
+            }
+        )
+
+        runBlocking { ceremony.run(DEVICE_KEY, DEVICE_NAME) }
+
+        assertEquals(listOf(30, 30), issued.map { it.second.validityDays })
+        assertEquals(1, reads)
+    }
+
+    // ---------------------------------------------------------------
     // The device name in the certificates
     // ---------------------------------------------------------------
 
@@ -897,10 +1027,17 @@ class TcgEnrollmentCeremonyTest {
         authority: InMemoryAuthority,
         tpm: SoftwareTpm,
         deviceName: String = DEVICE_NAME,
-        reply: Map<String, String> = emptyMap()
+        reply: Map<String, String> = emptyMap(),
+        tpmCertificateDays: suspend () -> Int = { CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS },
+        deviceKey: String = DEVICE_KEY,
+        paired: PairedDeviceRepository = pairedRepo
     ): SentCertificates {
         every { AuditLogger.logCertificateIssued(any(), any(), any()) } just Runs
-        runBlocking { ceremony(tpm, reply = reply, issuer = authority.ca).run(DEVICE_KEY, deviceName) }
+        runBlocking {
+            ceremony(
+                tpm, reply = reply, issuer = authority.ca, tpmCertificateDays = tpmCertificateDays, paired = paired
+            ).run(deviceKey, deviceName)
+        }
         val sent = requireNotNull(storeParams)
         return SentCertificates(iak = parse(sent.iakCert), idevid = parse(sent.idevidCert))
     }
@@ -910,6 +1047,19 @@ class TcgEnrollmentCeremonyTest {
             JcaX509CertificateHolder(certificate).extensions, Extension.subjectAlternativeName
         ).names.toList()
 
+    private fun hexOf(bytes: ByteArray) = bytes.joinToString("") { "%02x".format(it) }
+
+    /** The type and the decoded value of the two otherName entries, the only names in [certificate]. */
+    private fun otherNamesIn(certificate: X509Certificate): List<Pair<String, ASN1Sequence>> {
+        val names = deviceNameIn(certificate)
+        assertEquals(listOf(GeneralName.otherName, GeneralName.otherName), names.map { it.tagNo })
+        return names.map {
+            val otherName = ASN1Sequence.getInstance(it.name)
+            val value = ASN1TaggedObject.getInstance(otherName.getObjectAt(1)).explicitBaseObject
+            otherName.getObjectAt(0).toString() to ASN1Sequence.getInstance(value)
+        }
+    }
+
     @Test
     fun `both certificates name the TPM of the verified endorsement certificate`() {
         val tpm = SoftwareTpm()
@@ -917,9 +1067,27 @@ class TcgEnrollmentCeremonyTest {
 
         val sent = certificatesFrom(authority, tpm)
 
-        val expected = TcgDeviceIdentityName(tpm.ekCertificate).toGeneralNames()
-        assertEquals(expected, deviceNameIn(sent.iak))
-        assertEquals(expected, deviceNameIn(sent.idevid))
+        val ek = JcaX509CertificateHolder(tpm.ekCertificate)
+        val vendor = GeneralNames.fromExtensions(ek.extensions, Extension.subjectAlternativeName).names
+            .first { it.tagNo == GeneralName.directoryName }
+            .let { X500Name.getInstance(it.name).getRDNs(ASN1ObjectIdentifier("2.23.133.2.1")) }
+            .single().first.value.toString()
+        val serial = listOf(
+            vendor,
+            hexOf(AuthorityKeyIdentifier.fromExtensions(ek.extensions).keyIdentifierOctets).uppercase(),
+            tpm.ekCertificate.serialNumber.toString(16).uppercase().let { if (it.length % 2 == 0) it else "0$it" }
+        ).joinToString(":")
+        val digest = hexOf(MessageDigest.getInstance("SHA-256").digest(tpm.ekCertificate.encoded))
+        for (certificate in listOf(sent.iak, sent.idevid)) {
+            val (hardwareModule, permanentIdentifier) = otherNamesIn(certificate)
+            assertEquals("1.3.6.1.5.5.7.8.4", hardwareModule.first)
+            assertEquals("2.23.133.1.2", hardwareModule.second.getObjectAt(0).toString())
+            val serialText = ASN1OctetString.getInstance(hardwareModule.second.getObjectAt(1)).octets
+            assertEquals(serial, String(serialText, Charsets.US_ASCII))
+            assertEquals("1.3.6.1.5.5.7.8.3", permanentIdentifier.first)
+            assertEquals(digest, ASN1UTF8String.getInstance(permanentIdentifier.second.getObjectAt(0)).string)
+            assertEquals("2.23.133.12.1", permanentIdentifier.second.getObjectAt(1).toString())
+        }
         assertArrayEquals(tpm.iakKeys.public.encoded, sent.iak.publicKey.encoded)
         assertArrayEquals(tpm.idevidKeys.public.encoded, sent.idevid.publicKey.encoded)
         TcgIdentityPair.check(sent.idevid, sent.iak, authority.intermediate, authority.root)

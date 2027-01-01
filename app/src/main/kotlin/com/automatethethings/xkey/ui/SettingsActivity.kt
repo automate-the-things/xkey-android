@@ -53,6 +53,7 @@ import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.AppAuthority
 import com.automatethethings.xkey.ca.CAInitResult
 import com.automatethethings.xkey.ca.CASubject
+import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.bootstrap.BootstrapClient
@@ -259,6 +260,13 @@ class SettingsActivity : AppCompatActivity() {
     private var editTextCAProvince: EditText? = null
     private var editTextCACountry: EditText? = null
     private var editTextCACN: EditText? = null
+
+    // How long the certificates of a desktop's TPM keys are valid
+    private var editTextTpmCertificateDays: EditText? = null
+    private var tpmCertificateDaysError: TextView? = null
+
+    /** The number of days in force, as the settings last reported it. */
+    private var tpmCertificateDaysInForce = CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS
 
     // CA Status/Generation
     private var caGenerationContainer: LinearLayout? = null
@@ -820,6 +828,8 @@ class SettingsActivity : AppCompatActivity() {
         editTextCACN = createCASubjectField(getString(R.string.ca_subject_cn), getString(R.string.ca_subject_cn_hint))
         subjectContainer.addView(editTextCACN!!)
 
+        subjectContainer.addView(createTpmCertificateDaysSection())
+
         contentPadding.addView(subjectContainer)
 
         // ---- CA Generation / Status (shown when acting as CA) ----
@@ -1343,7 +1353,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         trustedComputingConditionalContainer = conditionalContainer
 
-        // Require Trusted IDevID
+        // Require the device identity certificate (LDevID) this phone issued
         conditionalContainer.addView(createSettingRowWithSwitch(
             title = getString(R.string.settings_trusted_computing_require_idevid),
             description = getString(R.string.settings_trusted_computing_require_idevid_desc)
@@ -2638,6 +2648,87 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
+     * The number of days the certificates of a desktop's TPM keys are valid:
+     * the label, the field, a helper line and the text shown after a refused
+     * entry. The field has a parent of its own, so the "Set by your
+     * organisation" line lands directly under it.
+     */
+    private fun createTpmCertificateDaysSection(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, dp(12), 0, 0)
+        val title = getString(R.string.settings_tpm_certificate_days_title)
+        addView(createSubsectionLabel(title))
+        addView(EditText(this@SettingsActivity).apply {
+            hint = title
+            // A number keyboard without its filter: the filter would turn a
+            // pasted "1.5" into 15, which must be refused instead.
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            setRawInputType(android.text.InputType.TYPE_CLASS_NUMBER)
+            setSingleLine(true)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            setOnEditorActionListener { _, _, _ ->
+                if (!isInitializing) saveTpmCertificateDays()
+                false
+            }
+            setOnFocusChangeListener { _, hasFocus ->
+                when {
+                    isInitializing -> Unit
+                    hasFocus -> tpmCertificateDaysError?.visibility = View.GONE
+                    else -> saveTpmCertificateDays()
+                }
+            }
+            editTextTpmCertificateDays = this
+        })
+        addView(TextView(this@SettingsActivity).apply {
+            text = getString(R.string.settings_tpm_certificate_days_error)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+            setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, androidx.appcompat.R.attr.colorError))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+            tpmCertificateDaysError = this
+        })
+        addView(createExplanationText(getString(R.string.settings_tpm_certificate_days_desc)))
+    }
+
+    /**
+     * Stores the number of days the user entered. An empty entry and one that
+     * is not a whole number from 1 to [Int.MAX_VALUE] store nothing, and the
+     * field shows the value in force again; only the second is an error.
+     */
+    private fun saveTpmCertificateDays() {
+        val field = editTextTpmCertificateDays ?: return
+        val entry = field.text.toString().trim()
+        // Nothing entered. An error stays: the refused entry was replaced by this value.
+        if (entry == tpmCertificateDaysInForce.toString()) return
+        val days = entry.toIntOrNull()?.takeIf { it >= 1 }
+        tpmCertificateDaysError?.visibility =
+            if (days == null && entry.isNotEmpty()) View.VISIBLE else View.GONE
+        if (days != null && days != tpmCertificateDaysInForce) {
+            tpmCertificateDaysInForce = days
+            lifecycleScope.launch {
+                try {
+                    trustedComputingSettingsRepository.updateTpmCertificateDays(days)
+                } catch (e: PolicyLockedException) {
+                    // Refused and audited: the policy's value is the one in force.
+                    showTpmCertificateDays(trustedComputingSettingsRepository.getSettings().tpmCertificateDays)
+                }
+            }
+        }
+        field.setText(tpmCertificateDaysInForce.toString())
+    }
+
+    /**
+     * Shows [days] as the number of days in force. What the user is typing
+     * stays, unless the policy locks the field.
+     */
+    private fun showTpmCertificateDays(days: Int) {
+        val field = editTextTpmCertificateDays ?: return
+        val typing = field.hasFocus() && field.text.toString() != tpmCertificateDaysInForce.toString()
+        tpmCertificateDaysInForce = days
+        if (!typing || field in policyLockedViews) field.setText(days.toString())
+    }
+
+    /**
      * Converts dp to pixels.
      */
     private fun dp(value: Int): Int = UIHelpers.dpToPxInt(this, value)
@@ -2923,6 +3014,7 @@ class SettingsActivity : AppCompatActivity() {
             PolicyLockedControl.REQUIRE_IDEVID -> switchRequireIDevID
             PolicyLockedControl.FULL_ATTESTATION -> switchFullAttestation
             PolicyLockedControl.TRUST_NEW_DEVICES -> switchTrustNewDevices
+            PolicyLockedControl.TPM_CERTIFICATE_DAYS -> editTextTpmCertificateDays
             PolicyLockedControl.NATIVE_USB -> switchUsbNative
             PolicyLockedControl.TCP_HSM -> switchTcpHsm
         }
@@ -3026,6 +3118,7 @@ class SettingsActivity : AppCompatActivity() {
         editTextCAProvince,
         editTextCACountry,
         editTextCACN,
+        editTextTpmCertificateDays,
         platformCARadioGroup,
         switchRequireIDevID,
         switchFullAttestation,
@@ -3180,7 +3273,7 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
-     * Sets the switches the enterprise policy decides, and nothing else,
+     * Sets the controls the enterprise policy decides, and nothing else,
      * without suspending; call it inside [populateUi], so their listeners do
      * not store the value.
      */
@@ -3190,6 +3283,7 @@ class SettingsActivity : AppCompatActivity() {
         switchRequireIDevID?.isChecked = trustedComputing.requireTrustedIDevID
         switchFullAttestation?.isChecked = trustedComputing.requireFullAttestation
         switchTrustNewDevices?.isChecked = trustedComputing.trustNewDevices
+        showTpmCertificateDays(trustedComputing.tpmCertificateDays)
     }
 
     /**
@@ -3388,6 +3482,7 @@ internal enum class PolicyLockedControl {
     REQUIRE_IDEVID,
     FULL_ATTESTATION,
     TRUST_NEW_DEVICES,
+    TPM_CERTIFICATE_DAYS,
     NATIVE_USB,
     TCP_HSM,
 }
@@ -3395,8 +3490,8 @@ internal enum class PolicyLockedControl {
 /**
  * The controls [policy] locks, by the same rules the settings repositories
  * use to refuse a write: `fido2_always_uv`, `phone_attestation_biometric_policy`,
- * a forcing `attestation_mode`, `pairing_allow_unattestable_devices = false`
- * and the transport fields set false. An unreadable policy locks them all;
+ * a forcing `attestation_mode`, `pairing_allow_unattestable_devices = false`,
+ * `phone_tpm_certificate_validity` and the transport fields set false. An unreadable policy locks them all;
  * no policy locks none. The time-window cap only bounds the choice, so it
  * locks nothing here.
  */
@@ -3412,6 +3507,7 @@ internal fun policyLockedControls(policy: EffectivePolicy): Set<PolicyLockedCont
             add(PolicyLockedControl.FULL_ATTESTATION)
         }
         if (phone.pairingAllowUnattestableDevices == false) add(PolicyLockedControl.TRUST_NEW_DEVICES)
+        if (phone.phoneTpmCertificateDays != null) add(PolicyLockedControl.TPM_CERTIFICATE_DAYS)
         if (phone.phoneAllowNativeUsb == false) add(PolicyLockedControl.NATIVE_USB)
         if (phone.phoneAllowTcpTransport == false) add(PolicyLockedControl.TCP_HSM)
     }

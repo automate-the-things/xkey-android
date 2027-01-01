@@ -15,7 +15,6 @@
 package com.automatethethings.xkey.crypto
 
 import android.content.Context
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.test.core.app.ApplicationProvider
@@ -224,7 +223,7 @@ class KeystoreManagerGeneralKeysTest {
         assertNotNull(level)
         if (!keystoreManager.isStrongBoxAvailable()) {
             assertNotEquals(KeySecurityLevel.STRONGBOX, level)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        } else {
             val keyStore = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             val key = keyStore.getKey("xkey_key_$keyId", null)
             val info = java.security.KeyFactory.getInstance(key.algorithm, "AndroidKeyStore")
@@ -232,8 +231,6 @@ class KeystoreManagerGeneralKeysTest {
             val inStrongBox = info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
             assertEquals(inStrongBox, level == KeySecurityLevel.STRONGBOX)
             assertEquals(inStrongBox, keystoreManager.isKeyStrongBoxBacked(keyId, UserKeyKind.GENERAL))
-        } else {
-            assertEquals(level == KeySecurityLevel.STRONGBOX, keystoreManager.isKeyStrongBoxBacked(keyId, UserKeyKind.GENERAL))
         }
     }
 
@@ -297,22 +294,22 @@ class KeystoreManagerGeneralKeysTest {
         }
     }
 
-    /** The KeyInfo mapping per API level, as docs/plans/198.md tabulates it. */
+    /** The KeyInfo mapping, as docs/hardware-backed-keys/architecture.md tabulates it. */
     @Test
-    fun keyInfoMapsToTheWireLevelPerApiLevel() {
-        val s = Build.VERSION_CODES.S
-        val p = Build.VERSION_CODES.P
-        fun level(sdk: Int, keyInfoLevel: Int, inside: Boolean, strongBoxSpec: Boolean) =
-            KeystoreManager.securityLevelOf(sdk, keyInfoLevel, inside, strongBoxSpec)
+    fun keyInfoMapsToTheWireLevel() {
+        // A number the platform gives no level.
+        val noLevel = Int.MIN_VALUE
+        fun level(keyInfoLevel: Int, inside: Boolean, strongBoxSpec: Boolean) =
+            KeystoreManager.securityLevelOf(keyInfoLevel, inside, strongBoxSpec)
 
-        assertEquals(KeySecurityLevel.STRONGBOX, level(s, KeyProperties.SECURITY_LEVEL_STRONGBOX, true, false))
-        assertEquals(KeySecurityLevel.TEE, level(s, KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT, true, true))
-        assertEquals(KeySecurityLevel.TEE, level(s, KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE, true, false))
-        assertEquals(KeySecurityLevel.SOFTWARE, level(s, KeyProperties.SECURITY_LEVEL_SOFTWARE, false, true))
-        assertEquals(KeySecurityLevel.TEE, level(s, KeyProperties.SECURITY_LEVEL_UNKNOWN, true, false))
-        assertEquals(KeySecurityLevel.STRONGBOX, level(p, KeyProperties.SECURITY_LEVEL_UNKNOWN, true, true))
-        assertEquals(KeySecurityLevel.TEE, level(p, KeyProperties.SECURITY_LEVEL_UNKNOWN, true, false))
-        assertEquals(KeySecurityLevel.SOFTWARE, level(p, KeyProperties.SECURITY_LEVEL_UNKNOWN, false, true))
+        assertEquals(KeySecurityLevel.STRONGBOX, level(KeyProperties.SECURITY_LEVEL_STRONGBOX, true, false))
+        assertEquals(KeySecurityLevel.TEE, level(KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT, true, true))
+        assertEquals(KeySecurityLevel.TEE, level(KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE, true, false))
+        assertEquals(KeySecurityLevel.SOFTWARE, level(KeyProperties.SECURITY_LEVEL_SOFTWARE, false, true))
+        assertEquals(KeySecurityLevel.TEE, level(KeyProperties.SECURITY_LEVEL_UNKNOWN, true, false))
+        assertEquals(KeySecurityLevel.STRONGBOX, level(noLevel, true, true))
+        assertEquals(KeySecurityLevel.TEE, level(noLevel, true, false))
+        assertEquals(KeySecurityLevel.SOFTWARE, level(noLevel, false, true))
 
         assertEquals(listOf("software", "tee", "strongbox"), KeySecurityLevel.entries.map { it.wire })
     }
@@ -628,7 +625,6 @@ class KeystoreManagerGeneralKeysTest {
      */
     @Test
     fun ecdhWithALegacyKeyWithoutTheAgreePurposeNamesThePurpose() {
-        assumeTrue("Keystore ECDH is API 31+", Build.VERSION.SDK_INT >= 31)
         val (_, peerDer) = generate("ES256", label = "ecdh-legacy-peer")
         val keyId = newKeyId("ecdh-legacy")
         // The alias performECDH reads (KeystoreManager's general key prefix).

@@ -85,7 +85,7 @@ import java.util.concurrent.TimeUnit
  * Provides comprehensive device management with a beautiful UI including:
  * - Collapsing hero header with gradient and device icon
  * - Connection status card with real-time indicator
- * - Identity card (IDevID) with certificate details
+ * - Identity card with the device identity certificate (LDevID) this phone issued
  * - Attestation card with status and re-attest functionality
  * - Settings card with policy toggles
  * - Danger zone with unpair option
@@ -107,7 +107,7 @@ class DeviceDetailActivity : AppCompatActivity() {
 
         /** The clip the copy button puts on the clipboard: the fingerprint the screen shows. */
         internal fun fingerprintClip(certDER: ByteArray): ClipData =
-            ClipData.newPlainText("IDevID Fingerprint", computeFingerprint(certDER))
+            ClipData.newPlainText("LDevID Fingerprint", computeFingerprint(certDER))
 
         /** Intent extra key for the device's public key hex string. */
         const val EXTRA_PUBLIC_KEY_HEX = "publicKeyHex"
@@ -630,7 +630,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     /**
-     * Creates the identity (IDevID) certificate card.
+     * Creates the card of the device identity certificate (LDevID).
      */
     private fun buildIdentityCard() {
         val sectionTitle = createSectionTitle(getString(R.string.device_section_idevid))
@@ -1146,7 +1146,7 @@ class DeviceDetailActivity : AppCompatActivity() {
         // Connection status
         updateConnectionStatus()
 
-        // IDevID certificate status
+        // Status of the device identity certificate (LDevID) this phone issued
         updateIdentityCard(d)
 
         // Attestation status
@@ -1295,7 +1295,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     }
 
     /**
-     * Updates the identity card with IDevID certificate information.
+     * Updates the identity card with the device identity certificate (LDevID) this phone issued.
      */
     private fun updateIdentityCard(d: PairedDeviceData) {
         val now = System.currentTimeMillis()
@@ -1482,7 +1482,7 @@ class DeviceDetailActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     /**
-     * Copies the IDevID fingerprint to the clipboard.
+     * Copies the fingerprint of the device identity certificate to the clipboard.
      */
     private fun copyFingerprintToClipboard() {
         val d = device ?: return

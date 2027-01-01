@@ -198,24 +198,6 @@ class KeystoreManagerScreenLockSignTest {
     }
 
     @Test
-    fun `an API level below 30 keeps the biometric-only prompt`() {
-        // The strict KeyInfo has no authentication types: reading them would fail the case.
-        assertSigned(sign(manager(sdkInt = 29) { keyInfo(validity = 0, types = null) }, allowDeviceCredential = true))
-        assertEquals(listOf(CRYPTO to false), prompts)
-
-        forgetLastRun()
-        refuseUntilPrompted()
-        assertSigned(sign(manager(sdkInt = 29) { keyInfo(validity = 5, types = null) }, allowDeviceCredential = true))
-        assertEquals(listOf(WINDOW to false), prompts)
-
-        // Even types that name the screen lock do not count there.
-        forgetLastRun()
-        refuseUntilPrompted()
-        assertSigned(sign(manager(sdkInt = 29) { keyInfo(validity = 5, types = BOTH) }, allowDeviceCredential = true))
-        assertEquals(listOf(WINDOW to false), prompts)
-    }
-
-    @Test
     fun `sign with its defaults keeps the biometric-only prompt`() {
         val perUse = manager { keyInfo(validity = 0, types = BOTH) }
         assertSigned(runBlocking { perUse.sign(CREDENTIAL_ID, UserKeyKind.CREDENTIAL, data, biometricHelper) })
@@ -286,15 +268,15 @@ class KeystoreManagerScreenLockSignTest {
         }
     }
 
-    private fun manager(sdkInt: Int = 36, info: () -> KeyInfo): KeystoreManager =
-        KeystoreManager(mockk<Context>(relaxed = true), sdkInt = sdkInt).apply { keyInfoReader = { _, _ -> info() } }
+    private fun manager(info: () -> KeyInfo): KeystoreManager =
+        KeystoreManager(mockk<Context>(relaxed = true), sdkInt = 36).apply { keyInfoReader = { _, _ -> info() } }
 
-    /** A strict [KeyInfo]; with null [types] reading them throws. */
-    private fun keyInfo(validity: Int, types: Int?, authenticationRequired: Boolean = true): KeyInfo = mockk {
+    /** A strict [KeyInfo]. */
+    private fun keyInfo(validity: Int, types: Int, authenticationRequired: Boolean = true): KeyInfo = mockk {
         every { isUserAuthenticationRequired } returns authenticationRequired
         @Suppress("DEPRECATION")
         every { userAuthenticationValidityDurationSeconds } returns validity
-        if (types != null) every { userAuthenticationType } returns types
+        every { userAuthenticationType } returns types
     }
 
     private companion object {

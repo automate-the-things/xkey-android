@@ -14,7 +14,6 @@
  */
 package com.automatethethings.xkey.crypto
 
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
@@ -191,19 +190,16 @@ class DeviceAttestationKey internal constructor(private val alias: String) {
                 .setAttestationChallenge(AttestTranscript.GENESIS_CHALLENGE)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            // Only a StrongBox-unavailable failure takes the TEE path; any
-            // other failure propagates.
-            return StrongBoxFallback.generate(
-                strongBox = { attestedChain(spec().setIsStrongBoxBacked(true).build()) },
-                onUnavailable = { e ->
-                    Log.w(TAG, "StrongBox unavailable for the device attestation key, falling back to TEE", e)
-                    if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
-                },
-                tee = { attestedChain(spec().build()) }
-            )
-        }
-        return attestedChain(spec().build())
+        // Only a StrongBox-unavailable failure takes the TEE path; any
+        // other failure propagates.
+        return StrongBoxFallback.generate(
+            strongBox = { attestedChain(spec().setIsStrongBoxBacked(true).build()) },
+            onUnavailable = { e ->
+                Log.w(TAG, "StrongBox unavailable for the device attestation key, falling back to TEE", e)
+                if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+            },
+            tee = { attestedChain(spec().build()) }
+        )
     }
 
     private fun attestedChain(spec: KeyGenParameterSpec): List<X509Certificate> {

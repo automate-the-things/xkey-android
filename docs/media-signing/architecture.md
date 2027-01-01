@@ -78,8 +78,8 @@ is paused, or notifications are off.
 On Android 15 and later the `dataSync` services of an app may run for 6 hours
 in 24 hours together. At the limit the system calls `onTimeout`, and the app
 crashes if the service does not stop within a few seconds. The system can also
-refuse a start (`ForegroundServiceStartNotAllowedException`, API 31 and
-later): when the limit is used up, or when `START_STICKY` restarts the service
+refuse a start (`ForegroundServiceStartNotAllowedException`):
+when the limit is used up, or when `START_STICKY` restarts the service
 in the background.
 
 In each case signing is paused:
@@ -218,7 +218,7 @@ is the whole-file hash, which the sidecar leaves untouched.
 
 Without a file path, a JPEG is written through the `ContentResolver`.
 
-The app declares no permission to write shared storage, and on API 30+ it may
+The app declares no permission to write shared storage, and it may
 not write to another app's media. When the write is refused with an
 `IOException` or a `SecurityException`, `persistSignature` keeps the signature
 in app-private storage (`noBackupFilesDir/media-signatures/<content hash>.json`).

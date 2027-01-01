@@ -17,7 +17,6 @@ package com.automatethethings.xkey.crypto
 
 import android.app.Application
 import android.content.pm.PackageManager
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
@@ -48,7 +47,6 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.util.ReflectionHelpers
 
 /**
  * When a device claims StrongBox but cannot make the key there, the key is
@@ -253,9 +251,9 @@ class KeystoreManagerStrongBoxFallbackTest {
 
     @Test
     fun `only an RSA encryption key made in StrongBox is recorded as a StrongBox key`() = runTest {
-        // Below API 31 KeyInfo names no level: the record of the generation decides.
-        val originalSdkInt = Build.VERSION.SDK_INT
+        // KeyInfo names no level: the record of the generation decides.
         val keyInfo = mockk<KeyInfo>()
+        every { keyInfo.securityLevel } returns LEVEL_NOT_NAMED
         @Suppress("DEPRECATION")
         every { keyInfo.isInsideSecureHardware } returns true
         keystoreManager.keyInfoReader = { _, _ -> keyInfo }
@@ -267,16 +265,16 @@ class KeystoreManagerStrongBoxFallbackTest {
             { rsaKeyPair },
         )
 
-        ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", Build.VERSION_CODES.R)
-        try {
-            keystoreManager.generateRSAEncryptionKey("recorded", 2048)
-            assertEquals(KeySecurityLevel.STRONGBOX, keystoreManager.generalKeySecurityLevel("recorded"))
+        keystoreManager.generateRSAEncryptionKey("recorded", 2048)
+        assertEquals(KeySecurityLevel.STRONGBOX, keystoreManager.generalKeySecurityLevel("recorded"))
 
-            // The same id again, now made by the fallback: the earlier record goes.
-            keystoreManager.generateRSAEncryptionKey("recorded", 2048)
-            assertEquals(KeySecurityLevel.TEE, keystoreManager.generalKeySecurityLevel("recorded"))
-        } finally {
-            ReflectionHelpers.setStaticField(Build.VERSION::class.java, "SDK_INT", originalSdkInt)
-        }
+        // The same id again, now made by the fallback: the earlier record goes.
+        keystoreManager.generateRSAEncryptionKey("recorded", 2048)
+        assertEquals(KeySecurityLevel.TEE, keystoreManager.generalKeySecurityLevel("recorded"))
+    }
+
+    private companion object {
+        /** An answer of `KeyInfo.securityLevel` that is none of the levels the app maps. */
+        const val LEVEL_NOT_NAMED = Int.MIN_VALUE
     }
 }

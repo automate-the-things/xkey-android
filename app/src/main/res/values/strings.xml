@@ -43,7 +43,6 @@
     <string name="device_info_ble_address">BLE Address</string>
     <string name="device_info_biometrics">Biometrics</string>
     <string name="device_info_available">Available</string>
-    <string name="device_info_not_available">Not Available</string>
     <string name="connected_device_title">Connected Device</string>
     <string name="recent_activity_title">Recent Activity</string>
     <string name="recent_activity_empty">No recent activity</string>
@@ -435,23 +434,23 @@
     <string name="settings_trusted_computing_description">TPM-based device identity verification for zero-trust authentication</string>
     <string name="settings_trusted_computing_enabled">Enable Trusted Computing</string>
     <string name="settings_trusted_computing_act_as_ca">Act as Certificate Authority</string>
-    <string name="settings_trusted_computing_act_as_ca_desc">Issue IDevID certificates directly from this device</string>
+    <string name="settings_trusted_computing_act_as_ca_desc">Issue the certificates for a desktop\'s TPM keys (LDevID and LAK) directly from this device</string>
     <string name="settings_trusted_computing_ca_url">CA Server URL</string>
     <string name="settings_trusted_computing_ca_url_hint">https://ca.example.com</string>
     <string name="settings_trusted_computing_fetch_ca">Fetch CA Bundle</string>
     <string name="settings_trusted_computing_fetch_success">CA bundle imported successfully</string>
     <string name="settings_trusted_computing_fetch_error">Failed to fetch CA bundle: %1$s</string>
-    <string name="settings_trusted_computing_require_idevid">Require Trusted IDevID</string>
-    <string name="settings_trusted_computing_require_idevid_desc">Reject connections without verified device identity</string>
+    <string name="settings_trusted_computing_require_idevid">Require Device Identity (LDevID)</string>
+    <string name="settings_trusted_computing_require_idevid_desc">Refuse requests of a desktop without the device identity certificate this phone issues</string>
     <string name="settings_trusted_computing_full_attestation">Require Full Attestation</string>
     <string name="settings_trusted_computing_full_attestation_desc">TCG-CSR-IDEVID enrollment with EK verification</string>
     <string name="settings_trusted_computing_trust_new">Trust New Devices</string>
     <string name="settings_trusted_computing_trust_new_desc">Allow first-time pairing without pre-provisioning</string>
     <string name="settings_trusted_computing_manage_trust_store">Manage Trust Store</string>
-    <string name="settings_trusted_computing_security_info">When acting as CA, this device issues IDevID certificates to paired devices after verifying their TPM attestation. When using external CA, certificates are verified against the imported CA bundle.</string>
+    <string name="settings_trusted_computing_security_info">When acting as CA, this device verifies the TPM attestation of a paired desktop and then issues two certificates for keys in that TPM: a local device identity (LDevID) and a local attestation key (LAK). When using external CA, certificates are verified against the imported CA bundle.</string>
 
-    <!-- IDevID Certificate Section -->
-    <string name="device_section_idevid">IDevID Certificate</string>
+    <!-- The device identity certificate (LDevID) this phone issued for a key in the desktop's TPM -->
+    <string name="device_section_idevid">Device Identity Certificate (LDevID)</string>
     <string name="device_idevid_status">Status</string>
     <string name="device_idevid_subject">Subject</string>
     <string name="device_idevid_expires">Expires</string>
@@ -511,7 +510,7 @@
     <string name="trust_store_delete_message">Remove \"%1$s\" from the trust store? Devices with certificates signed by this CA will no longer be trusted.</string>
     <string name="trust_store_deleted">Certificate deleted</string>
     <string name="trust_store_clear_title">Clear Trust Store?</string>
-    <string name="trust_store_clear_message">Remove all trusted CA certificates? This will prevent verification of all device IDevID certificates.</string>
+    <string name="trust_store_clear_message">Remove all trusted CA certificates? The certificates devices show, such as the one the maker of a TPM issued, can then no longer be verified.</string>
     <string name="trust_store_clear_all">Clear All</string>
     <string name="trust_store_cleared">Trust store cleared</string>
     <string name="trust_store_clear_failed">The trust store could not be cleared. The list shows what is still trusted.</string>
@@ -729,7 +728,7 @@
     <!-- User-friendly explanations -->
     <string name="explain_trusted_computing">Trusted Computing verifies that the devices connecting to your phone haven\'t been tampered with. It uses a security chip (TPM) built into the device to prove its identity, similar to how your phone uses fingerprint to prove yours.</string>
     <string name="explain_act_as_ca">When enabled, your phone becomes its own certificate authority - it creates and signs digital ID cards for your devices. When disabled, an external server handles this instead.</string>
-    <string name="explain_require_idevid">An IDevID is like a digital passport for a device. Enabling this means only devices with a verified digital passport can connect. This prevents unauthorized devices from pairing.</string>
+    <string name="explain_require_idevid">Once this phone has verified a desktop\'s TPM, it issues the desktop a device identity certificate (LDevID), like a digital passport. Enabling this means only a desktop with that passport is served. Any other desktop can pair, but its requests are refused.</string>
     <string name="explain_full_attestation">Full attestation checks that a device\'s security chip is genuine and its software hasn\'t been modified. This is the strongest form of device verification but requires TPM 2.0 hardware.</string>
     <string name="explain_trust_new_devices">When enabled, new devices can pair with your phone on first contact. When disabled, only devices already paired can connect, and pairing with a new device is refused.</string>
     <string name="explain_attestation_policy">Attestation proves your security keys are stored in tamper-resistant hardware. This setting controls when your phone requires fingerprint verification before sharing that proof.</string>
@@ -757,6 +756,11 @@
     <string name="ca_subject_country_hint">e.g., US</string>
     <string name="ca_subject_cn">Common Name</string>
     <string name="ca_subject_cn_hint">e.g., xKey Root CA</string>
+
+    <!-- How long the two certificates for the keys in a desktop's TPM are valid -->
+    <string name="settings_tpm_certificate_days_title">Validity of desktop TPM certificates (days)</string>
+    <string name="settings_tpm_certificate_days_desc">In whole days. Applies to certificates issued from now on; one already issued keeps its end date. To renew a certificate, enroll the desktop again. No certificate is valid for longer than this phone\'s own authority.</string>
+    <string name="settings_tpm_certificate_days_error">Not saved. Enter a whole number of days from 1 to 2147483647.</string>
 
     <!-- CA Status and Generation -->
     <string name="ca_status_title">CA Status</string>
@@ -788,7 +792,7 @@
     <string name="cert_filter_all">All</string>
     <string name="cert_filter_tls_server">TLS Server</string>
     <string name="cert_filter_tls_client">TLS Client</string>
-    <string name="cert_filter_idevid">IDevID</string>
+    <string name="cert_filter_idevid">LDevID / LAK</string>
     <string name="cert_filter_code_signing">Code Signing</string>
     <string name="cert_filter_email">Email</string>
     <string name="cert_filter_ocsp">OCSP</string>

@@ -31,6 +31,7 @@ import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ScreenWork
 import com.google.android.material.materialswitch.MaterialSwitch
+import java.time.Duration
 import java.time.Instant
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -121,6 +122,10 @@ class SettingsLockedStateTest {
         assertEquals(
             setOf(PolicyLockedControl.NATIVE_USB, PolicyLockedControl.TCP_HSM),
             policyLockedControls(applied(PhonePolicy(phoneAllowNativeUsb = false, phoneAllowTcpTransport = false)))
+        )
+        assertEquals(
+            setOf(PolicyLockedControl.TPM_CERTIFICATE_DAYS),
+            policyLockedControls(applied(PhonePolicy(phoneTpmCertificateValidity = Duration.ofDays(30))))
         )
     }
 

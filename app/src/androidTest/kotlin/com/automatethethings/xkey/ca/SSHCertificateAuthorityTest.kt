@@ -15,7 +15,6 @@
 package com.automatethethings.xkey.ca
 
 import android.content.Context
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
@@ -411,15 +410,11 @@ class SSHCertificateAuthorityTest {
         try {
             val info = KeyFactory.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
                 .getKeySpec(generateKey(probeAlias).private, KeyInfo::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                return info.securityLevel in listOf(
-                    KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
-                    KeyProperties.SECURITY_LEVEL_STRONGBOX,
-                    KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE
-                )
-            }
-            @Suppress("DEPRECATION")
-            return info.isInsideSecureHardware
+            return info.securityLevel in listOf(
+                KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT,
+                KeyProperties.SECURITY_LEVEL_STRONGBOX,
+                KeyProperties.SECURITY_LEVEL_UNKNOWN_SECURE
+            )
         } finally {
             keyStore.deleteEntry(probeAlias)
         }

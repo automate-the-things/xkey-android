@@ -56,6 +56,7 @@ class TrustedComputingSettingsDataTest {
         assertFalse(settings.importToSystemStore)
         assertTrue("first-time pairing is allowed until locked down", settings.trustNewDevices)
         assertEquals("xkey_intermediate_ca", settings.platformCAAlias)
+        assertEquals(365, settings.tpmCertificateDays)
     }
 
     @Test

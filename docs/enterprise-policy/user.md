@@ -85,8 +85,9 @@ Durations are strings of hours, minutes and seconds in that order, such as
 | `phone_allow_store_sync` | boolean | `false` refuses store sync |
 | `phone_allow_desktop_backup` | boolean | `false` refuses to store a desktop backup on the phone. A stored one can still be fetched |
 | `phone_trusted_boot_keys` | list of 64-digit hex strings | When set, even to an empty list, requires a locked bootloader. A phone with a self-signed operating system passes only if its boot key is listed. Checked only when a desktop asks the phone to attest itself (`local.attestDevice`) |
-| `attestation_mode` | string | Any value other than `auto`, `software` or the empty string turns on "require full attestation" and "require trusted IDevID". Has no effect while Trusted computing is off, which no policy field turns on |
+| `attestation_mode` | string | Any value other than `auto`, `software` or the empty string turns on "require full attestation" and "require device identity (LDevID)". Has no effect while Trusted computing is off, which no policy field turns on |
 | `pairing_allow_unattestable_devices` | boolean | `false` turns "trust new devices" off. Has no effect while Trusted computing is off |
+| `phone_tpm_certificate_validity` | duration in whole days | How long the certificates are valid that this phone issues for the TPM keys of a paired desktop, for example `8760h` for 365 days. Replaces the user's value, whether it is longer or shorter. Zero, a negative value or a part of a day makes the app refuse the policy. Applies to certificates issued from then on; none outlives the phone's own certificate authority |
 | `fido2_always_uv` | boolean | `true` forces user verification on |
 | `phone_attestation_biometric_policy` | string | `always`, `paired_devices_skip` or `never`, in any case. Any other value counts as `always` |
 | `phone_auth_time_window_max` | duration | Longest time one user verification may serve further operations. Below 30 seconds every operation is verified. Has no effect while user verification is not required, so set `fido2_always_uv` too |
@@ -113,8 +114,9 @@ that is not a 64-bit integer, or a member name used twice in one object, makes
 the app refuse the file wherever it stands.
 
 A policy covers the user's choice and does not overwrite it. In Settings,
-a control for user verification, attestation, new devices, native USB or the TCP
-server that the policy decides is disabled and shows "Set by your organisation".
+a control for user verification, attestation, new devices, the validity of the
+certificates for a desktop's TPM keys, native USB or the TCP server that the
+policy decides is disabled and shows "Set by your organisation".
 
 The "Organization policy" card in Settings, and the confirmation of an import,
 say how PINs and vault passphrases are derived:
@@ -231,7 +233,8 @@ These are the values before a user or a policy changes them.
 | Seal on restart | off | `phone_seal_timeout` |
 | Trusted computing | off | none |
 | Require full attestation | off | `attestation_mode` |
-| Require trusted IDevID | off | `attestation_mode` |
+| Require device identity (LDevID) | off | `attestation_mode` |
+| Validity of the certificates for a desktop's TPM keys | 365 days | `phone_tpm_certificate_validity` |
 | Trust new devices | on | `pairing_allow_unattestable_devices` |
 | Credential provider | off | none |
 | Automatic trust store bootstrap | on | none |

@@ -28,9 +28,8 @@ import javax.net.ssl.SSLPeerUnverifiedException
  * and the DNS-over-TLS resolver. Connections a third-party library makes for
  * itself do not pass through here and follow the platform's TLS defaults.
  *
- * There is no fallback to TLS 1.2. On a platform without TLS 1.3 (Android 9,
- * API 28, has none in its platform provider) these clients cannot open a TLS
- * connection: OkHttp refuses the socket with an `UnknownServiceException`
+ * There is no fallback to TLS 1.2. On a platform whose provider has no TLS 1.3
+ * these clients cannot open a TLS connection: OkHttp refuses the socket with an `UnknownServiceException`
  * before any handshake, and the DNS-over-TLS resolver throws a
  * [DaneTlsaException]. [failureMessage] turns either, and a server's refusal of
  * TLS 1.3, into words for the user.

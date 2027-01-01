@@ -16,7 +16,6 @@ package com.automatethethings.xkey.ui
 
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
 import android.security.keystore.KeyProperties
 import android.util.Log
@@ -148,16 +147,8 @@ class CryptoSigningActivity : FragmentActivity() {
      * Configures the activity to show over the lock screen.
      */
     private fun configureLockScreenDisplay() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(true)
-            setTurnScreenOn(true)
-        } else {
-            @Suppress("DEPRECATION")
-            window.addFlags(
-                android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-            )
-        }
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
     }
 
     /**
