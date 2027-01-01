@@ -28,10 +28,9 @@ comes out of HKDF is used in software: Keystore cannot import a key derived
 outside it.
 
 ECDH needs keys created with `PURPOSE_AGREE_KEY`, which Keystore supports
-from Android 12 (API 31). The app installs on Android 9 (minSdk 28), but
-encrypt and decrypt fail below Android 12, and an EC key generated without
-that purpose cannot decrypt. For such a key `KeystoreManager.performECDH`
-throws an `ECDHException` that says so.
+from Android 12 (API 31), the app's minimum. An EC key generated without that
+purpose cannot decrypt. For such a key `KeystoreManager.performECDH` throws an
+`ECDHException` that says so.
 
 ### Encryption
 

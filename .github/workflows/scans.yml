@@ -1,4 +1,7 @@
 # Scheduled scans on main (deps-check, trivy fs and image); a finding opens or updates one issue and fails the run, a clean run closes it.
+# v1.1.2 (2026-12-31): the images take the Android SDK, Gradle and the
+# dependency cache from the published toolchain image, pulled by digest
+# (packages: read), and download them only when it is not published yet.
 # v1.1.1 (2026-12-04, ci-template v1.81): the reusable workflow's output
 # `issue` is the scan issue this run opened, updated or closed (empty when
 # it wrote none); nightly.yml passes it to failure-issue.yml.
@@ -41,6 +44,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      packages: read        # v1.1.2: pull the published toolchain image from ghcr.io
     outputs:
       issue: ${{ steps.scan-issue.outputs.number }}   # v1.1.1
     env:
@@ -67,6 +71,21 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
           df -h /
+
+      # v1.1.2: as in ci.yml's integration-image job. The daemon then holds the
+      # toolchain image, so only the integration image is built, from its SDK
+      # (SDK_IMAGE, Makefile); a miss builds both.
+      - name: Pull the toolchain image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # packages: read
+          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+        run: |
+          if scripts/ci-image-cache.sh pull; then
+            sdk=$(make -s toolchain-image)
+            echo "SDK_IMAGE=$sdk" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; this job builds it"
+          fi
 
       - name: Build the devcontainer images
         env:
