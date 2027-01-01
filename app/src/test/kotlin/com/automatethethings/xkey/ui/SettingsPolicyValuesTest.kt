@@ -16,6 +16,7 @@
 package com.automatethethings.xkey.ui
 
 import android.app.Application
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CompoundButton
@@ -76,7 +77,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.Config
+import org.robolectric.fakes.RoboMenuItem
 import org.robolectric.shadows.ShadowLog
+import org.robolectric.shadows.ShadowToast
 
 /**
  * The switches the enterprise policy decides show the value in force when the
@@ -145,6 +148,8 @@ class SettingsPolicyValuesTest {
                     awaitLoad()
                 }
                 add { controller.pause().stop().destroy() }
+                // Leaving the screen stores what is still being typed, and that write outlives it.
+                add { runBlocking { withTimeout(STORE_LIMIT_MS) { SettingsActivity.awaitEnteredWrites() } } }
                 // One step: the values are stored only after the wait and the clearing succeeded.
                 add {
                     // Before the clearing: the work of the screen still uses what that takes away.
@@ -359,7 +364,200 @@ class SettingsPolicyValuesTest {
         MainLooperWait.until("the field stays without the authority") { !days().isShown }
     }
 
+    @Test
+    fun `back keeps the number of days being typed`() = anEntryIsKept {
+        activity.onBackPressedDispatcher.onBackPressed()
+        assertTrue(activity.isFinishing)
+        reopen()
+    }
+
+    @Test
+    fun `the arrow of the toolbar keeps the number of days being typed`() = anEntryIsKept {
+        activity.onOptionsItemSelected(RoboMenuItem(android.R.id.home))
+        assertTrue(activity.isFinishing)
+        reopen()
+    }
+
+    @Test
+    fun `another screen in front keeps the number of days being typed`() = anEntryIsKept {
+        controller.pause().stop()
+        MainLooperWait.until("the entry was not stored behind the other screen") { storedDays() == 30 }
+        controller.restart().start().resume()
+    }
+
+    @Test
+    fun `a rotation keeps the number of days being typed`() = anEntryIsKept { rotate() }
+
+    @Test
+    fun `a refused entry stores nothing when the screen is left`() {
+        storeDays(90)
+        useAuthorityOfThisPhone()
+        open()
+        for (entry in listOf("0", "1.5", "ninety", "")) {
+            typeInto(days(), entry)
+            reopen()
+            awaitDays("90", enabled = true)
+            assertEquals("stored after '$entry'", 90, storedDays())
+        }
+    }
+
+    @Test
+    fun `leaving the screen keeps the authority's subject being typed`() {
+        useAuthorityOfThisPhone()
+        open()
+        typeInto(organisation(), "Typed Org")
+        reopen()
+        assertEquals("Typed Org", organisation().text.toString())
+        assertEquals("Typed Org", storedOrganisation())
+    }
+
+    @Test
+    fun `a screen opened while an entry is being stored shows that entry`() {
+        useAuthorityOfThisPhone()
+        open()
+        useWrites { firstRead.await() }
+        typeInto(organisation(), "Typed Org")
+
+        rotate(load = false)
+        // Time enough for a load that does not wait; one that waits cannot end here.
+        repeat(50) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertTrue("the load ended before the entry was stored", loading())
+
+        firstRead.complete(Unit)
+        awaitLoad()
+        assertEquals("Typed Org", organisation().text.toString())
+    }
+
+    @Test
+    fun `a number of days that cannot be written is taken back with a message`() {
+        storeDays(90)
+        useAuthorityOfThisPhone()
+        open()
+        val working = field("trustedComputingSettingsRepository")
+        val attempts = AtomicInteger()
+        useWrites {
+            attempts.incrementAndGet()
+            throw IOException("no space left")
+        }
+
+        enterDays("30")
+        awaitMessage()
+        awaitDays("90", enabled = true)
+        assertEquals(90, storedDays())
+
+        // The failed number is not taken for the one in force: it can be entered again.
+        enterDays("30")
+        MainLooperWait.until("the second entry was never written") { attempts.get() == 2 }
+        awaitDays("90", enabled = true)
+
+        setField("trustedComputingSettingsRepository", working)
+        enterDays("30")
+        MainLooperWait.until("the entry was never stored") { storedDays() == 30 }
+        awaitDays("30", enabled = true)
+    }
+
+    @Test
+    fun `a write that fails after the screen is left is told there too`() {
+        storeDays(90)
+        useAuthorityOfThisPhone()
+        open()
+        useWrites { throw IOException("no space left") }
+        ShadowToast.reset()
+
+        typeInto(days(), "30")
+        reopen()
+
+        MainLooperWait.until("the user was told nothing") {
+            ShadowToast.getTextOfLatestToast() == app.getString(R.string.settings_not_saved)
+        }
+        awaitDays("90", enabled = true)
+        assertEquals(90, storedDays())
+    }
+
+    @Test
+    fun `a subject that cannot be written stays in its field with a message`() {
+        useAuthorityOfThisPhone()
+        open()
+        useWrites { throw IOException("no space left") }
+
+        typeInto(organisation(), "Typed Org")
+        assertTrue("the next field takes no focus", days().requestFocus())
+
+        awaitMessage()
+        assertEquals("Typed Org", organisation().text.toString())
+        assertFalse("Typed Org" == storedOrganisation())
+    }
+
     // --- helpers ---------------------------------------------------------
+
+    /** Types a number of days, runs [leave] with the field still focused and expects the number stored and shown. */
+    private fun anEntryIsKept(leave: () -> Unit) {
+        storeDays(90)
+        useAuthorityOfThisPhone()
+        open()
+        typeInto(days(), "30")
+        leave()
+        MainLooperWait.until("the entry was never stored") { storedDays() == 30 }
+        awaitDays("30", enabled = true)
+    }
+
+    /** Types [text] into [field], which keeps the focus. */
+    private fun typeInto(field: EditText, text: String) {
+        assertTrue("the field takes no focus", field.requestFocus())
+        field.setText(text)
+        assertTrue("the field lost the focus", field.hasFocus())
+    }
+
+    /** Closes the screen as the system does once the user has left it, and opens it again. */
+    private fun reopen() {
+        val left = activity
+        controller.pause().stop().destroy()
+        ScreenWork.awaitEnd(left)
+        controller = Robolectric.buildActivity(SettingsActivity::class.java).create()
+        open()
+    }
+
+    private fun rotate(load: Boolean = true) {
+        val left = activity
+        controller.recreate()
+        assertFalse("the screen was not created again", left === activity)
+        ScreenWork.awaitEnd(left)
+        if (load) awaitLoad()
+    }
+
+    private fun organisation() = field("editTextCAOrg") as EditText
+
+    private fun storedOrganisation(): String = runBlocking {
+        withTimeout(STORE_LIMIT_MS) { TrustedComputingSettingsRepository(app).getSettings().caSubjectOrganization }
+    }
+
+    private fun awaitMessage() {
+        val message = app.getString(R.string.settings_not_saved)
+        MainLooperWait.until("the user was told nothing") {
+            views(activity.window.decorView).any { it is TextView && it.text.toString() == message }
+        }
+    }
+
+    /** Runs [before] ahead of every write of this screen's trusted computing settings. */
+    private fun useWrites(before: suspend () -> Unit) {
+        @Suppress("UNCHECKED_CAST")
+        val stored = TrustedComputingSettingsRepository::class.java.getDeclaredField("dataStore")
+            .apply { isAccessible = true }
+            .get(field("trustedComputingSettingsRepository")) as DataStore<Preferences>
+        setField(
+            "trustedComputingSettingsRepository",
+            TrustedComputingSettingsRepository(object : DataStore<Preferences> {
+                override val data = stored.data
+                override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences {
+                    before()
+                    return stored.updateData(transform)
+                }
+            })
+        )
+    }
 
     private fun days() = field("editTextTpmCertificateDays") as EditText
 

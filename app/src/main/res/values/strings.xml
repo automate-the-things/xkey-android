@@ -761,6 +761,7 @@
     <string name="settings_tpm_certificate_days_title">Validity of desktop TPM certificates (days)</string>
     <string name="settings_tpm_certificate_days_desc">In whole days. Applies to certificates issued from now on; one already issued keeps its end date. To renew a certificate, enroll the desktop again. No certificate is valid for longer than this phone\'s own authority.</string>
     <string name="settings_tpm_certificate_days_error">Not saved. Enter a whole number of days from 1 to 2147483647.</string>
+    <string name="settings_not_saved">The setting was not saved. Try again.</string>
 
     <!-- CA Status and Generation -->
     <string name="ca_status_title">CA Status</string>
