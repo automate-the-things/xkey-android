@@ -141,7 +141,7 @@ names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 | 1 | Ask for the enrollment package: the TCG-CSR-IDEVID, the IAK and IDevID public areas, and the EK certificate. | `remote.getTCGCSRIDevID` |
 | 2 | Verify the package: the CSR parses and has the two structure versions the phone reads (0x01000100 for the request, 0x00000100 for its content); the IAK and IDevID public areas beside it equal the ones inside it; its self-signature verifies; the EK certificate is present, the copies inside and beside the CSR agree when both are sent, it parses, is in date, and `IDevIDVerifier` returns `Trusted`. Then build the TPM's name from that certificate, which needs its TPM manufacturer, authority key identifier and positive serial number. | none |
 | 3 | Credential activation: a random secret is wrapped to the endorsement key and bound to the IAK's Name with `TpmMakeCredential.make`, under the profile `TpmMakeCredential.ekProfile` takes from the EK certificate's key (RSA 2048 and ECC P-256: SHA-256, AES-128; RSA 3072, RSA 4096 and ECC P-384: SHA-384, AES-256; ECC P-521: SHA-512, AES-256), with RSA-OAEP for an RSA EK and ECDH plus KDFe for an ECC EK; the desktop must return exactly that secret. | `remote.activateCredential` |
-| 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. The quote must echo the nonce, carry every requested PCR, name the IAK as its signer and verify under the IAK (`TpmQuoteVerifier`; see [The signer's name](#the-signers-name)). | `remote.getAttestationQuote` |
+| 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. That bank must be allowed (see [The PCR bank of the quote](#the-pcr-bank-of-the-quote)); if it is not, the desktop is refused and not asked for a quote. The quote must echo the nonce, carry every requested PCR, name the IAK as its signer and verify under the IAK (`TpmQuoteVerifier`; see [The signer's name](#the-signers-name)). | `remote.getAttestationQuote` |
 | 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. It must name the IAK as its signer, as in step 4, and the IDevID as the certified object. | none |
 | 6 | If no xkms server is configured by now (see [The settings gate](#the-settings-gate)) and the desktop is still paired on its session, issue the LAK certificate for the IAK and the LDevID certificate for the IDevID key, each with its own profile and both with the one name of step 2 and the same number of days (see [The issued certificates](#the-issued-certificates)). | none |
 | 7 | If there is still no xkms server configured, hand both certificates and the CA bundle back. Then, if there is still no xkms server configured and the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its LDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
@@ -151,6 +151,19 @@ in the package is public. The quote (step 4) shows the IAK signs this TPM's
 current state now. Certification (step 5) is what ties the IDevID to the same
 TPM; the CSR's self-signature alone only shows that someone holds the IDevID
 private key, which a software key satisfies.
+
+### The PCR bank of the quote
+
+The enterprise policy can limit the banks with `allowed_pcr_banks` (see
+[Allowed PCR banks](../enterprise-policy/architecture.md#allowed-pcr-banks)).
+Without a policy, or without that field, SHA-256, SHA-384 and SHA-512 are
+allowed. SHA-1 never is. A policy that cannot be read allows no bank.
+
+`ble/DesktopQuoteCheck.kt` decides it, for the ceremony and for every later
+check, before the desktop is asked for the quote. It reads the policy at each
+check. A desktop's bank is a property of its IAK, so a desktop that is refused
+has to create an IAK with another name algorithm and enroll again, or the policy
+has to allow its bank.
 
 ### The issued certificates
 
@@ -290,16 +303,24 @@ of these hold:
   area is stored with it. The ceremony is complete when the paired record is at
   trust level `full-attestation` and holds the same LDevID certificate as the
   enrolled record: the ceremony writes the paired record last;
-- that public area parses, and its key is the one in the stored LAK certificate.
+- that public area parses, and its key is the one in the stored LAK certificate;
+- the PCR bank of that key is allowed (see
+  [The PCR bank of the quote](#the-pcr-bank-of-the-quote)).
 
-Otherwise the desktop is asked nothing, the recorded check stays as it is and
-the screen shows which of them does not hold. These are the phone's own records,
-so the screen asks `AttestationHelper.refusalFor` before it looks for a session:
-the reason is shown with no connection and no instructions for making one.
+If one of the first three does not hold, the desktop is asked nothing, the
+recorded check stays as it is and the screen shows which one it is. These are the
+phone's own records, so the screen asks `AttestationHelper.refusalFor` before it
+looks for a session: the reason is shown with no connection and no instructions
+for making one.
 `checkDesktop` looks again before it asks the desktop. If a record cannot be
 read, the outcome is `Failure`, not a missing pairing or enrollment. A desktop
 enrolled without a stored public area has to enroll again: unpair it, then pair
 it again over Bluetooth.
+
+A bank that is not allowed is different. The desktop is asked nothing either,
+but the outcome is a rejected quote: the recorded check is removed and the reason
+is stored. `refusalFor` does not look at the bank, so the screen shows this
+reason only after a check.
 
 The request and the checks of the answer are those of step 4 of the ceremony,
 with a new nonce each time; both use `ble/DesktopQuoteCheck.kt`. There are three
@@ -308,7 +329,7 @@ outcomes:
 | Outcome | When | What is stored |
 |---------|------|----------------|
 | `Verified` | The quote passes every check of step 4 under the enrolled IAK. | The time and `tpm` in the paired record, as after a ceremony. An earlier rejection is removed. |
-| `NotVerified` | The answer does not parse, has a `result` that is not an object, echoes another nonce, omits a requested PCR or fails verification; or nothing was asked, for one of the reasons above. | An answer that was received and rejected removes the recorded check, so no request is served on it any more, and stores the time and the reason of the rejection. With nothing asked, nothing changes. |
+| `NotVerified` | The answer does not parse, has a `result` that is not an object, echoes another nonce, omits a requested PCR or fails verification; or the desktop's PCR bank is not allowed; or nothing was asked, for one of the other reasons above. | An answer that was received and rejected, and a bank that is not allowed, remove the recorded check, so no request is served on it any more, and store the time and the reason of the rejection. With nothing asked for another reason, nothing changes. |
 | `Failure` | The desktop answers an error or does not answer, the connection is lost, or a store of this phone cannot be read or written. An answer that names no request counts as no answer. | Nothing changes, except that a rejection whose write failed still ends the earlier check while the app runs. |
 
 A result is stored only for the enrollment it was made under. While the check is
@@ -368,7 +389,8 @@ operation then usually finds a recent check. The desktop asked is the peer
 confirmed on that session's own connection. What `checkDesktop` requires holds
 here too: with no completed ceremony in this pairing, or with a server
 configured, the desktop is asked nothing. The two settings that require a check
-play no part: the check is made with both off as well.
+play no part: the check is made with both off as well. A desktop whose PCR bank
+is not allowed is asked nothing too, and that counts as a rejected quote.
 
 The check does not hold up the connection, and no outcome ends it. An operation
 that needs a check while this one runs waits for it, and the desktop gets one
@@ -389,8 +411,8 @@ and the screens show what is stored, whatever started the check (see
 | Outcome | What the screens show |
 |---------|-----------------------|
 | `Verified` | A check within the accepted age. An earlier rejection is no longer shown. |
-| `NotVerified`, the quote was rejected | The detail screen says "NOT VERIFIED" in the certificate badge and "Not verified:" with the stored reason in the trust level row. Paired Devices no longer shows "Verified by this phone". The recorded check is gone, so both screens show the age of the check as never. An operation that needs a check asks for a new one and is refused unless that verifies. |
-| `NotVerified`, nothing was asked | What they showed before. |
+| `NotVerified`, the quote was rejected or its PCR bank is not allowed | The detail screen says "NOT VERIFIED" in the certificate badge and "Not verified:" with the stored reason in the trust level row. Paired Devices no longer shows "Verified by this phone". The recorded check is gone, so both screens show the age of the check as never. An operation that needs a check asks for a new one and is refused unless that verifies. |
+| `NotVerified`, nothing was asked for another reason | What they showed before. |
 | `Failure` | What they showed before: the earlier check as expired, or that there is none, and an earlier rejection with its reason. The failure itself is only in the log. If the failure is that a rejection could not be written, the rejection is shown as in the row above while the app runs. |
 
 ## The desktop counterpart and interoperability
@@ -493,7 +515,7 @@ attested. The labels change nothing that is stored or enforced.
 | `UntrustedEndorsement` (`untrusted-endorsement`) | No EK certificate; it is not currently valid; no `IDevIDVerifier` is configured; the verifier answers self-signed, untrusted, no certificate or error; it is trusted but has no TPM manufacturer of the form `id:` and eight hexadecimal digits, no authority key identifier or no positive serial number. |
 | `ActivationUnsupported` (`activation-unsupported`) | The desktop answers an error, or gives no answer, at step 1, 3, 4 or 7; the step 3 or step 7 reply does not parse; the desktop answers `stored = false` at step 7; the EK's key is outside the EK templates; the challenge cannot be built; with onboarding required, the ceremony fails any other way or cannot run (see Policy). |
 | `ActivationMismatch` (`activation-mismatch`) | The desktop returns a different secret at step 3: it does not hold the endorsement key it presented. |
-| `QuoteInvalid` (`quote-invalid`) | The step 4 reply does not parse; the quote echoes another nonce, carries no PCR values, omits a requested PCR, or fails verification. |
+| `QuoteInvalid` (`quote-invalid`) | The step 4 reply does not parse; the quote echoes another nonce, carries no PCR values, omits a requested PCR, or fails verification; or the IAK's PCR bank is not allowed, and no quote was asked for. |
 | `SigningKeyNotCertified` (`signing-key-not-certified`) | Step 5: the IDevID is not certified by the IAK. |
 
 A desktop error answer or a missing reply reaches `ask` as a
@@ -598,8 +620,12 @@ Unit tests (JVM, `app/src/test`), run in CI:
   cannot be read, a failed ceremony with onboarding required, a failure after
   the desktop was unpaired or paired again, and an enrolled record, a refusal
   or an unpairing that cannot be written. It also covers the TPM's name in both
-  certificates, and an EK certificate that cannot give one refused before any
-  challenge.
+  certificates, an EK certificate that cannot give one refused before any
+  challenge, and the allowed PCR banks: each bank with no policy, a bank the
+  policy does not list, SHA-1 under every policy and a policy that cannot be
+  read.
+- `policy.PolicyPayloadTest` and `enterprise.EnterprisePolicyGateTest`: the field
+  `allowed_pcr_banks`, each value it refuses, and the banks each policy allows.
 - `ca.TcgDeviceIdentityNameTest`: the name from EK certificates of each form,
   and the forms it refuses.
 - `ca.TcgIdentityPairTest`: a check of the two certificates written from the
@@ -617,7 +643,8 @@ Unit tests (JVM, `app/src/test`), run in CI:
 - `ble.GattServerTrustedComputingTest`: the gate on a first-time BLE
   `pairing.confirm`, a desktop that cannot be onboarded under a
   requirement refused and unpaired, and nothing issued with an xkms server
-  selected before the ceremony or configured while it runs.
+  selected before the ceremony or configured while it runs, or to a desktop whose
+  PCR bank the policy does not allow.
 - `transport.StreamPairingConfirmTest`: the gate in front of the TCP and USB
   pairing prompt; a desktop already paired is never put to it.
 - `protocol.KeyUseHandlerTest`: the request gate for `requireTrustedIDevID`
@@ -630,7 +657,8 @@ Unit tests (JVM, `app/src/test`), run in CI:
   ends.
 - `ble.GattServerDesktopCheckTest`: the check at an operation over a BLE
   session with a simulated desktop: when the desktop is asked and when not, each
-  outcome, and an unpairing while the check waits.
+  outcome, a PCR bank the policy does not allow, and an unpairing while the check
+  waits.
 - `transport.StreamDesktopCheckTest`: the check at an operation over the kind of
   session TCP and USB both use: when the desktop is asked and when not, each
   outcome, no answer in time, two connections that share one check, and the end
@@ -654,10 +682,13 @@ Unit tests (JVM, `app/src/test`), run in CI:
   hierarchies and other keys refused.
 - `protocol.AttestationHelperTest`: the later check: what is asked and stored for
   each outcome, the refusals from the phone's own records, stores that cannot be
-  read or written, and a new pairing or enrollment during the check.
+  read or written, and a new pairing or enrollment during the check. Also the
+  allowed PCR banks, as for the ceremony, and a policy changed between two
+  checks.
 - `ble.DesktopCheckServiceTest`: the later check of a connected desktop, with an
   answer that is not an object, "Re-attest Now" sharing a check with an
-  operation, and the service running the check when a desktop connects.
+  operation, a PCR bank the policy does not allow, and the service running the
+  check when a desktop connects.
 - `ui.DesktopTrustLabelTest` and `ui.DesktopTrustScreensTest`: what the screens
   show for each outcome, also when they are opened again, and what the
   accepted-age list stores.
