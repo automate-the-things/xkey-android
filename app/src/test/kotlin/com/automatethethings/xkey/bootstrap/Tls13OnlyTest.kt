@@ -840,8 +840,7 @@ class Tls13OnlyTest {
     }
 
     /**
-     * Sockets that, like Android 9's platform provider, support TLS 1.2 but not
-     * TLS 1.3. Any handshake attempt is counted so a test can prove none starts.
+     * Sockets of a provider that supports TLS 1.2 but not TLS 1.3. Any handshake attempt is counted so a test can prove none starts.
      */
     private class NoTls13SocketFactory : SSLSocketFactory() {
         val handshakes = AtomicInteger()

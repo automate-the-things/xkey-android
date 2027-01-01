@@ -1049,7 +1049,7 @@ class MediaSigningService : Service() {
 
     /**
      * Whether [e] says that a file is not there or not open to the app, as
-     * other apps' files are by path on Android 10. That is no sign of
+     * other apps' files can be by path. That is no sign of
      * signature data, and a write to it is refused too.
      */
     private fun saysNotOpenToApp(e: Exception): Boolean =
@@ -1091,7 +1091,7 @@ class MediaSigningService : Service() {
     /**
      * Writes [data] into the capture itself: at [filePath] when there is one
      * (embedded in a JPEG, a sidecar otherwise), else a JPEG through the
-     * ContentResolver. On API 30+ another app's capture refuses the write
+     * ContentResolver. Another app's capture refuses the write
      * (EACCES, SecurityException), and [XmpMetadataHelper.persistSignature]
      * keeps the signature privately.
      */

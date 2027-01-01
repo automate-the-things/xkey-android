@@ -275,6 +275,6 @@ class KeystoreManagerStrongBoxFallbackTest {
 
     private companion object {
         /** An answer of `KeyInfo.securityLevel` that is none of the levels the app maps. */
-        const val LEVEL_NOT_NAMED = -1
+        const val LEVEL_NOT_NAMED = Int.MIN_VALUE
     }
 }
