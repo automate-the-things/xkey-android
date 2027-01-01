@@ -29,13 +29,13 @@ import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.ca.AndroidCA
 import com.automatethethings.xkey.ca.CaTestSupport
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.ca.EnrollmentRefusal
 import com.automatethethings.xkey.ca.RunAuthority
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.LocalGenerateIDevIDCSRResult
 import com.automatethethings.xkey.protocol.LocalGetAttestationQuoteResult
 import com.automatethethings.xkey.protocol.LocalGetIAKPublicKeyResult
-import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.RpcId
@@ -244,7 +244,12 @@ class GattServerEnrollmentTest {
         try {
             withTimeout(REPLY_TIMEOUT_MS) { enrollment.await() }
             fail("a remote error must abort enrollment")
-        } catch (expected: ProtocolException) {
+        } catch (expected: EnrollmentRefusedException) {
+            // Raised by name, so the device's screen can say why it was refused.
+            assertTrue(
+                "an error answer is a challenge that could not be completed: ${expected.refusal}",
+                expected.refusal is EnrollmentRefusal.ActivationUnsupported
+            )
             assertTrue(expected.message!!.contains("no TPM present"))
         }
 
