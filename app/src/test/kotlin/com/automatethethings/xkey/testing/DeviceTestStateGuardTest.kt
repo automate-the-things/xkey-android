@@ -28,7 +28,8 @@ import org.junit.Test
  * test that resets, clears or deletes one of the app's own names takes away what
  * that person has, and a run that is killed half way never puts it back. So such
  * a test gives the state a name of its own, and this check refuses the ones that
- * do not. Reading the app's state stays allowed.
+ * do not. Reading the app's state stays allowed. The app's settings need no name of
+ * their own: a run keeps them in files of its own, see [RunSettingsStoresTest].
  *
  * The check reads the sources, so it knows spellings and not meanings: it finds
  * the ways a test has done this before, listed in [Rule].

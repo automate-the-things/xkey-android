@@ -107,10 +107,11 @@ record any difference in the results.
    ```
    It needs no desktop checkout (`make e2e-setup-usb` does the same after
    checking a go-xkey checkout at `GOXKMS`). It builds and installs both APKs
-   and runs `NativeUsbSettingEnabler`, which turns on Native USB Mode through
-   `UsbHsmSettingsRepository.setNativeUsbEnabled` (an audited write) and, for
-   the run, sets the user verification policy to `DISABLED` and the attestation
-   biometric policy to `NEVER`. It forwards no port.
+   and runs `NativeUsbSettingEnabler` with the instrumentation argument
+   `settings app`, so that it changes the app's own settings. It turns on
+   Native USB Mode through `UsbHsmSettingsRepository.setNativeUsbEnabled` (an
+   audited write) and, for the run, sets the user verification policy to
+   `DISABLED` and the attestation biometric policy to `NEVER`. It forwards no port.
 4. Open the app, tap **Start xKey** if the service is not running, and grant the
    Bluetooth permissions it asks for.
 5. Check that Settings shows **Native USB Mode** on.

@@ -168,6 +168,42 @@ it can restore them, the next run restores them instead. To put a phone back
 by hand, read those keys with `adb shell settings list global | grep
 xkey_test_saved_` and write each value back.
 
+The app's own settings are not changed, so there is nothing to write back. Before
+the app starts, the runner gives the run settings of its own (`RunSettings` in
+`app/src/sharedTest`):
+
+- Each store the app declares with `preferencesDataStore` is made over a file in
+  one directory of the run, `cache/xkey-test-run-settings-<id>`. The settings
+  start with their defaults, and every test, screen and service of the run shares
+  them. A store the run does not know of fails the unit test
+  `RunSettingsStoresTest`; a store that was used before the run could bind it
+  stops the run with a message that names it.
+- The copy of the seal settings that the app reads at start-up
+  (`app_seal_startup`) is replaced by one of the run, which starts with the app's
+  values.
+- Both are deleted after the last test, or by the next run if a run is killed.
+
+Nothing else is kept apart. Keystore entries, the database, the app's other files
+and its other preferences, such as the paired devices, are the app's own, so a test
+gives what it makes there a name of its own and deletes only that
+(`DeviceTestStateGuardTest` checks it).
+
+A helper that sets up the app for later, such as `TcpHsmSettingEnabler`, needs the
+app's own settings. Pass the instrumentation argument `settings` with the value
+`app`, and the runner binds nothing:
+
+```bash
+adb shell am instrument -w -e settings app \
+  -e class com.automatethethings.xkey.e2e.TcpHsmSettingEnabler \
+  com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
+```
+
+`make e2e-device` and `make e2e-device-usb` do this. Started without the argument
+the helper still passes, but its settings end with the run, and its output says so.
+The default can be given as `settings run`; any other value stops the run before
+the app starts. Do not run the whole suite with `settings app`: its tests change
+settings.
+
 Keep the phone on USB power for the run. Tests that expect the biometric
 prompt to fail at once (nothing enrolled, as on an emulator) are skipped on a
 phone with a fingerprint or face enrolled, with the reason in the report.

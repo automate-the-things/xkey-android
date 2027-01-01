@@ -296,9 +296,11 @@ repositories with the new hash.
 - In the app only the user's "TCP Pairing (ADB)" switch writes it, under
   Developer Options in Settings
   (`app/src/main/kotlin/com/automatethethings/xkey/ui/SettingsActivity.kt`).
-  Device tests under `app/src/androidTest` write it too, for example
-  `TcpHsmSettingEnabler` and `EnableTcpPairingHelper`. There is no debug source
-  set, first-run code or build config field that turns it on.
+  Device tests under `app/src/androidTest` write it too, in settings of their own
+  run. The setup helpers `TcpHsmSettingEnabler`, `NativeUsbSettingEnabler` and
+  `EnableTcpPairingHelper` write the app's own when they are started with the
+  instrumentation argument `settings app`. There is no debug source set,
+  first-run code or build config field that turns it on.
 - A backup or device transfer cannot restore it as true, since backup is off
   (above).
 - The service applies the setting, together with USB debugging, on start and

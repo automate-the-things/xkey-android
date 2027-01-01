@@ -134,7 +134,9 @@ sequenceDiagram
     `ProtocolTestClient`, and the setup helpers `TcpHsmSettingEnabler` and
     `LinkKeyReporter`.
 - `make e2e-device` installs the app and its test APK, runs
-  `TcpHsmSettingEnabler` and runs `adb forward tcp:8444 tcp:8444`. The helper
+  `TcpHsmSettingEnabler` and runs `adb forward tcp:8444 tcp:8444`. It passes the
+  instrumentation argument `settings app`, without which a helper changes only the
+  settings of its own run ([development.md](../development.md)). The helper
   turns the setting on, and turns user verification and the attestation
   biometric prompt off for an unattended run. USB debugging is already on,
   since adb needs it. It then runs the setup helper `LinkKeyReporter` and
