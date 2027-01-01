@@ -45,6 +45,10 @@ import io.mockk.just
 import io.mockk.mockk
 import io.mockk.mockkObject
 import io.mockk.runs
+import java.text.SimpleDateFormat
+import java.time.Duration
+import java.util.Date
+import java.util.Locale
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -174,6 +178,29 @@ class DeviceDetailRefusalAfterUnpairUiTest {
 
             dismissAndIdle(dialog)
             assertTrue("dismissing the refusal closes the screen", activity.isFinishing)
+        }
+    }
+
+    @Test
+    fun `the end date of the certificate this phone issued is shown`() {
+        val end = System.currentTimeMillis() + Duration.ofDays(90).toMillis()
+        paired.updateDeviceIDevID(
+            publicKeyHex = DEVICE_KEY,
+            certificateDER = byteArrayOf(0x30, 0x00),
+            certificateChain = null,
+            trustLevel = "full-attestation",
+            subjectDN = "CN=$DEVICE_NAME",
+            notAfter = end
+        )
+
+        onScreen { activity ->
+            val shown = shownTexts(activity.window.decorView)
+            val date = SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(end))
+            val label = shown.indexOf(activity.getString(R.string.device_idevid_expires))
+            assertTrue("the certificate is named by what it is; shown: $shown",
+                "Device Identity Certificate (LDevID)" in shown)
+            assertTrue("no row for the end date; shown: $shown", label >= 0)
+            assertEquals("the end date; shown: $shown", date, shown[label + 1])
         }
     }
 
