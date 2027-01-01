@@ -523,7 +523,8 @@ protocol-test: device-check ## Run the wire-protocol integration suite only (in-
 
 argon2-timing: device-check ## Time a stored PIN's check and a vault verifier on a phone, in a build shrunk as the release
 	$(GRADLE) :app:connectedMinifiedAndroidTest -Pxkey.testBuildType=minified \
-		-Pandroid.testInstrumentationRunnerArguments.class=com.automatethethings.xkey.pin.PinHasherInstrumentedTest
+		-Pandroid.testInstrumentationRunnerArguments.class=com.automatethethings.xkey.pin.PinHasherInstrumentedTest \
+		-Pandroid.testInstrumentationRunnerArguments.argon2Target=true
 	@echo ""
 	@echo "Reports: app/build/reports/androidTests/connected/"
 

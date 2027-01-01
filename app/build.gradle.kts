@@ -170,7 +170,7 @@ android {
             versionNameSuffix = "-minified"
             signingConfig = signingConfigs.getByName("debug")
             matchingFallbacks += "release"
-            // What the instrumented test calls, kept in this build type only.
+            // What the instrumented test and its runner call, kept in this build type only.
             proguardFile("proguard-minified-test.pro")
             testProguardFile("proguard-minified-test.pro")
         }
@@ -208,6 +208,11 @@ android {
     // test can check what the instrumented tests rely on.
     sourceSets {
         listOf("test", "androidTest").forEach { getByName(it).kotlin.directories.add("src/sharedTest/kotlin") }
+        // What PinHasherInstrumentedTest calls. The build type `minified` has it in
+        // the app, where R8 sees what it uses; for any other one the test brings it.
+        if (testBuildType != "minified") {
+            getByName("androidTest").kotlin.directories.add("src/minified/kotlin")
+        }
     }
 
     // Robolectric tests start the real activities, which read the app's

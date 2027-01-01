@@ -54,7 +54,7 @@ because most starts need no derivation.
 |--------------|-------------------|
 | The library does not load | Bouncy Castle computes this hash and every later one in the process |
 | The known answer is wrong | The same |
-| A thread cannot be started or joined | The same. The C code overwrites the 64 MiB and keeps the memory reserved until the process ends, because a thread that is still running may write to it. This happens at most once in a process, as the library is not called again |
+| A thread cannot be started or joined | The same: the library is not called again in this process. The C code returns only when none of its threads computes any more, and has overwritten the 64 MiB and given them back |
 | The system does not give the 64 MiB | `Argon2MemoryException`: nothing is derived, no attempt is counted, and Bouncy Castle is not tried, as it needs as much. The next derivation tries the library again |
 | The input is empty, which the library does not take | Bouncy Castle computes this one hash; the library stays in use |
 
@@ -88,15 +88,21 @@ warm-up) and reports them as instrumentation status (`pinHashMs`,
 `vaultVerifierMs`) and in logcat under `XKeyArgon2Timing`.
 `storedPinCheckAndVaultVerifierTimingsWithTheCompiledCode` measures what a user
 waits for: `PinManager`'s check of a stored PIN (`pinCheckMs`) and one vault
-verifier, in the same way. It fails when any timed run was not exactly one
-derivation by the compiled code, and when a median is over 1 second.
-The table below holds one row for each measured device and build.
+verifier (`vaultVerifierMs`), in the same way. It fails when a check gives the
+wrong answer and when any timed run was not exactly one derivation by the
+compiled code. With the instrumentation argument `argon2Target=true` it also
+fails when a median is over 1 second. That is the target for the phone of the
+table and not for every device, so without the argument the test only reports
+the times.
 
-`make argon2-timing` runs these tests on a connected phone in the build type
-`minified`: shrunk and optimised with the release's rules, not debuggable, signed
-with the debug key, and with an application id of its own
-(`com.automatethethings.xkey.minified`), so that it changes no data of an installed
-app. It is never published.
+`make argon2-timing` runs these tests on a connected phone, with that argument,
+in the build type `minified`: shrunk and optimised with the release's rules, not
+debuggable, signed with the debug key, and with an application id of its own
+(`com.automatethethings.xkey.minified`), so that it changes no data of an
+installed app. It is never published. The tests call the app through one small
+class that only this build type has (`Argon2TestEntry`), and its keep rules name
+that class and not the hashing code behind it, which R8 inlines and renames as
+in a release.
 
 The Argon2 numbers are fixed by constants in `PinHasher`: `MEMORY_COST_KIB`
 (65536), `TIME_COST` (3), `PARALLELISM` (4) and `HASH_LENGTH` (32). A new salt
@@ -107,16 +113,22 @@ vault's key factor and of its recovery factor is
 uses the same ones, and a stored hash or verifier verifies only under the
 memory, iterations, lanes and hash length it was made with.
 
-| Device | Android API | Computed by | Build | PIN hash (ms) | Vault verifier (ms) |
-|--------|-------------|-------------|-------|---------------|---------------------|
-| a phone | 37 (Android 17) | Bouncy Castle | not debuggable, compiled ahead of time in full | 5725 | 5714 |
-| a phone | 37 (Android 17) | Bouncy Castle | not debuggable, compile state reset to that of an install | 5693 | 5667 |
-| a phone | 37 (Android 17) | Bouncy Castle | debug, not compiled ahead of time | 73576 | 88478 |
-| a phone | | the compiled code | `minified` | not measured yet | not measured yet |
+The table holds one row for each measured device and build. Its last three
+columns are the fields `pinHashMs`, `pinCheckMs` and `vaultVerifierMs`. A PIN
+hash is the derivation alone; the check of a stored PIN also reads the settings
+and writes the result.
+
+| Device | Android API | Computed by | Build | PIN hash (ms) | Check of a stored PIN (ms) | Vault verifier (ms) |
+|--------|-------------|-------------|-------|---------------|----------------------------|---------------------|
+| a phone | 37 (Android 17) | Bouncy Castle | not debuggable, compiled ahead of time in full | 5725 | not measured | 5714 |
+| a phone | 37 (Android 17) | Bouncy Castle | not debuggable, compile state reset to that of an install | 5693 | not measured | 5667 |
+| a phone | 37 (Android 17) | Bouncy Castle | debug, not compiled ahead of time | 73576 | not measured | 88478 |
+| a phone | | the compiled code | `minified` | not measured yet | not measured yet | not measured yet |
 
 The three measured builds had no code shrinking. Each figure is a median of 5
 after a warm-up, so a first derivation can take longer. The debug figures are
-over the test's limit of 30 seconds.
+over the test's limit of 30 seconds. A check of a stored PIN or a vault verifier
+by the compiled code that takes more than 1 second goes to the project owner.
 
 ### Derivation records
 
