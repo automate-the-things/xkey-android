@@ -211,7 +211,7 @@ class TrustedCertificateAdapterFlowTest {
      */
     private fun launchWithListLoaded(): ActivityScenario<TrustStoreActivity> {
         val scenario = ActivityScenario.launch(TrustStoreActivity::class.java)
-        awaitCondition("The list should hold the seeded certificates") {
+        awaitCondition("The list should hold the seeded certificates", TRUST_STORE_LIST_TIMEOUT_MS) {
             recyclerItemCount(scenario) >= fingerprints.size
         }
         return scenario
