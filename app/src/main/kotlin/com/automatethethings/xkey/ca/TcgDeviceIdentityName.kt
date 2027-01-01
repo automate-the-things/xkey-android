@@ -15,6 +15,9 @@
 
 package com.automatethethings.xkey.ca
 
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
+import com.automatethethings.xkey.util.toUpperHex
 import org.bouncycastle.asn1.ASN1Encodable
 import org.bouncycastle.asn1.ASN1ObjectIdentifier
 import org.bouncycastle.asn1.ASN1String
@@ -31,7 +34,6 @@ import org.bouncycastle.asn1.x509.GeneralNames
 import org.bouncycastle.asn1.x509.SubjectDirectoryAttributes
 import org.bouncycastle.cert.jcajce.JcaX509CertificateHolder
 import java.math.BigInteger
-import java.security.MessageDigest
 import java.security.cert.X509Certificate
 
 /** An EK certificate lacks something the name of its TPM is made of; the message says what. */
@@ -61,11 +63,10 @@ class TcgDeviceIdentityName(ekCertificate: X509Certificate) {
         val holder = reading("encoding") { JcaX509CertificateHolder(ekCertificate) }
         hwSerialNum = listOf(
             serialTextManufacturer(reading("TPM manufacturer") { manufacturerOf(holder) }),
-            upperHex(reading("authority key identifier") { issuerKeyIdentifierOf(holder) }),
-            upperHex(magnitudeOf(ekCertificate.serialNumber))
+            reading("authority key identifier") { issuerKeyIdentifierOf(holder) }.toUpperHex(),
+            magnitudeOf(ekCertificate.serialNumber).toUpperHex()
         ).joinToString(":")
-        permanentIdentifier = MessageDigest.getInstance("SHA-256").digest(ekCertificate.encoded)
-            .joinToString("") { "%02x".format(it) }
+        permanentIdentifier = sha256(ekCertificate.encoded).toLowerHex()
     }
 
     /** The two otherName entries of the subjectAltName, the hardwareModuleName first. */
@@ -169,8 +170,6 @@ class TcgDeviceIdentityName(ekCertificate: X509Certificate) {
             }
             return serialNumber.toByteArray().dropWhile { it == 0.toByte() }.toByteArray()
         }
-
-        fun upperHex(bytes: ByteArray): String = bytes.joinToString("") { "%02X".format(it) }
 
         /**
          * Runs [read]. The decoder refuses a wrong structure with exceptions of

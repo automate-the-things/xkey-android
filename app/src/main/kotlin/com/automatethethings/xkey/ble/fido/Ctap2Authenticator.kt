@@ -18,8 +18,8 @@ import com.automatethethings.xkey.credential.UserVerificationCompliance
 import com.automatethethings.xkey.credential.UserVerificationRequiredException
 import com.automatethethings.xkey.credential.UvRequirement
 import com.automatethethings.xkey.crypto.CborEncoder
+import com.automatethethings.xkey.util.sha256
 import java.nio.ByteBuffer
-import java.security.MessageDigest
 import kotlin.coroutines.cancellation.CancellationException
 
 /** CTAP2 command bytes and status codes (CTAP 2.1, "Status codes"). */
@@ -339,8 +339,6 @@ class Ctap2Authenticator(
     private fun status(code: Int): ByteArray = byteArrayOf(code.toByte())
 
     private companion object {
-        fun sha256(data: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(data)
-
         fun Long.toUInt32(): ByteArray = ByteBuffer.allocate(4).putInt(toInt()).array()
     }
 }

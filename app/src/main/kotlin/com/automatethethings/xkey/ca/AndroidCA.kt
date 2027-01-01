@@ -19,6 +19,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
+import com.automatethethings.xkey.util.toUpperHex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -54,7 +57,6 @@ import java.io.ByteArrayInputStream
 import java.math.BigInteger
 import java.security.KeyPairGenerator
 import java.security.KeyStore
-import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.PublicKey
 import java.security.SecureRandom
@@ -478,9 +480,7 @@ class AndroidCA internal constructor(
 
         val chain = buildCertificateChain(issuedCert, signingAlias)
 
-        val digest = MessageDigest.getInstance("SHA-256")
-        val fingerprint = digest.digest(issuedCert.encoded)
-            .joinToString("") { "%02x".format(it) }
+        val fingerprint = sha256(issuedCert.encoded).toLowerHex()
 
         Log.i(TAG, "${profile::class.simpleName} certificate issued: serial=$serialNumber")
 
@@ -774,9 +774,7 @@ class AndroidCA internal constructor(
     private suspend fun persistCACertificateToRoom(cert: X509Certificate, profile: String) {
         val dao = certificateDao ?: return
         try {
-            val fingerprint = MessageDigest.getInstance("SHA-256")
-                .digest(cert.encoded)
-                .joinToString("") { "%02x".format(it) }
+            val fingerprint = sha256(cert.encoded).toLowerHex()
 
             // Avoid duplicate insertion
             if (dao.getBySerial(cert.serialNumber.toString(16)) != null) return
@@ -1077,9 +1075,7 @@ class AndroidCA internal constructor(
     }
 
     private fun certToCertInfo(cert: X509Certificate): CACertificateInfo {
-        val digest = MessageDigest.getInstance("SHA-256")
-        val fingerprint = digest.digest(cert.encoded)
-            .joinToString(":") { "%02X".format(it) }
+        val fingerprint = sha256(cert.encoded).toUpperHex(":")
         return CACertificateInfo(
             subjectDN = cert.subjectX500Principal.name,
             issuerDN = cert.issuerX500Principal.name,

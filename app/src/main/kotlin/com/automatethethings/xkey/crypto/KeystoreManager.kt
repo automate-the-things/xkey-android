@@ -31,6 +31,8 @@ import androidx.security.crypto.MasterKey
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.piv.PIV_KEYSTORE_ALIAS_PREFIX
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import java.security.Key
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -2911,7 +2913,7 @@ class KeystoreManager(
     }
 
     private fun digestHex(bytes: ByteArray): String =
-        java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        sha256(bytes).toLowerHex()
 
     /**
      * List all key aliases managed by xKey.

@@ -41,6 +41,8 @@ import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.Toolbar
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toUpperHex
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -99,11 +101,7 @@ class DeviceDetailActivity : AppCompatActivity() {
          * The certificate's whole SHA-256 fingerprint from its DER bytes, as
          * 32 colon-separated hex bytes; the row wraps it.
          */
-        internal fun computeFingerprint(certDER: ByteArray): String {
-            val digest = java.security.MessageDigest.getInstance("SHA-256")
-            val hash = digest.digest(certDER)
-            return hash.joinToString(":") { "%02X".format(it) }
-        }
+        internal fun computeFingerprint(certDER: ByteArray): String = sha256(certDER).toUpperHex(":")
 
         /** The clip the copy button puts on the clipboard: the fingerprint the screen shows. */
         internal fun fingerprintClip(certDER: ByteArray): ClipData =

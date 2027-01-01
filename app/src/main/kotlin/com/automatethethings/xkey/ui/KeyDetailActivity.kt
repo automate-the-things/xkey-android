@@ -45,6 +45,7 @@ import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.automatethethings.xkey.util.toLowerHex
 import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.appbar.CollapsingToolbarLayout
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -1921,7 +1922,7 @@ class KeyDetailActivity : AppCompatActivity() {
                                 val tagEnd = pos + 3
                                 val contentOffset = tagEnd + derLengthFieldSize(data, tagEnd)
                                 val appIdBytes = derReadOctetString(data, contentOffset)
-                                attestationApplicationId = appIdBytes?.joinToString("") { "%02x".format(it) }
+                                attestationApplicationId = appIdBytes?.toLowerHex()
                             }
                             // Tag [718] = BF 85 4E - vendorPatchLevel
                             secondByte == 0x85 && thirdByte == 0x4E -> {

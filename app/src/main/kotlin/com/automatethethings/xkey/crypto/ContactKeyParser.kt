@@ -14,9 +14,10 @@
  */
 package com.automatethethings.xkey.crypto
 
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import java.security.AlgorithmParameters
 import java.security.KeyFactory
-import java.security.MessageDigest
 import java.security.PublicKey
 import java.security.interfaces.ECPublicKey
 import java.security.interfaces.RSAPublicKey
@@ -85,7 +86,7 @@ object ContactKeyParser {
 
     /** Lowercase hex SHA-256 of [der]. */
     fun fingerprint(der: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(der).joinToString("") { "%02x".format(it) }
+        sha256(der).toLowerHex()
 
     /**
      * The algorithm a contact is stored with: the one detected from the key.

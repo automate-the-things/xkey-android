@@ -46,6 +46,15 @@ class IdevidFingerprintTest {
     }
 
     @Test
+    fun `the fingerprint is upper case with a colon between the bytes`() {
+        assertEquals(
+            "77:28:AE:2F:2C:36:E2:AA:AF:BE:79:CA:14:C8:7A:E2:" +
+                "F8:9E:7C:88:C4:39:0E:CB:BF:82:DC:E8:87:06:95:8D",
+            DeviceDetailActivity.computeFingerprint(der)
+        )
+    }
+
+    @Test
     fun `the copy button copies the fingerprint the screen shows`() {
         val clip = DeviceDetailActivity.fingerprintClip(der)
         assertEquals(1, clip.itemCount)

@@ -41,11 +41,11 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
+import com.automatethethings.xkey.util.sha256
 import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
-import java.security.MessageDigest
 
 /**
  * Handles credential assertion (authentication) requests from CredentialManager.
@@ -248,7 +248,7 @@ class GetCredentialHandler(
                 put("crossOrigin", false)
             }
             val clientDataJsonBytes = clientDataJson.toString().toByteArray(Charsets.UTF_8)
-            clientDataHash = MessageDigest.getInstance("SHA-256").digest(clientDataJsonBytes)
+            clientDataHash = sha256(clientDataJsonBytes)
             clientDataJsonBase64 = Base64.encodeToString(
                 clientDataJsonBytes, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
             )
@@ -433,7 +433,7 @@ class GetCredentialHandler(
         signCount: Long,
         userVerified: Boolean
     ): ByteArray {
-        val rpIdHash = MessageDigest.getInstance("SHA-256").digest(rpId.toByteArray())
+        val rpIdHash = sha256(rpId.toByteArray())
         // The UV bit must report whether the user was really verified.
         val flags: Byte = UserVerificationCompliance.flags(
             userPresent = true,

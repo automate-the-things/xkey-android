@@ -15,6 +15,8 @@ import com.automatethethings.xkey.ca.DeviceIdentity
 import com.automatethethings.xkey.ca.DeviceIdentityException
 import com.automatethethings.xkey.ca.DeviceIdentitySaveException
 import com.automatethethings.xkey.ca.subjectName
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import org.bouncycastle.asn1.x500.X500Name
 import com.automatethethings.xkey.auth.BiometricNotificationHelper
 import com.automatethethings.xkey.auth.BiometricActivityLauncher
@@ -5014,7 +5016,7 @@ class RequestHandler private constructor(
         val repo = pairedDeviceRepository ?: return
         if (!repo.isDeviceKnown(peerKeyHex)) return
 
-        val hex = fingerprint.joinToString("") { "%02x".format(it) }
+        val hex = fingerprint.toLowerHex()
         repo.updateDeviceFingerprint(peerKeyHex, hex)
         Log.i(TAG, "Bound attested-key fingerprint for peer ${peerKeyHex.take(16)}: ${hex.take(16)}...")
     }
@@ -5444,8 +5446,7 @@ class RequestHandler private constructor(
         // rpIdHash (32 bytes) || flags (1 byte) || signCount (4 bytes,
         // big-endian), the flags from what [check] established.
         fun authenticatorData(check: AssertionUserCheck, signCount: Long): ByteArray {
-            val rpIdHash = java.security.MessageDigest.getInstance("SHA-256")
-                .digest(assertionParams.rpId.toByteArray(Charsets.UTF_8))
+            val rpIdHash = sha256(assertionParams.rpId.toByteArray(Charsets.UTF_8))
             val flags: Byte = UserVerificationCompliance.flags(
                 userPresent = check.present,
                 userVerified = check.verified,
@@ -7397,10 +7398,7 @@ class RequestHandler private constructor(
         return data
     }
 
-    private fun computeFingerprint(publicKeyDer: ByteArray): String {
-        val digest = java.security.MessageDigest.getInstance("SHA-256")
-        return digest.digest(publicKeyDer).joinToString("") { "%02x".format(it) }
-    }
+    private fun computeFingerprint(publicKeyDer: ByteArray): String = sha256(publicKeyDer).toLowerHex()
 }
 
 /**

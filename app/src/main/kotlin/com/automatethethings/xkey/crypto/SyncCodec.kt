@@ -6,7 +6,8 @@
 
 package com.automatethethings.xkey.crypto
 
-import java.security.MessageDigest
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import java.time.DateTimeException
 import java.time.Instant
 import java.util.Base64
@@ -29,7 +30,7 @@ class MalformedSyncValueException(message: String) : IllegalArgumentException(me
 object SyncCodec {
     /** Lowercase hex SHA-256 of [data]. */
     fun sha256Hex(data: ByteArray): String =
-        MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        sha256(data).toLowerHex()
 
     /** Order-independent SHA-256 hex checksum over a set of item keys. */
     fun storeChecksum(items: List<String>): String =
