@@ -161,7 +161,8 @@ class BootstrapClient(
      *
      * A failed lookup of the [EncryptedDns], also of a name that does not exist,
      * ends the download with a [BootstrapFailedException] of the attempts so far:
-     * another method would ask again, or go on without the answer.
+     * another method would ask again, or go on without the answer. If methods
+     * were left over, the exception says so and not that all methods failed.
      *
      * @return The CA bundle result from the first successful method.
      * @throws NoMethodsConfiguredException If no methods are enabled.
@@ -184,7 +185,12 @@ class BootstrapClient(
             } catch (e: Exception) {
                 Log.w(TAG, "Bootstrap method $method failed: ${e.message}")
                 attempts.add(MethodAttemptError(method, e))
-                if (encryptedDns != null && TlsPolicy.isLookupFailure(e)) break
+                if (encryptedDns != null && TlsPolicy.isLookupFailure(e)) {
+                    throw BootstrapFailedException(
+                        attempts,
+                        lookupEndedDownload = attempts.size < enabledMethods.size
+                    )
+                }
             }
         }
 

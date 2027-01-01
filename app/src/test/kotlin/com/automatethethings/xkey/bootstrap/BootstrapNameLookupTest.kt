@@ -325,12 +325,48 @@ class BootstrapNameLookupTest {
                     val case = "$first, then $secondHost: $words"
                     assertEquals(case, listOf(first), failure.attempts.map { it.method })
                     assertSays(nameOf(server), failure.message!!)
+                    assertTrue(case, failure.lookupEndedDownload)
+                    assertSays("a DNS lookup failed and the download stopped", failure.message!!)
+                    assertFalse("$case: ${failure.message}", failure.message!!.contains("all methods failed"))
                     assertEquals(case, if (words.startsWith("this needs")) 0 else 1, server.connections)
                 }
             }
         }
         assertEquals("no request of another method", 0, ca.connections)
         assertEquals(null, noise.receivedRequest)
+    }
+
+    /** Noise meets a closed port and SPKI an unknown name, so that Direct is left over. */
+    @Test
+    fun aFailedLookupAfterAnotherFailureKeepsBothAttempts() {
+        val ca = caServer()
+        val dns = dnsServer()
+        val settings = settings("https://$HOST:${ca.port}", noiseServer())
+            .copy(noiseServerAddr = DnsStubServer.unusedAddress(), spkiServerUrl = "https://absent.example.test")
+            .only(BootstrapMethod.NOISE, BootstrapMethod.SPKI, BootstrapMethod.DIRECT)
+        val failure = downloadFailure(settings, lookup(dns))
+        assertEquals(listOf(BootstrapMethod.NOISE, BootstrapMethod.SPKI), failure.attempts.map { it.method })
+        assertTrue(failure.message, failure.lookupEndedDownload)
+        assertSays("a DNS lookup failed and the download stopped [NOISE: ", failure.message!!)
+        assertSays(nameOf(dns), failure.message!!)
+        assertEquals(0, ca.connections)
+    }
+
+    /** No method is left over, so nothing was stopped. */
+    @Test
+    fun aFailedLookupOfTheLastMethodSaysThatAllMethodsFailed() {
+        val settings = settings("https://$HOST:${caServer().port}").copy(spkiPinSha256 = "0".repeat(64))
+        val dns = dnsServer()
+        listOf(
+            settings.only(BootstrapMethod.DIRECT),
+            settings.only(BootstrapMethod.SPKI, BootstrapMethod.DIRECT)
+        ).forEach { case ->
+            val failure = downloadFailure(case.copy(directServerUrl = "https://absent.example.test"), lookup(dns))
+            assertEquals(case.getEnabledMethods(), failure.attempts.map { it.method })
+            assertFalse(failure.message, failure.lookupEndedDownload)
+            assertSays("Bootstrap failed: all methods failed [", failure.message!!)
+            assertSays(nameOf(dns), failure.message!!)
+        }
     }
 
     @Test

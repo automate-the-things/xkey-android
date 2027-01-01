@@ -1263,11 +1263,23 @@ class SettingsActivity : AppCompatActivity() {
                         val methodErrors = e.attempts.joinToString("\n") {
                             "${it.method.displayName}: ${it.error.message}"
                         }
-                        messages.show(Snackbar.make(
-                            card,
-                            "Bootstrap failed: $methodErrors",
-                            Snackbar.LENGTH_LONG
-                        ))
+                        if (e.lookupEndedDownload) {
+                            messages.show(
+                                Snackbar.make(
+                                    card,
+                                    getString(R.string.bootstrap_lookup_stopped) + "\n" + methodErrors,
+                                    Snackbar.LENGTH_LONG
+                                )
+                                    // The name of the DNS server does not fit the usual two lines.
+                                    .setTextMaxLines(Int.MAX_VALUE)
+                            )
+                        } else {
+                            messages.show(Snackbar.make(
+                                card,
+                                "Bootstrap failed: $methodErrors",
+                                Snackbar.LENGTH_LONG
+                            ))
+                        }
                     } catch (e: Exception) {
                         messages.show(Snackbar.make(
                             card,
@@ -1481,7 +1493,12 @@ class SettingsActivity : AppCompatActivity() {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: BootstrapFailedException) {
-                    val details = StringBuilder("All bootstrap methods failed:\n\n")
+                    val summary = if (e.lookupEndedDownload) {
+                        getString(R.string.bootstrap_lookup_stopped)
+                    } else {
+                        "All bootstrap methods failed:"
+                    }
+                    val details = StringBuilder(summary).append("\n\n")
                     for (attempt in e.attempts) {
                         details.append("${attempt.method.displayName}: ${attempt.error.message}\n\n")
                     }

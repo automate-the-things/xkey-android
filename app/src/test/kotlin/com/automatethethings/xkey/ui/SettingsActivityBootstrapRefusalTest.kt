@@ -27,7 +27,10 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.bootstrap.BootstrapClient
+import com.automatethethings.xkey.bootstrap.BootstrapFailedException
 import com.automatethethings.xkey.bootstrap.CABundleResult
+import com.automatethethings.xkey.bootstrap.DANEException
+import com.automatethethings.xkey.bootstrap.MethodAttemptError
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
@@ -54,6 +57,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowDialog
 
 /**
  * A SPKI pin or Noise static key that is not 64 hex characters is refused by
@@ -311,6 +315,70 @@ class SettingsActivityBootstrapRefusalTest {
         )
     }
 
+    /**
+     * Lets the download fail at its first method, DANE, and returns what the
+     * screen or its dialog shows after the button [button] finds was pressed,
+     * with the number of lines there is room for.
+     */
+    private fun shownFailure(lookupEndedDownload: Boolean, button: (SettingsActivity) -> Button): Pair<String, Int> {
+        mockkConstructor(BootstrapClient::class)
+        coEvery { anyConstructed<BootstrapClient>().fetchCABundle() } throws BootstrapFailedException(
+            listOf(MethodAttemptError(BootstrapMethod.DANE, DANEException(LOOKUP_FAILURE))),
+            lookupEndedDownload
+        )
+        runBlocking { repository.updateDirectSettings(enabled = true, serverUrl = "https://kms.example.com") }
+        var shown: TextView? = null
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
+            scenario.onActivity { activity ->
+                assertTrue("settings never finished loading", waitUntil { !isInitializing(activity) })
+                field<EditText>(activity, "editTextCAUrl").setText("https://kms.example.com")
+                val pressed = button(activity)
+                pressed.performClick()
+                assertTrue("no failure is shown", waitUntil {
+                    val roots = listOfNotNull(activity.window, ShadowDialog.getLatestDialog()?.window)
+                    shown = roots.flatMap { views(it.decorView).toList() }.filterIsInstance<TextView>()
+                        .firstOrNull { LOOKUP_FAILURE in it.text }
+                    shown != null
+                })
+                assertTrue("the button is never re-enabled", waitUntil { pressed.isEnabled })
+                ShadowDialog.getLatestDialog()?.dismiss()
+            }
+        }
+        return shown!!.text.toString() to shown!!.maxLines
+    }
+
+    private fun assertSaysThatTheLookupStoppedTheDownload(button: (SettingsActivity) -> Button) {
+        val (text, maxLines) = shownFailure(lookupEndedDownload = true, button)
+        assertTrue(text, text.startsWith(context.getString(R.string.bootstrap_lookup_stopped) + "\n"))
+        assertTrue(text, text.endsWith("${BootstrapMethod.DANE.displayName}: DANE bootstrap failed: $LOOKUP_FAILURE"))
+        assertFalse(text, text.contains("methods failed"))
+        assertTrue("room for $maxLines lines", maxLines >= 8)
+    }
+
+    @Test
+    fun `Run Bootstrap Now says that a failed lookup stopped the download`() =
+        assertSaysThatTheLookupStoppedTheDownload(runBootstrapNow)
+
+    @Test
+    fun `Fetch CA Bundle says that a failed lookup stopped the download`() =
+        assertSaysThatTheLookupStoppedTheDownload(fetchCaBundle)
+
+    @Test
+    fun `the text for a stopped download says that the lookup failed and the download stopped`() {
+        val text = context.getString(R.string.bootstrap_lookup_stopped)
+        assertTrue(text, text.contains("lookup failed") && text.contains("download stopped"))
+    }
+
+    @Test
+    fun `both buttons keep their text when every method was tried`() {
+        val attempt = "${BootstrapMethod.DANE.displayName}: DANE bootstrap failed: $LOOKUP_FAILURE"
+        assertEquals("Bootstrap failed: $attempt", shownFailure(lookupEndedDownload = false, runBootstrapNow).first)
+        assertEquals(
+            "All bootstrap methods failed:\n\n$attempt",
+            shownFailure(lookupEndedDownload = false, fetchCaBundle).first
+        )
+    }
+
     @Test
     fun `a valid SPKI pin is saved and shows no message`() {
         val pin = "ab".repeat(32)
@@ -322,5 +390,9 @@ class SettingsActivityBootstrapRefusalTest {
             assertFalse("a refusal message was shown for a valid pin", shown)
             assertEquals(pin, runBlocking { repository.getSettings() }.spkiPinSha256)
         }
+    }
+
+    private companion object {
+        const val LOOKUP_FAILURE = "TLSA lookup failed: DNS server dns.example.test gave no usable TLSA record"
     }
 }
