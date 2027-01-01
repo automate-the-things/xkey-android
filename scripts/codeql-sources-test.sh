@@ -84,7 +84,7 @@ run() {
 full
 run
 check "every file, every ABI: succeeds" eq "${rc}" 0
-check "every file, every ABI: says what was checked" says "holds all 3 C files, each compiled for arm64-v8a x86"
+check "every file, every ABI: says what was checked" says "holds all 3 C and C++ files, each compiled for arm64-v8a x86"
 
 database jni.c lib/src/one.c
 run
@@ -114,6 +114,56 @@ rm "${T:?}/cxx/Debug/1a2b/arm64-v8a/obj/lib_src_two.c.o"
 run
 check "a configured file without an object: fails" eq "${rc}" 1
 check "a configured file without an object: names it" says "${CPP}/lib/src/two.c was not compiled for the ABI arm64-v8a"
+
+# C++ files count like C files, under each of the three endings.
+for ending in cc cpp cxx; do
+	echo "int x;" > "${REPO:?}/${CPP}/lib/src/plus.${ending}"
+	git -C "${REPO}" add "${CPP}/lib/src/plus.${ending}"
+	full
+	run
+	check "a .${ending} file that is missing: fails" eq "${rc}" 1
+	check "a .${ending} file the database lacks: is refused" says "the CodeQL database does not hold ${CPP}/lib/src/plus.${ending}"
+	database "${ALL[@]}" "lib/src/plus.${ending}"
+	native arm64-v8a "${ALL[@]}" "lib/src/plus.${ending}"
+	run
+	check "a .${ending} file one ABI leaves out: fails" eq "${rc}" 1
+	check "a .${ending} file one ABI leaves out: is refused" says "${CPP}/lib/src/plus.${ending} was not compiled for the ABI x86"
+	check "a .${ending} file one ABI leaves out: names no other ABI" not says "arm64-v8a"
+	native x86 "${ALL[@]}" "lib/src/plus.${ending}"
+	run
+	check "a .${ending} file in the database and every ABI: succeeds" eq "${rc}" 0
+	git -C "${REPO}" rm -q -f "${CPP}/lib/src/plus.${ending}"
+done
+
+# A line feed in a path stays inside its field.
+odd=$'lib/src/odd\nname.c'
+echo "int x;" > "${REPO:?}/${CPP}/${odd}"
+full
+native x86 "${odd}" "${ALL[@]}"
+run
+check "a compiled file with a line feed in its path: the files after it still count" eq "${rc}" 0
+git -C "${REPO}" add "${CPP}/${odd}"
+database "${ALL[@]}" "${odd}"
+native arm64-v8a "${odd}" "${ALL[@]}"
+run
+check "a file of git with a line feed in its path: is found" eq "${rc}" 0
+native x86 "${ALL[@]}"
+run
+check "a file of git with a line feed in its path: is refused when not compiled" eq "${rc}" 1
+git -C "${REPO}" rm -q -f "${CPP}/${odd}"
+full
+native x86 jni.c lib/src/two.c
+list="${T}/cxx/Debug/1a2b/x86/compile_commands.json"
+entries=$(jq --arg f "${REPO}/${CPP}/lib/src/one.c"$'\n'"${T}/cxx/Debug/1a2b/x86/obj/jni.c.o" \
+	'. + [{directory: "/", file: $f, output: "none.o"}]' "${list}")
+echo "${entries}" > "${list:?}"
+run
+check "a path whose lines read as a source and its object: fails" eq "${rc}" 1
+check "a path whose lines read as a source and its object: compiles nothing" says "${CPP}/lib/src/one.c was not compiled for the ABI x86"
+echo '[{' > "${list:?}"
+run
+check "a compile_commands.json that is no JSON: fails" eq "${rc}" 1
+check "a compile_commands.json that is no JSON: says so" says "${list} cannot be read"
 
 # The list of files and ABIs follows the repository.
 full

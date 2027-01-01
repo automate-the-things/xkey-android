@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # codeql-sources.sh <database> <native build folder>: fails when the C and C++
-# database CodeQL made does not hold every C file of the app, or when the
-# native build did not compile one of them for an ABI the app builds. A build
-# that succeeds shows neither.
+# database CodeQL made does not hold every C and C++ file of the app, or when
+# the native build did not compile one of them for an ABI the app builds. A
+# build that succeeds shows neither.
 #
-# The files are the .c files git lists under app/src/main/cpp, the ABIs those
-# of abiFilters in app/build.gradle.kts. The database keeps the sources it
+# The files are the C files (.c) and the C++ files (.cc, .cpp, .cxx) git lists
+# under app/src/main/cpp; headers are not looked at. The ABIs are those of
+# abiFilters in app/build.gradle.kts. The database keeps the sources it
 # extracted in src.zip, each under its absolute path. The native build leaves
 # <abi>/compile_commands.json for each ABI; a file counts as compiled for an
 # ABI when such a list names it and the object file it names is there.
-# Needs git, jq and the JDK's jar. Tested by scripts/codeql-sources-test.sh.
+# Needs git, jq 1.7 and the JDK's jar. Tested by scripts/codeql-sources-test.sh.
 set -euo pipefail
 
 die() { echo "codeql-sources: $*" >&2; exit 1; }
@@ -25,9 +26,11 @@ command -v jar > /dev/null || die "jar is not on PATH (it ships with the JDK)"
 repo=$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P && printf x)
 repo=${repo%?x}
 
-listed=$(git -C "$repo" -c core.quotePath=false ls-files -- ':(glob)app/src/main/cpp/**/*.c') || die "git ls-files failed in $repo"
-[ -n "$listed" ] || die "git lists no C file under app/src/main/cpp"
-mapfile -t files <<< "$listed"
+# A path may hold a line feed, so paths are read up to a NUL byte.
+sources=':(glob)app/src/main/cpp/**/*'
+mapfile -d '' -t files < <(git -C "$repo" ls-files -z -- "$sources.c" "$sources.cc" "$sources.cpp" "$sources.cxx")
+wait "$!" || die "git ls-files failed in $repo"
+[ "${#files[@]}" -gt 0 ] || die "git lists no C or C++ file under app/src/main/cpp"
 
 # Every abiFilters in the build script, comments left out, must be a list of
 # quoted names: one written in another way is an error, not an ABI less.
@@ -63,24 +66,29 @@ for abi in "${abis[@]}"; do
     miss "the native build left no compile_commands.json for the ABI $abi in $build"
     continue
   fi
-  # One line for each compiled file whose object is there. An object's path
-  # may be relative to the folder the compiler ran in.
-  compiled=''
+  # The compiled files whose object is there. An object's path may be relative
+  # to the folder the compiler ran in.
+  unset compiled
+  declare -A compiled=()
   for list in "${lists[@]}"; do
-    entries=$(jq -r '.[] | [.file, (.output // ""), .directory] | .[]' "$list") || die "$list cannot be read"
-    while IFS= read -r source && IFS= read -r object && IFS= read -r folder; do
+    # Three fields for each entry, each ended by a NUL byte.
+    mapfile -d '' -t fields < <(jq --raw-output0 '.[] | [.file, (.output // ""), .directory] | .[]' "$list")
+    wait "$!" || die "$list cannot be read"
+    for ((i = 0; i < ${#fields[@]}; i += 3)); do
+      source=${fields[i]} object=${fields[i + 1]} folder=${fields[i + 2]}
+      [ -n "$source" ] || continue
       case $object in
         '') continue ;;
         /*) ;;
         *) object=$folder/$object ;;
       esac
-      [ ! -s "$object" ] || compiled+=$source$'\n'
-    done <<< "$entries"
+      [ ! -s "$object" ] || compiled["$source"]=yes
+    done
   done
   for file in "${files[@]}"; do
-    [[ $'\n'$compiled == *$'\n'"$repo/$file"$'\n'* ]] || miss "$file was not compiled for the ABI $abi"
+    [ -n "${compiled["$repo/$file"]-}" ] || miss "$file was not compiled for the ABI $abi"
   done
 done
 
 [ "$missing" -eq 0 ] || die "$missing missing, see above"
-echo "codeql-sources: the CodeQL database holds all ${#files[@]} C files, each compiled for ${abis[*]}"
+echo "codeql-sources: the CodeQL database holds all ${#files[@]} C and C++ files, each compiled for ${abis[*]}"
