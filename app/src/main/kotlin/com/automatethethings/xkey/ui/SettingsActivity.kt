@@ -2905,19 +2905,26 @@ class SettingsActivity : AppCompatActivity() {
      * written, [failed] runs there instead and the user is told.
      *
      * The write outlives this screen, so an entry made just before the user
-     * leaves it is kept. Entries are stored in the order they were made:
+     * leaves it is kept. Once the screen is destroyed neither [stored] nor
+     * [failed] runs, but the user is still told of a failure.
+     *
+     * Entries are stored in the order they were made:
      * [CoroutineStart.UNDISPATCHED] queues this one before the call returns.
+     * The next one is written only after the result of this one was handed
+     * over, so the results arrive in that order too.
      */
     private fun <T> storeEntry(write: suspend () -> T, stored: (T) -> Unit = {}, failed: () -> Unit = {}) {
         enteredWrites.launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                val result = enteredInOrder.withLock { write() }
-                withContext(Dispatchers.Main) { stored(result) }
-            } catch (e: IOException) {
-                Log.e(TAG, "A setting the user entered could not be stored", e)
-                withContext(Dispatchers.Main) {
-                    failed()
-                    showNotSaved()
+            enteredInOrder.withLock {
+                try {
+                    val result = write()
+                    withContext(Dispatchers.Main) { if (!isDestroyed) stored(result) }
+                } catch (e: IOException) {
+                    Log.e(TAG, "A setting the user entered could not be stored", e)
+                    withContext(Dispatchers.Main) {
+                        if (!isDestroyed) failed()
+                        showNotSaved()
+                    }
                 }
             }
         }
@@ -3525,10 +3532,17 @@ class SettingsActivity : AppCompatActivity() {
         /** Outlives every screen: an entry the user made is stored after its screen is gone. */
         private val enteredWrites = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-        /** Held while an entry is stored; it serves those who wait in the order they came. */
+        /**
+         * Held while an entry is stored and its result is handed to the
+         * screen; it serves those who wait in the order they came.
+         */
         private val enteredInOrder = Mutex()
 
-        /** Returns once every entry made so far is stored, or has failed to be. */
+        /**
+         * Returns once every entry made so far is stored, or has failed to be,
+         * and its screen has the result. That needs the main thread: never
+         * block it to wait here.
+         */
         suspend fun awaitEnteredWrites() = enteredInOrder.withLock { }
     }
 }
