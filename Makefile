@@ -557,10 +557,13 @@ goxkey-layout:
 # exits 0 when the test failed, and adb shell may end lines with a carriage
 # return, so the recipe reads the status line itself; a second key brings a
 # newline into the value, which the character check refuses.
+# Both pass "settings app" to the step that sets a setting: by default a test run
+# has settings of its own, which end with it.
 e2e-device: install ## Configure a connected device/emulator for a conformance probe built elsewhere (TCP pairing on, adb forward :8444, prints the phone's link public key; no desktop checkout)
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
+		-e settings app \
 		-e class com.automatethethings.xkey.e2e.TcpHsmSettingEnabler \
 		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
 	@out=$$($(ADB) shell am instrument -w -r \
@@ -581,6 +584,7 @@ e2e-device-usb: install ## Configure a connected test device for a conformance p
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
+		-e settings app \
 		-e class com.automatethethings.xkey.e2e.NativeUsbSettingEnabler \
 		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
 

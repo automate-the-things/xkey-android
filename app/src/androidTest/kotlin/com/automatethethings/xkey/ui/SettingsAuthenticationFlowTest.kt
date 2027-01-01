@@ -59,7 +59,8 @@ import org.junit.runner.RunWith
  * Each test seeds the precondition into DataStore before launch (the screen's
  * conditional containers are driven by `loadSettings()`), and the whole
  * biometric + credential-provider state is snapshotted in @Before and restored
- * in @After because other suites read it.
+ * in @After because other suites of the run read it. It is the run's own: the
+ * app's settings are not used.
  */
 @RunWith(AndroidJUnit4::class)
 class SettingsAuthenticationFlowTest {

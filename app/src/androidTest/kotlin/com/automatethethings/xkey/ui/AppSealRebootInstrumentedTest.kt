@@ -48,7 +48,7 @@ import java.io.File
  * reaches it.
  *
  * ```
- * adb shell am instrument -w -e appSealRebootPhase before \
+ * adb shell am instrument -w -e settings app -e appSealRebootPhase before \
  *   -e class com.automatethethings.xkey.ui.AppSealRebootInstrumentedTest \
  *   com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
  * adb reboot && adb wait-for-device
@@ -60,13 +60,14 @@ import java.io.File
  * adb shell input text 1357
  * adb shell input keyevent KEYCODE_ENTER
  * adb shell am get-started-user-state 0   # RUNNING_UNLOCKED
- * adb shell am instrument -w -e appSealRebootPhase after \
+ * adb shell am instrument -w -e settings app -e appSealRebootPhase after \
  *   -e class com.automatethethings.xkey.ui.AppSealRebootInstrumentedTest \
  *   com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
  * ```
  *
  * The first run sets a screen lock PIN, makes the keyring and turns seal on
- * reboot on. Between the runs the device is unlocked with that PIN
+ * reboot on. That setting has to outlast the run, hence `settings app`: by default
+ * a run has settings of its own. Between the runs the device is unlocked with that PIN
  * ([AppSealInstrumentedTest.PIN]): the app is not direct-boot aware, so it
  * never starts before the first unlock. The second run checks the app started
  * sealed for the reboot, unseals with the PIN, then turns the setting off and

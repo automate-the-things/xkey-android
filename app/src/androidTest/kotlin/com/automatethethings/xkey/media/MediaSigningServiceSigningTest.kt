@@ -72,8 +72,9 @@ import org.junit.runner.RunWith
  * bytes with the wrong key.
  *
  * Cleanup: the MediaStore row and its file, the Keystore alias, the Room key
- * row, every audit row naming that key, and the media-signing settings are all
- * restored. The notification channel is left in place; it is app-owned and
+ * row and every audit row naming that key are deleted, and the media-signing
+ * settings of the run, which later classes share, are set back. The app's own
+ * settings are not used. The notification channel is left in place; it is app-owned and
  * permanent by design.
  */
 @RunWith(AndroidJUnit4::class)

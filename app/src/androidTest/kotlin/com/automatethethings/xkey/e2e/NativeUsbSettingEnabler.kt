@@ -43,11 +43,15 @@ import org.junit.runner.RunWith
  * An emulator has no accessory mode, so there it only sets and checks the
  * settings; nothing attaches.
  *
- * Run with `make e2e-setup-usb`, or:
+ * `make e2e-device-usb` and `make e2e-setup-usb` run this. By hand, with both
+ * APKs installed:
  * ```
- * ./gradlew connectedDebugAndroidTest \
- *   -Pandroid.testInstrumentationRunnerArguments.class=com.automatethethings.xkey.e2e.NativeUsbSettingEnabler
+ * adb shell am instrument -w -e settings app \
+ *   -e class com.automatethethings.xkey.e2e.NativeUsbSettingEnabler \
+ *   com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
  * ```
+ * Without `settings app` it changes the settings of its own run only, and says so
+ * in the output.
  */
 @RunWith(AndroidJUnit4::class)
 class NativeUsbSettingEnabler {
@@ -63,5 +67,6 @@ class NativeUsbSettingEnabler {
         val biometricSettings = BiometricSettingsRepository(context)
         biometricSettings.updateUserVerificationPolicy(UserVerificationPolicy.DISABLED)
         biometricSettings.updateAttestationBiometricPolicy(AttestationBiometricPolicy.NEVER)
+        noteSettingsOfRun()
     }
 }

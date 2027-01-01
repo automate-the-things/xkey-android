@@ -54,9 +54,10 @@ import org.junit.runner.RunWith
  * five distinct failure messages, the lockout card and its countdown, and the
  * state-dependent rebuild of the action cards.
  *
- * PIN state is global, persisted in DataStore and shared with the BLE/USB/TCP
- * request handler, so every test here would otherwise leak into the rest of the
- * device's suites. The whole [PinSettingsData] snapshot is therefore captured
+ * PIN state is persisted in DataStore and shared with the BLE/USB/TCP request
+ * handler. The store is the run's own, so the app's PINs are never touched, but
+ * every class of the run shares it, and every test here would otherwise leak into
+ * the classes after it. The whole [PinSettingsData] snapshot is therefore captured
  * in @Before, replaced with a clean default, and written back verbatim in
  * @After -- including `maxPinAttempts`, which some tests lower so a lockout can
  * be reached in two attempts instead of five.
@@ -83,7 +84,7 @@ class PinManagementFlowTest {
     private lateinit var context: Context
     private lateinit var repository: PinSettingsRepository
 
-    /** The device's PIN state before this suite ran; restored in @After. */
+    /** The run's PIN state before this suite; restored in @After. */
     private lateinit var original: PinSettingsData
 
     @Before

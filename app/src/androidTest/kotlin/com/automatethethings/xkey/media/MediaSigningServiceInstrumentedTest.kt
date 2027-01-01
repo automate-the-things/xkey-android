@@ -74,8 +74,9 @@ import java.util.concurrent.TimeUnit
  * and would leave a photo in the device gallery, so it is deliberately out of
  * scope here.
  *
- * Cleanup: the service is stopped and the media-signing settings are restored to
- * their defaults after every test. The notification channel is left in place —
+ * Cleanup: the service is stopped and the media-signing settings of the run, which
+ * later classes share, are set back after every test. The app's own settings are
+ * not used. The notification channel is left in place —
  * it is app-owned, permanent by design and recreated by production code on the
  * next start.
  */
