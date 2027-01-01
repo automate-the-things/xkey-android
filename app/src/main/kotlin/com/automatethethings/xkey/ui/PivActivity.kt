@@ -124,6 +124,7 @@ class PivActivity : AppCompatActivity() {
             com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this)
         )
     }
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var summaryCard: MaterialCardView
@@ -993,7 +994,9 @@ class PivActivity : AppCompatActivity() {
             }
             if (isFinishing || isDestroyed) return@launch
             if (algorithms.isEmpty()) {
-                Snackbar.make(rootLayout, "Your organisation's policy allows no key algorithm here", Snackbar.LENGTH_LONG).show()
+                messages.show(
+                    Snackbar.make(rootLayout, "Your organisation's policy allows no key algorithm here", Snackbar.LENGTH_LONG)
+                )
                 return@launch
             }
             showGenerateKeyDialog(slot, algorithms.toTypedArray())
@@ -1077,11 +1080,11 @@ class PivActivity : AppCompatActivity() {
      */
     private fun generateKey(slot: PivSlot, algorithm: PivAlgorithm, backing: PqcBacking = PqcBacking.SOFTWARE) {
         if (slotGenerations[slot]?.isCompleted == false) {
-            Snackbar.make(
+            messages.show(Snackbar.make(
                 rootLayout,
                 getString(R.string.piv_generate_running, slot.hexId),
                 Snackbar.LENGTH_LONG
-            ).show()
+            ))
             return
         }
         val job = lifecycleScope.launch {
@@ -1091,22 +1094,22 @@ class PivActivity : AppCompatActivity() {
                 policyGate.checkKeyCreation(algorithm.name, strongBox = false, exportable = false)
                 // Off the main thread: a large RSA key can take many seconds.
                 withContext(Dispatchers.IO) { pivKeyManager.generateKey(slot, algorithm, backing) }
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_generate_success, slot.hexId),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: PolicyLockedException) {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_generate_error, e.message),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
             } catch (e: Exception) {
                 Log.w("PivActivity", "Slot key not created: ${e.javaClass.simpleName}")
-                Snackbar.make(rootLayout, R.string.piv_generate_incomplete, Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(rootLayout, R.string.piv_generate_incomplete, Snackbar.LENGTH_LONG))
             }
         }
         slotGenerations[slot] = job

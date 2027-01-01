@@ -37,6 +37,7 @@ import org.json.JSONObject
  */
 class QrScannerActivity : AppCompatActivity() {
 
+    private val messages = HeldMessages()
     private lateinit var scannerHelper: QrCodeScannerHelper
     private var permissionRequestInFlight = false
 
@@ -110,7 +111,7 @@ class QrScannerActivity : AppCompatActivity() {
             finish()
         } else {
             runOnUiThread {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     findViewById(R.id.snackbarAnchor),
                     when (payloadKind) {
                         QrPayloadKind.OTPAUTH -> R.string.oath_qr_invalid
@@ -118,7 +119,7 @@ class QrScannerActivity : AppCompatActivity() {
                         QrPayloadKind.POLICY -> R.string.policy_qr_invalid
                     },
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
                 // Restart scanning for the next QR code
                 scannerHelper.start()
             }

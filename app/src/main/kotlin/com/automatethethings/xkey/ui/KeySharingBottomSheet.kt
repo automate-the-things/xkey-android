@@ -141,6 +141,7 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
     private var keyId: String = ""
     private var keyEntity: KeyEntity? = null
 
+    private val messages = HeldMessages()
     private lateinit var rootLayout: LinearLayout
     private lateinit var policyRadioGroup: RadioGroup
     private lateinit var peerSelectionContainer: LinearLayout
@@ -962,7 +963,7 @@ class KeySharingBottomSheet : BottomSheetDialogFragment() {
                             it,
                             getString(R.string.key_sharing_denial_not_saved),
                             com.google.android.material.snackbar.Snackbar.LENGTH_INDEFINITE
-                        ).also { bar -> bar.show() }
+                        ).also { bar -> messages.show(bar) }
                     }
                 }
             } finally {

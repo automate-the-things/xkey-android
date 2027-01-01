@@ -163,6 +163,7 @@ class CertificateManagementActivity : AppCompatActivity() {
     private lateinit var listNotice: StoredListNotice
     private lateinit var fab: ExtendedFloatingActionButton
     private lateinit var adapter: CertificateListAdapter
+    private val messages = HeldMessages()
 
     // Summary card views
     private lateinit var totalCountText: TextView
@@ -924,11 +925,11 @@ class CertificateManagementActivity : AppCompatActivity() {
             format = "PEM"
         )
 
-        Snackbar.make(
+        messages.show(Snackbar.make(
             rootLayout,
             getString(R.string.cert_export_copied),
             Snackbar.LENGTH_SHORT
-        ).show()
+        ))
     }
 
     /**
@@ -963,18 +964,18 @@ class CertificateManagementActivity : AppCompatActivity() {
                     reason = AndroidCA.CRLReason.UNSPECIFIED
                 )
 
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.cert_revoke_success),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             } catch (e: Exception) {
                 android.util.Log.e("CertManagement", "Certificate revocation failed", e)
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.cert_revoke_error, e.message ?: "Unknown error"),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             }
         }
     }
@@ -1012,7 +1013,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                 )
             }
             val failure = outcome.failure
-            when {
+            messages.show(when {
                 failure != null -> Snackbar.make(rootLayout, failure, Snackbar.LENGTH_LONG)
                 outcome == TrustedCertificateDelete.DELETED ->
                     Snackbar.make(rootLayout, R.string.cert_delete_success, Snackbar.LENGTH_SHORT)
@@ -1021,7 +1022,7 @@ class CertificateManagementActivity : AppCompatActivity() {
                     R.string.trust_cert_still_trusted,
                     Snackbar.LENGTH_SHORT
                 )
-            }.show()
+            })
         }
     }
 
@@ -1318,18 +1319,18 @@ class CertificateManagementActivity : AppCompatActivity() {
                     throw e
                 }
 
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.cert_issue_success),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             } catch (e: Exception) {
                 android.util.Log.e("CertManagement", "Certificate issuance failed", e)
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.cert_issue_error, e.message ?: "Unknown error"),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             }
         }
     }

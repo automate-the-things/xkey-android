@@ -77,9 +77,10 @@ internal fun policyQrImportIntent(context: Context, envelope: String): Intent =
  * "Import policy file" button that picks a file and a "Scan policy QR"
  * button that scans one, each handing it to [PolicyImportActivity]. Must be called from `onCreate`, since it registers
  * an activity result. When the store cannot be built the card shows the
- * unreadable status and the rest of Settings keeps working.
+ * unreadable status and the rest of Settings keeps working. Its messages are
+ * shown through [messages], the holder of the screen.
  */
-internal fun SettingsActivity.buildEnterprisePolicySection(parent: LinearLayout) {
+internal fun SettingsActivity.buildEnterprisePolicySection(parent: LinearLayout, messages: HeldMessages) {
     val dp = { value: Int -> UIHelpers.dpToPxInt(this, value) }
     val card = PremiumCardFactory.createElevatedCard(this).apply {
         layoutParams = LinearLayout.LayoutParams(
@@ -133,7 +134,7 @@ internal fun SettingsActivity.buildEnterprisePolicySection(parent: LinearLayout)
 
     val scanner = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         onPolicyScanResult(QrScanResult.from(result)) { message ->
-            Snackbar.make(card, message, Snackbar.LENGTH_LONG).show()
+            messages.show(Snackbar.make(card, message, Snackbar.LENGTH_LONG))
         }
     }
     content.addView(MaterialButton(
