@@ -18,7 +18,9 @@ package com.automatethethings.xkey.testing
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule as JUnitRule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * Keeps the device tests away from the state of the app they run in.
@@ -36,16 +38,22 @@ import org.junit.Test
  */
 class DeviceTestStateGuardTest {
 
-    private val sources = sourcesOf(TEST_SOURCES)
+    @get:JUnitRule
+    val temporary = TemporaryFolder()
 
-    /** The sources the device tests share with the unit tests, named with their folder. */
-    private val sharedSources = sourcesOf(SHARED_SOURCES).mapKeys { (file, _) -> "sharedTest/$file" }
+    /**
+     * Everything the device tests are compiled from: their own sources under
+     * [tests], and the ones they share with the unit tests under [shared],
+     * which are named with their folder.
+     */
+    private fun sourcesOf(tests: File, shared: File): Map<String, String> =
+        sourcesIn(tests) + sourcesIn(shared).mapKeys { (file, _) -> "$SHARED_NAME$file" }
 
-    private fun sourcesOf(folder: String): Map<String, String> {
-        val root = listOf(File(folder), File("app/$folder")).first { it.isDirectory }
-        return root.walkTopDown().filter { it.isFile && it.extension == "kt" }
+    private fun sourcesIn(root: File): Map<String, String> =
+        root.walkTopDown().filter { it.isFile && it.extension == "kt" }
             .associate { it.relativeTo(root).invariantSeparatorsPath.removePrefix(PACKAGE_PATH) to it.readText() }
-    }
+
+    private fun folder(path: String): File = listOf(File(path), File("app/$path")).first { it.isDirectory }
 
     /**
      * The places that do this today, with the exact number in each file. There are
@@ -55,12 +63,30 @@ class DeviceTestStateGuardTest {
 
     @Test
     fun `device tests leave the state of the app alone`() {
-        assertTrue("No device tests found under $TEST_SOURCES", sources.isNotEmpty())
-        assertTrue("No shared sources found under $SHARED_SOURCES", sharedSources.isNotEmpty())
+        val sources = sourcesOf(folder(TEST_SOURCES), folder(SHARED_SOURCES))
+        val (shared, own) = sources.keys.partition { it.startsWith(SHARED_NAME) }
+        assertTrue("No device tests found under $TEST_SOURCES", own.isNotEmpty())
+        assertTrue("No shared sources found under $SHARED_SOURCES", shared.isNotEmpty())
 
-        val problems = problems(sources + sharedSources, known)
+        val problems = problems(sources, known)
 
         assertTrue(problems.joinToString("\n", prefix = "\n"), problems.isEmpty())
+    }
+
+    @Test
+    fun `a change of the app's state in a shared source is found`() {
+        val tests = temporary.newFolder("androidTest")
+        val shared = temporary.newFolder("sharedTest")
+        File(tests, "${PACKAGE_PATH}ca/SomeTest.kt").apply { parentFile!!.mkdirs() }.writeText("fun a() = Unit\n")
+        File(shared, "${PACKAGE_PATH}ca/Helper.kt").apply { parentFile!!.mkdirs() }
+            .writeText("val ca = AndroidCA(context)\n\nfun clean() = ca.reset()\n")
+
+        val problems = problems(sourcesOf(tests, shared), emptyMap())
+
+        assertEquals(
+            listOf("sharedTest/ca/Helper.kt:3: ${Rule.APP_AUTHORITY_RESET.what}. ${Rule.APP_AUTHORITY_RESET.instead}"),
+            problems
+        )
     }
 
     @Test
@@ -400,6 +426,9 @@ class DeviceTestStateGuardTest {
         const val TEST_SOURCES = "src/androidTest/kotlin"
         const val SHARED_SOURCES = "src/sharedTest/kotlin"
         const val PACKAGE_PATH = "com/automatethethings/xkey/"
+
+        /** What the name of a shared source starts with. */
+        const val SHARED_NAME = "sharedTest/"
 
         /** Every name an authority is kept under; one that is left out is the app's. */
         val AUTHORITY_NAMES = listOf("rootAlias", "intermediateAlias", "prefsName", "sshAlias", "sshRecordName")
