@@ -174,11 +174,17 @@ class HeldMessagesChokePointTest {
             val chain = chain(closing(open) + 1)
             if (chain.any(::showsItself)) return false
             if (chain.any { it.name == "also" && isHandedOver(it.lambda) }) return true
-            val assigned = ASSIGNED.find(code.take(start))?.groupValues?.get(1)
+            val assigned = nameAssignedAt(start)
             if (assigned == null) return isArgumentOfHolder(start)
             val rest = code.substring(chain.lastOrNull()?.end ?: closing(open), blockEnd(start))
             return holderShows(Regex.escape(assigned)).containsMatchIn(rest)
         }
+
+        /** The end of the code before [index]; enough for a name, a type and a `=`. */
+        private fun before(index: Int): String = code.substring(0, index).trimEnd().takeLast(200)
+
+        /** The name the value that starts at [index] is assigned to. */
+        private fun nameAssignedAt(index: Int): String? = ASSIGNED.find(before(index))?.groupValues?.get(1)
 
         /** True for a `show()` of the Snackbar, or a scope function that calls one. */
         private fun showsItself(call: Call): Boolean = when (call.name) {
@@ -200,12 +206,11 @@ class HeldMessagesChokePointTest {
         private fun isArgumentOfHolder(start: Int): Boolean {
             var open = opening(start)
             while (open >= 0) {
-                val before = code.take(open).trimEnd()
-                if (code[open] == '(') {
-                    return SHOW_OF.find(before)?.groupValues?.get(1) in holders
-                }
-                val condition = if (before.endsWith(")")) code.take(opening(before.length - 1)).trimEnd() else before
-                if (!BRANCH.containsMatchIn(condition)) return false
+                if (code[open] == '(') return SHOW_OF.find(before(open))?.groupValues?.get(1) in holders
+                // The keyword stands before the brace, or before the condition in front of it.
+                val last = code.take(open).trimEnd().lastIndex
+                val branch = before(if (code.getOrNull(last) == ')') opening(last) else open)
+                if (!BRANCH.containsMatchIn(branch)) return false
                 open = opening(open)
             }
             return false
@@ -213,7 +218,7 @@ class HeldMessagesChokePointTest {
 
         /** Each place where a name of a Snackbar is followed by a `show()`. */
         private fun shownNames(): Sequence<String> {
-            val assigned = MAKE.findAll(code).mapNotNull { ASSIGNED.find(code.take(it.range.first))?.groupValues?.get(1) }
+            val assigned = MAKE.findAll(code).mapNotNull { nameAssignedAt(it.range.first) }
             val names = (assigned + SNACKBAR_TYPE.findAll(code).map { it.groupValues[1] } + "held").toSet()
             return Regex("""\b(${names.joinToString("|")})\b""").findAll(code)
                 .filter { chain(it.range.last + 1).any(::showsItself) }
@@ -222,7 +227,7 @@ class HeldMessagesChokePointTest {
 
         /** Each holder that is made or declared outside the body of a class. */
         private fun holderPlaces(): Sequence<String> =
-            (HOLDER_MADE.findAll(code).filter { HOLDER_FIELD.find(code.take(it.range.first)) == null || !inClass(it) } +
+            (HOLDER_MADE.findAll(code).filter { HOLDER_FIELD.find(before(it.range.first)) == null || !inClass(it) } +
                 HOLDER_VARIABLE.findAll(code).filterNot(::inClass))
                 .map { at(it.range.first) }
 
