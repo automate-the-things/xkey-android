@@ -146,8 +146,9 @@ class RequestHandlerPinAndDataFamilyTest {
                 for (oathId in createdOathIds) {
                     runCatching { db.oathCredentialDao().deleteByOathId(oathId) }
                 }
+                // The app gives a credential an id of its own; the account name is this suite's.
                 for (credential in db.oathCredentialDao().getAll()) {
-                    if (credential.oathId.contains(runId)) {
+                    if (credential.oathId.contains(runId) || credential.accountName.contains(runId)) {
                         runCatching { db.oathCredentialDao().deleteByOathId(credential.oathId) }
                     }
                 }
