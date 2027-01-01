@@ -18,16 +18,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
-import com.automatethethings.xkey.password.Argon2PassphraseHasher
-import com.automatethethings.xkey.settings.PinSettingsRepository
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.runBlocking
 import org.bouncycastle.crypto.generators.Argon2BytesGenerator
 import org.bouncycastle.crypto.params.Argon2Parameters
 import org.junit.Assert.assertArrayEquals
@@ -37,8 +29,6 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
-import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * Instrumented tests for [PinHasher].
@@ -59,16 +49,23 @@ import java.util.concurrent.CopyOnWriteArrayList
  * median of [TIMING_RUNS] runs, after one warm-up) as instrumentation status and
  * in logcat under [TIMING_TAG], so that the output can be copied into
  * docs/pin/architecture.md. The times that count are those of
- * `make argon2-timing`, which runs this class in a build shrunk as the release.
+ * `make argon2-timing`, which runs this class in a build shrunk as the release
+ * and gives the instrumentation argument [TARGET_ARGUMENT]: only with it does a
+ * time above [COMPILED_TARGET_MS] fail. Every run checks the results and that the
+ * compiled code computed them.
+ *
+ * The tests reach the app through [Argon2TestEntry] and nothing else, so that
+ * the shrunk build keeps that one class and treats the code behind it as the
+ * release does.
  */
 @RunWith(AndroidJUnit4::class)
 class PinHasherInstrumentedTest {
 
     @Test
     fun hashPinIsDeterministicForSameInput() {
-        val salt = PinHasher.generateSalt()
-        val first = PinHasher.hashPin("123456", salt)
-        val second = PinHasher.hashPin("123456", salt)
+        val salt = Argon2TestEntry.generateSalt()
+        val first = Argon2TestEntry.hashPin("123456", salt)
+        val second = Argon2TestEntry.hashPin("123456", salt)
 
         assertEquals(HASH_LENGTH, first.size)
         assertArrayEquals(first, second)
@@ -76,38 +73,38 @@ class PinHasherInstrumentedTest {
 
     @Test
     fun hashPinDiffersForDifferentPins() {
-        val salt = PinHasher.generateSalt()
+        val salt = Argon2TestEntry.generateSalt()
 
-        assertFalse(PinHasher.hashPin("123456", salt).contentEquals(PinHasher.hashPin("654321", salt)))
+        assertFalse(Argon2TestEntry.hashPin("123456", salt).contentEquals(Argon2TestEntry.hashPin("654321", salt)))
     }
 
     @Test
     fun hashPinDiffersForDifferentSalts() {
-        val first = PinHasher.hashPin("123456", PinHasher.generateSalt())
-        val second = PinHasher.hashPin("123456", PinHasher.generateSalt())
+        val first = Argon2TestEntry.hashPin("123456", Argon2TestEntry.generateSalt())
+        val second = Argon2TestEntry.hashPin("123456", Argon2TestEntry.generateSalt())
 
         assertFalse(first.contentEquals(second))
     }
 
     @Test
     fun verifyPinAcceptsTheRightPin() {
-        val salt = PinHasher.generateSalt()
-        val hash = PinHasher.hashPin("123456", salt)
+        val salt = Argon2TestEntry.generateSalt()
+        val hash = Argon2TestEntry.hashPin("123456", salt)
 
-        assertTrue(PinHasher.verifyPin("123456", salt, hash))
+        assertTrue(Argon2TestEntry.verifyPin("123456", salt, hash))
     }
 
     @Test
     fun verifyPinRejectsAWrongPin() {
-        val salt = PinHasher.generateSalt()
-        val hash = PinHasher.hashPin("123456", salt)
+        val salt = Argon2TestEntry.generateSalt()
+        val hash = Argon2TestEntry.hashPin("123456", salt)
 
-        assertFalse(PinHasher.verifyPin("123457", salt, hash))
+        assertFalse(Argon2TestEntry.verifyPin("123457", salt, hash))
     }
 
     @Test
     fun hashPinMatchesTheKnownAnswer() {
-        val hash = PinHasher.hashPin(KNOWN_PIN, hexToBytes(KNOWN_SALT_HEX))
+        val hash = Argon2TestEntry.hashPin(KNOWN_PIN, hexToBytes(KNOWN_SALT_HEX))
 
         assertEquals(KNOWN_HASH_HEX, bytesToHex(hash))
     }
@@ -115,17 +112,17 @@ class PinHasherInstrumentedTest {
     @Test
     fun hashPinMatchesBouncyCastleArgon2id() {
         val pin = "Correct-Horse-9"
-        val salt = PinHasher.generateSalt()
+        val salt = Argon2TestEntry.generateSalt()
 
         assertEquals(SALT_LENGTH, salt.size)
-        assertEquals(bytesToHex(bouncyCastleArgon2id(pin, salt)), bytesToHex(PinHasher.hashPin(pin, salt)))
+        assertEquals(bytesToHex(bouncyCastleArgon2id(pin, salt)), bytesToHex(Argon2TestEntry.hashPin(pin, salt)))
     }
 
     @Test
     fun pinHashAndVaultVerifierTimingsOnThisDevice() {
-        val salt = PinHasher.generateSalt()
-        val pinMs = medianMillis { PinHasher.hashPin("123456", salt) }
-        val vaultMs = medianMillis { Argon2PassphraseHasher.hash("correct horse battery staple", salt) }
+        val salt = Argon2TestEntry.generateSalt()
+        val pinMs = medianMillis { Argon2TestEntry.hashPin("123456", salt) }
+        val vaultMs = medianMillis { Argon2TestEntry.vaultVerifier("correct horse battery staple", salt) }
 
         val status = Bundle().apply {
             putString("device", "${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT})")
@@ -143,7 +140,7 @@ class PinHasherInstrumentedTest {
     fun theCompiledCodeIsInUse() {
         assertEquals(
             listOf(PinHasher.COMPILED),
-            computedBy { PinHasher.hashPin(KNOWN_PIN, hexToBytes(KNOWN_SALT_HEX)) }
+            Argon2TestEntry.computedBy { Argon2TestEntry.hashPin(KNOWN_PIN, hexToBytes(KNOWN_SALT_HEX)) }
         )
     }
 
@@ -152,11 +149,11 @@ class PinHasherInstrumentedTest {
         for (vector in VECTORS) {
             val salt = hexToBytes(vector.saltHex)
             var hash = ByteArray(0)
-            val code = computedBy {
+            val code = Argon2TestEntry.computedBy {
                 hash = if (vector.isPin) {
-                    PinHasher.hashPin(vector.input, salt)
+                    Argon2TestEntry.hashPin(vector.input, salt)
                 } else {
-                    Argon2PassphraseHasher.hash(vector.input, salt)
+                    Argon2TestEntry.vaultVerifier(vector.input, salt)
                 }
             }
 
@@ -168,70 +165,64 @@ class PinHasherInstrumentedTest {
     @Test
     fun theCompiledCodeMatchesBouncyCastleForARandomSalt() {
         val pin = "Correct-Horse-9"
-        val salt = PinHasher.generateSalt()
+        val salt = Argon2TestEntry.generateSalt()
         var hash = ByteArray(0)
 
-        assertEquals(listOf(PinHasher.COMPILED), computedBy { hash = PinHasher.hashPin(pin, salt) })
+        assertEquals(listOf(PinHasher.COMPILED), Argon2TestEntry.computedBy { hash = Argon2TestEntry.hashPin(pin, salt) })
         assertEquals(bytesToHex(bouncyCastleArgon2id(pin, salt)), bytesToHex(hash))
     }
 
     @Test
     fun storedPinCheckAndVaultVerifierTimingsWithTheCompiledCode() {
-        val salt = PinHasher.generateSalt()
-        val pinMs = withPinManager { manager ->
-            manager.setSOPIN(null, KNOWN_PIN)
-            medianMillisOfTheCompiledCode {
-                assertTrue("the stored PIN was refused", runBlocking { manager.verifySOPIN(KNOWN_PIN) })
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        var pinMs = 0L
+        Argon2TestEntry.withStoredPin(instrumentation.targetContext.cacheDir, KNOWN_PIN) { check ->
+            pinMs = medianMillisOfTheCompiledCode {
+                assertTrue("the stored PIN was refused", check.test(KNOWN_PIN))
             }
+            assertFalse("a wrong PIN was accepted", check.test(WRONG_PIN))
         }
+        val vault = VECTORS.last()
+        val salt = hexToBytes(vault.saltHex)
+        val verifier = hexToBytes(vault.hashHex)
         val vaultMs = medianMillisOfTheCompiledCode {
-            Argon2PassphraseHasher.hash("correct horse battery staple", salt)
+            assertArrayEquals("the vault verifier", verifier, Argon2TestEntry.vaultVerifier(vault.input, salt))
         }
 
+        val targetApplies = InstrumentationRegistry.getArguments().getString(TARGET_ARGUMENT) == "true"
         val status = Bundle().apply {
             putString("device", "${Build.MANUFACTURER} ${Build.MODEL} (API ${Build.VERSION.SDK_INT})")
             putLong("pinCheckMs", pinMs)
             putLong("vaultVerifierMs", vaultMs)
+            putString(TARGET_ARGUMENT, targetApplies.toString())
         }
-        InstrumentationRegistry.getInstrumentation().sendStatus(0, status)
+        instrumentation.sendStatus(0, status)
         Log.i(TIMING_TAG, "device=${status.getString("device")} pinCheckMs=$pinMs vaultVerifierMs=$vaultMs")
 
-        assertTrue("the check of a stored PIN took $pinMs ms", pinMs in 0..COMPILED_TARGET_MS)
-        assertTrue("the vault verifier took $vaultMs ms", vaultMs in 0..COMPILED_TARGET_MS)
+        if (targetApplies) {
+            assertTrue("the check of a stored PIN took $pinMs ms", pinMs in 0..COMPILED_TARGET_MS)
+            assertTrue("the vault verifier took $vaultMs ms", vaultMs in 0..COMPILED_TARGET_MS)
+        }
     }
 
     /** One run in the middle is Bouncy Castle's: its time must not pass for the compiled code's. */
     @Test
     fun aTimedRunThatBouncyCastleComputedFailsTheTiming() {
-        val salt = PinHasher.generateSalt()
-        val present = PinHasher.generator
+        val salt = Argon2TestEntry.generateSalt()
         var run = 0
-        val failure = try {
-            assertThrows(AssertionError::class.java) {
-                medianMillisOfTheCompiledCode {
-                    run++
-                    PinHasher.generator = if (run == FORCED_RUN) PinHasher::generateWithBouncyCastle else present
-                    PinHasher.hashPin(KNOWN_PIN, salt)
+        val failure = assertThrows(AssertionError::class.java) {
+            medianMillisOfTheCompiledCode {
+                run++
+                if (run == FORCED_RUN) {
+                    Argon2TestEntry.withBouncyCastle { Argon2TestEntry.hashPin(KNOWN_PIN, salt) }
+                } else {
+                    Argon2TestEntry.hashPin(KNOWN_PIN, salt)
                 }
             }
-        } finally {
-            PinHasher.generator = present
         }
 
         assertEquals("the runs before the forced one passed", FORCED_RUN, run)
         assertTrue("${failure.message}", failure.message.orEmpty().contains(PinHasher.BOUNCY_CASTLE))
-    }
-
-    /** The names of the code that computed each derivation of [block], in order. */
-    private fun computedBy(block: () -> Unit): List<String> {
-        val names = CopyOnWriteArrayList<String>()
-        PinHasher.observer = { names.add(it) }
-        try {
-            block()
-        } finally {
-            PinHasher.observer = null
-        }
-        return names
     }
 
     /**
@@ -242,7 +233,7 @@ class PinHasherInstrumentedTest {
         run()
         val times = LongArray(TIMING_RUNS) {
             var millis = 0L
-            val code = computedBy {
+            val code = Argon2TestEntry.computedBy {
                 val start = SystemClock.elapsedRealtime()
                 run()
                 millis = SystemClock.elapsedRealtime() - start
@@ -252,22 +243,6 @@ class PinHasherInstrumentedTest {
         }
         times.sort()
         return times[TIMING_RUNS / 2]
-    }
-
-    /** A [PinManager] over a settings file of its own, which is deleted afterwards: the app's PINs stay as they are. */
-    private fun <T> withPinManager(block: suspend (PinManager) -> T): T {
-        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
-        val file = File.createTempFile("argon2-timing", ".preferences_pb", cache)
-        val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
-        try {
-            // DataStore reads an empty file as no settings.
-            val settings = PreferenceDataStoreFactory.create(scope = scope) { file }
-            val manager = PinManager(PinSettingsRepository(settings), { false })
-            return runBlocking { block(manager) }
-        } finally {
-            scope.cancel()
-            file.delete()
-        }
     }
 
     private fun medianMillis(derivation: () -> ByteArray): Long {
@@ -322,6 +297,7 @@ class PinHasherInstrumentedTest {
         const val SALT_LENGTH = 32
 
         const val KNOWN_PIN = "123456"
+        const val WRONG_PIN = "123457"
         const val KNOWN_SALT_HEX = "000102030405060708090a0b0c0d0e0f"
         const val KNOWN_HASH_HEX = "f3d65df8ca135f936c3005aa8adec6d002e3bf2cf01e98052ae00385630b94af"
 
@@ -330,6 +306,9 @@ class PinHasherInstrumentedTest {
 
         // A ceiling that only catches a broken derivation (e.g. a heap that thrashes), not a slow device.
         const val TIMING_CEILING_MS = 30_000L
+
+        // The instrumentation argument that `make argon2-timing` gives as "true": the target below then applies.
+        const val TARGET_ARGUMENT = "argon2Target"
 
         // The target for one check of a stored PIN and one vault verifier with the compiled code.
         const val COMPILED_TARGET_MS = 1_000L
