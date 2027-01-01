@@ -46,10 +46,8 @@ class DeviceTestStateGuardTest {
      * can only get shorter.
      */
     private val known = mapOf(
-        ("ui/CertificateActionLabelsTest.kt" to Rule.AUDIT_ROWS_BY_TIME) to 1,
         ("ui/FileOperationFlowTest.kt" to Rule.APP_KEYS_BY_PREFIX) to 1,
         ("ui/FileOperationFlowTest.kt" to Rule.AUDIT_ROWS_BY_TIME) to 1,
-        ("ui/VerifiedMediaViewerFlowTest.kt" to Rule.AUDIT_ROWS_BY_TIME) to 1,
     )
 
     @Test
