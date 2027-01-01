@@ -76,7 +76,8 @@ XNET_VERSION=0.65.0
 # (https://github.com/dsp-testing/codeql-cli-nightlies/releases). It is a
 # nightly build of the CodeQL project, because no CodeQL release reads the
 # app's Kotlin version yet. When a release does, this block,
-# scripts/ci-codeql-bundle.sh with its test and the workflow's step go.
+# scripts/ci-codeql-bundle.sh with its test, the workflow's step and its
+# Kotlin version limit go.
 CODEQL_BUNDLE_TAG=codeql-bundle-20261231
 CODEQL_BUNDLE_ARCHIVE=codeql-bundle-java-linux64.tar.zst
 CODEQL_BUNDLE_SHA256=c04fd829b3cfc5b82b2d8d32eb96d105559bc23d65f3c02a968dbbe4daa21281
