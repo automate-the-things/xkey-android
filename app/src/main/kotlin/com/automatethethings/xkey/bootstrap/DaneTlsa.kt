@@ -22,7 +22,6 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.security.MessageDigest
-import java.security.SecureRandom
 import java.security.cert.CertPathValidator
 import java.security.cert.CertificateFactory
 import java.security.cert.PKIXParameters
@@ -137,36 +136,7 @@ class DnsTlsaResolver internal constructor(
     companion object {
         private const val DEFAULT_DNS_PORT = 53
         private const val DOT_PORT = 853
-        private const val TYPE_TLSA = 52
-        private const val TYPE_CNAME = 5
-        private const val CLASS_IN = 1
-        private const val UDP_PAYLOAD_SIZE = 4096
-        private const val HEADER_SIZE = 12
-        private const val FLAG_QR = 0x8000
-        private const val FLAG_TC = 0x0200
-        private const val FLAG_AD = 0x0020
-
-        /** RFC 1035 2.3.4: a DNS name is at most 255 octets on the wire. */
-        private const val MAX_NAME_LENGTH = 255
-
-        /** Compression pointers per name; bounds the work a hostile message can force. */
-        private const val MAX_NAME_JUMPS = 16
-
-        /** Longest CNAME chain followed when resolving the TLSA owner name. */
-        private const val MAX_CNAME_DEPTH = 8
     }
-
-    /** A resource record located in a DNS message, with its RDATA left in place. */
-    private data class ResourceRecord(
-        val owner: String,
-        val type: Int,
-        val rrClass: Int,
-        val rdataStart: Int,
-        val rdLength: Int
-    )
-
-    /** The question section of a DNS message. */
-    private data class Question(val qname: String, val qtype: Int, val qclass: Int)
 
     /**
      * Looks up TLSA records for [hostname]:[port]. Throws [DaneTlsaException]
@@ -184,41 +154,15 @@ class DnsTlsaResolver internal constructor(
             exchangeTls(query)
         } else {
             val udpResponse = exchangeUdp(query)
-            if (udpResponse.size < HEADER_SIZE) throw DaneTlsaException("DNS response too short")
+            if (udpResponse.size < DnsMessage.HEADER_SIZE) throw DaneTlsaException("DNS response too short")
             // Retry over TCP when the response is truncated.
-            if ((readU16(udpResponse, 2) and FLAG_TC) != 0) exchangeTcp(query) else udpResponse
+            if (DnsMessage.isTruncated(udpResponse)) exchangeTcp(query) else udpResponse
         }
         return parseResponse(response, query)
     }
 
-    internal fun buildQuery(qname: String): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val id = SecureRandom().nextInt(0x10000)
-        writeU16(out, id)
-        writeU16(out, 0x0100)          // RD=1
-        writeU16(out, 1)               // QDCOUNT
-        writeU16(out, 0)               // ANCOUNT
-        writeU16(out, 0)               // NSCOUNT
-        writeU16(out, 1)               // ARCOUNT (EDNS0 OPT)
-        for (label in qname.trimEnd('.').split('.')) {
-            val bytes = label.toByteArray(Charsets.US_ASCII)
-            require(bytes.size in 1..63) { "invalid DNS label: $label" }
-            out.write(bytes.size)
-            out.write(bytes)
-        }
-        out.write(0)                   // root label
-        writeU16(out, TYPE_TLSA)
-        writeU16(out, CLASS_IN)
-        // EDNS0 OPT pseudo-record with the DO bit set.
-        out.write(0)                   // empty name
-        writeU16(out, 41)              // OPT
-        writeU16(out, UDP_PAYLOAD_SIZE)
-        out.write(0)                   // extended RCODE
-        out.write(0)                   // EDNS version
-        writeU16(out, 0x8000)          // DO bit
-        writeU16(out, 0)               // RDLEN
-        return out.toByteArray()
-    }
+    internal fun buildQuery(qname: String): ByteArray =
+        DnsMessage.query(qname, DnsRecordType.TLSA, dnssecOk = true, hideClientSubnet = false)
 
     /**
      * Sends [query] over UDP and returns the first datagram that actually came
@@ -235,7 +179,7 @@ class DnsTlsaResolver internal constructor(
             socket.send(DatagramPacket(query, query.size, address, serverPort))
 
             val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-            val buffer = ByteArray(UDP_PAYLOAD_SIZE)
+            val buffer = ByteArray(DnsMessage.UDP_PAYLOAD_SIZE)
             while (true) {
                 val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
                 if (remainingMs <= 0) throw DaneTlsaException("DNS query timed out")
@@ -316,165 +260,26 @@ class DnsTlsaResolver internal constructor(
      * never queried.
      */
     internal fun parseResponse(response: ByteArray, query: ByteArray): List<TlsaRecord> {
-        if (response.size < HEADER_SIZE) throw DaneTlsaException("DNS response too short")
-        if (readU16(response, 0) != readU16(query, 0)) {
-            throw DaneTlsaException("DNS response ID mismatch")
-        }
-        val flags = readU16(response, 2)
-        if ((flags and FLAG_QR) == 0) throw DaneTlsaException("DNS message is not a response")
-        val rcode = flags and 0x000F
-        if (rcode != 0) throw DaneTlsaException("DNS lookup failed: rcode $rcode")
-        if (requireDnssec && (flags and FLAG_AD) == 0) {
-            throw DaneTlsaException("DNSSEC validation required but AD flag not set")
-        }
-
-        if (readU16(response, 4) != 1) throw DaneTlsaException("DNS response must echo one question")
-        val asked = readQuestion(query)
-        if (readQuestion(response) != asked) {
-            throw DaneTlsaException("DNS response question does not match the query")
-        }
-
-        var offset = readName(response, HEADER_SIZE).second + 4
-        val answers = mutableListOf<ResourceRecord>()
-        repeat(readU16(response, 6)) {
-            val (owner, afterName) = readName(response, offset)
-            val rdLength = readU16(response, afterName + 8)
-            val rdataStart = afterName + 10
-            if (rdataStart + rdLength > response.size) {
-                throw DaneTlsaException("truncated DNS answer record")
+        try {
+            val message = DnsMessage.open(response, query)
+            if (message.rcode != 0) throw DaneTlsaException("DNS lookup failed: rcode ${message.rcode}")
+            if (requireDnssec && !message.isAuthenticated) {
+                throw DaneTlsaException("DNSSEC validation required but AD flag not set")
             }
-            answers.add(
-                ResourceRecord(
-                    owner = owner,
-                    type = readU16(response, afterName),
-                    rrClass = readU16(response, afterName + 2),
-                    rdataStart = rdataStart,
-                    rdLength = rdLength
-                )
-            )
-            offset = rdataStart + rdLength
-        }
-
-        val owners = resolveOwnerNames(response, answers, asked.qname)
-        val records = mutableListOf<TlsaRecord>()
-        for (answer in answers) {
-            if (answer.type != TYPE_TLSA) continue
-            if (answer.rrClass != CLASS_IN) {
-                throw DaneTlsaException("TLSA record has unexpected class ${answer.rrClass}")
-            }
-            if (answer.owner !in owners) {
-                throw DaneTlsaException("TLSA record owner '${answer.owner}' was not queried")
-            }
-            if (answer.rdLength < 3) throw DaneTlsaException("malformed TLSA record")
-            records.add(
+            val records = message.records(DnsRecordType.TLSA).map { rdata ->
+                if (rdata.size < 3) throw DaneTlsaException("malformed TLSA record")
                 TlsaRecord(
-                    usage = response[answer.rdataStart].toInt() and 0xFF,
-                    selector = response[answer.rdataStart + 1].toInt() and 0xFF,
-                    matchingType = response[answer.rdataStart + 2].toInt() and 0xFF,
-                    certData = response.copyOfRange(
-                        answer.rdataStart + 3,
-                        answer.rdataStart + answer.rdLength
-                    )
+                    usage = rdata[0].toInt() and 0xFF,
+                    selector = rdata[1].toInt() and 0xFF,
+                    matchingType = rdata[2].toInt() and 0xFF,
+                    certData = rdata.copyOfRange(3, rdata.size)
                 )
-            )
-        }
-        if (records.isEmpty()) throw DaneTlsaException("no TLSA records for query")
-        return records
-    }
-
-    /**
-     * Returns the owner names a TLSA record may legitimately carry: the queried
-     * name plus any canonical name reachable from it through CNAMEs in the same
-     * answer section (RFC 1034 Section 3.6.2). The chain is depth-limited.
-     */
-    private fun resolveOwnerNames(
-        response: ByteArray,
-        answers: List<ResourceRecord>,
-        qname: String
-    ): Set<String> {
-        val owners = linkedSetOf(qname)
-        var depth = 0
-        var extended = true
-        while (extended && depth++ < MAX_CNAME_DEPTH) {
-            extended = false
-            for (answer in answers) {
-                if (answer.type != TYPE_CNAME || answer.rrClass != CLASS_IN) continue
-                if (answer.owner !in owners) continue
-                if (owners.add(readName(response, answer.rdataStart).first)) extended = true
             }
+            if (records.isEmpty()) throw DaneTlsaException("no TLSA records for query")
+            return records
+        } catch (e: DnsMessageException) {
+            throw DaneTlsaException(e.message ?: "malformed DNS message", e)
         }
-        return owners
-    }
-
-    private fun readQuestion(message: ByteArray): Question {
-        val (qname, afterName) = readName(message, HEADER_SIZE)
-        return Question(qname, readU16(message, afterName), readU16(message, afterName + 2))
-    }
-
-    /**
-     * Reads the DNS name starting at [start], following compression pointers
-     * (RFC 1035 Section 4.1.4), and returns the lowercased dotted name together
-     * with the offset just past the name in the enclosing record. Every offset
-     * is bounds-checked, pointers must point strictly backwards (which makes a
-     * pointer loop impossible), the number of jumps is capped, and the decoded
-     * name may not exceed the protocol's 255-octet limit.
-     */
-    private fun readName(data: ByteArray, start: Int): Pair<String, Int> {
-        val name = StringBuilder()
-        var offset = start
-        var next = -1
-        var jumps = 0
-        var encodedLength = 0
-        while (true) {
-            if (offset < 0 || offset >= data.size) {
-                throw DaneTlsaException("malformed DNS name: offset out of bounds")
-            }
-            val label = data[offset].toInt() and 0xFF
-            when {
-                (label and 0xC0) == 0xC0 -> {
-                    if (offset + 1 >= data.size) {
-                        throw DaneTlsaException("malformed DNS name: truncated compression pointer")
-                    }
-                    val target = ((label and 0x3F) shl 8) or (data[offset + 1].toInt() and 0xFF)
-                    if (target >= offset) {
-                        throw DaneTlsaException("malformed DNS name: non-backward compression pointer")
-                    }
-                    if (++jumps > MAX_NAME_JUMPS) {
-                        throw DaneTlsaException("malformed DNS name: too many compression pointers")
-                    }
-                    if (next < 0) next = offset + 2
-                    offset = target
-                }
-                (label and 0xC0) != 0 ->
-                    throw DaneTlsaException("malformed DNS name: reserved label type")
-                label == 0 -> return Pair(name.toString(), if (next < 0) offset + 1 else next)
-                else -> {
-                    val labelEnd = offset + 1 + label
-                    if (labelEnd > data.size) {
-                        throw DaneTlsaException("malformed DNS name: label out of bounds")
-                    }
-                    encodedLength += label + 1
-                    if (encodedLength > MAX_NAME_LENGTH) {
-                        throw DaneTlsaException("malformed DNS name: exceeds $MAX_NAME_LENGTH octets")
-                    }
-                    name.append(String(data, offset + 1, label, Charsets.US_ASCII).lowercase())
-                    name.append('.')
-                    offset = labelEnd
-                }
-            }
-        }
-    }
-
-    private fun writeU16(out: java.io.ByteArrayOutputStream, value: Int) {
-        out.write((value shr 8) and 0xFF)
-        out.write(value and 0xFF)
-    }
-
-    private fun readU16(data: ByteArray, offset: Int): Int {
-        if (offset < 0 || offset + 1 >= data.size) {
-            throw DaneTlsaException("truncated DNS message")
-        }
-        return ((data[offset].toInt() and 0xFF) shl 8) or (data[offset + 1].toInt() and 0xFF)
     }
 }
 
