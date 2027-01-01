@@ -130,8 +130,8 @@ class XKeyTestRunner : AndroidJUnitRunner() {
 
     /**
      * Opens the app's lock before each activity of the app process is created
-     * and again when it starts (the only hook below API 29, and after an idle
-     * check that may have locked), while [keepAppUnlocked] is set. Test side
+     * and again when it starts (after an idle check that
+     * may have locked), while [keepAppUnlocked] is set. Test side
      * only: the app has no switch that skips its lock.
      */
     private object KeepAppUnlocked : Application.ActivityLifecycleCallbacks {

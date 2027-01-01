@@ -271,9 +271,7 @@ class MainActivityFlowTest {
      */
     @Test
     fun deviceInformationCard_reportsCapabilitiesThisDeviceActuallyHas() {
-        val hasStrongBox = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
-        val hasTee = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+        val hasStrongBox = context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
         val hasBiometric = BiometricManager.from(context).canAuthenticate(
             BiometricManager.Authenticators.BIOMETRIC_STRONG
         ) == BiometricManager.BIOMETRIC_SUCCESS
@@ -281,7 +279,7 @@ class MainActivityFlowTest {
         val scenario = ActivityScenario.launch(MainActivity::class.java)
 
         assertTextEventually(scenario, R.id.textStrongBoxInfo, availability(hasStrongBox))
-        assertTextEventually(scenario, R.id.textTeeInfo, availability(hasTee))
+        assertTextEventually(scenario, R.id.textTeeInfo, availability(true))
         assertTextEventually(scenario, R.id.textBiometricsInfo, availability(hasBiometric))
     }
 
