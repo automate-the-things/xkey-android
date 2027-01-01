@@ -92,7 +92,7 @@ Every issuance path (`issueCertificate`, `issueIDevIDCertificate`, `signCSR`,
 ## Profiles
 
 `CertificateProfile` (`ca/CertificateProfile.kt`) sets key usage, extended key
-usage and default validity.
+usage, certificate policies and default validity.
 
 | Profile | `profileName` | Default validity (days) |
 |---------|---------------|-------------------------|
@@ -104,6 +104,15 @@ usage and default validity.
 | `OCSPResponder` | `ocsp-responder` | 90 |
 | `Timestamping` | `timestamping` | 365 |
 | `SubordinateCA` | `subordinate-ca` | 1825 |
+| `TcgIAK` | `idevid` | 365 |
+| `TcgIDevID` | `idevid` | 365 |
+
+`TcgIAK` and `TcgIDevID` are the two certificates of a desktop's TPM. Only the
+enrollment ceremony issues them: each needs the name of a verified TPM, so
+neither can be asked for by name, and `idevid` names the certificate screen's
+`IDevID` profile. They are also the only profiles that set certificate policies
+and a hardwareModuleName and permanentIdentifier in the subjectAltName (see
+[the issued certificates](../trusted-computing-enrollment/architecture.md#the-issued-certificates)).
 
 No certificate outlives the CA certificate that signs it (see
 [engineering.md](engineering.md#certificate-validity)).
