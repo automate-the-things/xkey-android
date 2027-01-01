@@ -143,6 +143,7 @@ internal fun mediaSigningStatus(
  */
 class SettingsActivity : AppCompatActivity() {
 
+    private val messages = HeldMessages()
     private lateinit var binding: ActivitySettingsBinding
     private lateinit var settingsRepository: BiometricSettingsRepository
     private lateinit var credentialProviderSettingsRepository: CredentialProviderSettingsRepository
@@ -391,7 +392,7 @@ class SettingsActivity : AppCompatActivity() {
         buildConnectivitySection(rootLinearLayout)
         buildPinManagementSection(rootLinearLayout)
         buildAppLockSection(rootLinearLayout)
-        buildEnterprisePolicySection(rootLinearLayout)
+        buildEnterprisePolicySection(rootLinearLayout, messages)
     }
 
     /** Removes [view] from its parent, if it still has one. */
@@ -1213,11 +1214,11 @@ class SettingsActivity : AppCompatActivity() {
                     try {
                         val settings = bootstrapSettingsRepository.getSettings()
                         if (!settings.hasConfiguredMethod()) {
-                            Snackbar.make(
+                            messages.show(Snackbar.make(
                                 card,
                                 "No bootstrap methods configured. Enable at least one method above.",
                                 Snackbar.LENGTH_LONG
-                            ).show()
+                            ))
                             return@launch
                         }
 
@@ -1234,34 +1235,34 @@ class SettingsActivity : AppCompatActivity() {
                             successSuffix = " via ${result.method.displayName}"
                         )
 
-                        Snackbar.make(
+                        messages.show(Snackbar.make(
                             card,
                             message,
                             Snackbar.LENGTH_LONG
-                        ).show()
+                        ))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: NoMethodsConfiguredException) {
-                        Snackbar.make(
+                        messages.show(Snackbar.make(
                             card,
                             "No bootstrap methods configured. Enable at least one method above.",
                             Snackbar.LENGTH_LONG
-                        ).show()
+                        ))
                     } catch (e: BootstrapFailedException) {
                         val methodErrors = e.attempts.joinToString("\n") {
                             "${it.method.displayName}: ${it.error.message}"
                         }
-                        Snackbar.make(
+                        messages.show(Snackbar.make(
                             card,
                             "Bootstrap failed: $methodErrors",
                             Snackbar.LENGTH_LONG
-                        ).show()
+                        ))
                     } catch (e: Exception) {
-                        Snackbar.make(
+                        messages.show(Snackbar.make(
                             card,
                             "Bootstrap failed: ${e.message}",
                             Snackbar.LENGTH_LONG
-                        ).show()
+                        ))
                     } finally {
                         bootstrapProgress.visibility = View.GONE
                         isEnabled = true
@@ -1432,7 +1433,7 @@ class SettingsActivity : AppCompatActivity() {
         button.setOnClickListener {
             val url = editTextCAUrl?.text?.toString()?.trim() ?: ""
             if (url.isBlank()) {
-                Snackbar.make(card, "Please enter a CA server URL", Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(card, "Please enter a CA server URL", Snackbar.LENGTH_SHORT))
                 return@setOnClickListener
             }
 
@@ -1442,7 +1443,7 @@ class SettingsActivity : AppCompatActivity() {
                 try {
                     val settings = bootstrapSettingsRepository.deriveSettingsFromUrl(url)
                     if (settings == null) {
-                        Snackbar.make(card, getString(R.string.bootstrap_ca_url_refused), Snackbar.LENGTH_LONG).show()
+                        messages.show(Snackbar.make(card, getString(R.string.bootstrap_ca_url_refused), Snackbar.LENGTH_LONG))
                         return@launch
                     }
                     trustedComputingSettingsRepository.updateXkmsEndpoint(url)
@@ -1460,11 +1461,11 @@ class SettingsActivity : AppCompatActivity() {
                         successSuffix = " via ${result.method.displayName}"
                     )
 
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         card,
                         message,
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    ))
 
                 } catch (e: CancellationException) {
                     throw e
@@ -1485,7 +1486,7 @@ class SettingsActivity : AppCompatActivity() {
                         .setPositiveButton("OK", null)
                         .showCounted()
                 } catch (e: Exception) {
-                    Snackbar.make(card, "Failed: ${e.message}", Snackbar.LENGTH_LONG).show()
+                    messages.show(Snackbar.make(card, "Failed: ${e.message}", Snackbar.LENGTH_LONG))
                 } finally {
                     button.isEnabled = true
                 }
@@ -2668,14 +2669,16 @@ class SettingsActivity : AppCompatActivity() {
             when (result) {
                 is CAInitResult.Success -> {
                     importCACertToTrustStore(androidCA.getRootCertificate(), "xKey Root CA")
-                    Snackbar.make(binding.root, getString(R.string.ca_generated_success), Snackbar.LENGTH_SHORT).show()
+                    messages.show(Snackbar.make(binding.root, getString(R.string.ca_generated_success), Snackbar.LENGTH_SHORT))
                     updateCAStatus()
                 }
                 is CAInitResult.AlreadyInitialized -> {
                     updateCAStatus()
                 }
                 is CAInitResult.Error -> {
-                    Snackbar.make(binding.root, getString(R.string.ca_generated_error, result.message), Snackbar.LENGTH_LONG).show()
+                    messages.show(
+                        Snackbar.make(binding.root, getString(R.string.ca_generated_error, result.message), Snackbar.LENGTH_LONG)
+                    )
                     buttonGenerateRoot?.isEnabled = true
                     buttonGenerateRoot?.text = getString(R.string.ca_generate_root)
                 }
@@ -2685,7 +2688,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun onGenerateIntermediateCA() {
         if (!androidCA.isRootCAGenerated()) {
-            Snackbar.make(binding.root, getString(R.string.ca_root_required), Snackbar.LENGTH_SHORT).show()
+            messages.show(Snackbar.make(binding.root, getString(R.string.ca_root_required), Snackbar.LENGTH_SHORT))
             return
         }
 
@@ -2700,14 +2703,16 @@ class SettingsActivity : AppCompatActivity() {
             when (result) {
                 is CAInitResult.Success -> {
                     importCACertToTrustStore(androidCA.getIntermediateCertificate(), "xKey Intermediate CA")
-                    Snackbar.make(binding.root, getString(R.string.ca_generated_success), Snackbar.LENGTH_SHORT).show()
+                    messages.show(Snackbar.make(binding.root, getString(R.string.ca_generated_success), Snackbar.LENGTH_SHORT))
                     updateCAStatus()
                 }
                 is CAInitResult.AlreadyInitialized -> {
                     updateCAStatus()
                 }
                 is CAInitResult.Error -> {
-                    Snackbar.make(binding.root, getString(R.string.ca_generated_error, result.message), Snackbar.LENGTH_LONG).show()
+                    messages.show(
+                        Snackbar.make(binding.root, getString(R.string.ca_generated_error, result.message), Snackbar.LENGTH_LONG)
+                    )
                     buttonGenerateIntermediate?.isEnabled = true
                     buttonGenerateIntermediate?.text = getString(R.string.ca_generate_intermediate)
                 }
@@ -2731,7 +2736,7 @@ class SettingsActivity : AppCompatActivity() {
                     }
                     updateCAStatus()
                     val message = if (reset) "CA reset complete" else getString(R.string.ca_reset_failed)
-                    Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG).show()
+                    messages.show(Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG))
                 }
             }
             .showCounted()
@@ -2824,7 +2829,7 @@ class SettingsActivity : AppCompatActivity() {
             )
             // A refused key writes nothing; the typed text stays so the user can correct it.
             if (!saved) {
-                Snackbar.make(binding.root, getString(R.string.bootstrap_noise_key_refused), Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(binding.root, getString(R.string.bootstrap_noise_key_refused), Snackbar.LENGTH_LONG))
             }
         }
     }
@@ -2837,7 +2842,7 @@ class SettingsActivity : AppCompatActivity() {
             )
             // A refused pin writes nothing; the typed text stays so the user can correct it.
             if (!saved) {
-                Snackbar.make(binding.root, getString(R.string.bootstrap_spki_pin_refused), Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(binding.root, getString(R.string.bootstrap_spki_pin_refused), Snackbar.LENGTH_LONG))
             }
         }
     }

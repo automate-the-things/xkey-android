@@ -522,11 +522,11 @@ class PasskeysActivity : AppCompatActivity() {
                         messages.show(Snackbar.make(rootLayout, R.string.passkey_deleted_entry_left, Snackbar.LENGTH_LONG))
                         return@launch
                     }
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         R.string.passkey_deleted,
                         Snackbar.LENGTH_SHORT
-                    ).show()
+                    ))
                 }
             }
             .setNegativeButton(R.string.button_cancel, null)
