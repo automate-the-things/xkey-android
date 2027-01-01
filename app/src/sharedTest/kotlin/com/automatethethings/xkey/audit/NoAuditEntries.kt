@@ -16,6 +16,7 @@
 package com.automatethethings.xkey.audit
 
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.ContinuationInterceptor
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -35,7 +36,7 @@ import org.junit.rules.ExternalResource
  *
  * It fits a test that calls a repository from its own thread, as in `runBlocking`.
  */
-internal class NoAuditEntries(
+class NoAuditEntries(
     private val logScope: AtomicReference<CoroutineScope?> = scopeOfTheLog()
 ) : ExternalResource() {
 
@@ -45,7 +46,7 @@ internal class NoAuditEntries(
     override fun before() {
         // A log that was not started drops every entry by itself.
         val scope = logScope.get() ?: return
-        val dispatcher = checkNotNull(scope.coroutineContext[CoroutineDispatcher]) { "the audit log has no dispatcher" }
+        val dispatcher = scope.coroutineContext[ContinuationInterceptor] as CoroutineDispatcher
         original = scope
         silent = CoroutineScope(scope.coroutineContext + NothingFrom(Thread.currentThread(), dispatcher))
         logScope.set(silent)
