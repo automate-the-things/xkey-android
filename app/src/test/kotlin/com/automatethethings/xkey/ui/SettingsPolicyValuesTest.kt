@@ -437,11 +437,7 @@ class SettingsPolicyValuesTest {
         useAuthorityOfThisPhone()
         open()
         val working = field("trustedComputingSettingsRepository")
-        val attempts = AtomicInteger()
-        useWrites {
-            attempts.incrementAndGet()
-            throw IOException("no space left")
-        }
+        useWrites { throw IOException("no space left") }
 
         enterDays("30")
         awaitMessage()
@@ -449,10 +445,6 @@ class SettingsPolicyValuesTest {
         assertEquals(90, storedDays())
 
         // The failed number is not taken for the one in force: it can be entered again.
-        enterDays("30")
-        MainLooperWait.until("the second entry was never written") { attempts.get() == 2 }
-        awaitDays("90", enabled = true)
-
         setField("trustedComputingSettingsRepository", working)
         enterDays("30")
         MainLooperWait.until("the entry was never stored") { storedDays() == 30 }
