@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // The plugins' classpath: raise jars AGP 9.5.1 pulls in that trivy flags to
 // their fixed releases. A constraint only lifts a module already in the graph.
 buildscript {

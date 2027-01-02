@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Boots an emulator, installs the debug APK, starts the TCP HSM server on :8444, forwards it and runs the go-xkey e2eprobe. Usage: scripts/dev-interactive.sh [--no-emulator] [--no-e2e] [--avd NAME]
-# Copyright (c) 2025 Jeremy Hahn / Automate The Things, LLC. AGPL-3.0 or commercial.
+# Copyright (c) 2025 Jeremy Hahn / Automate The Things, LLC. AGPL-3.0-only (version 3 only) or commercial.
 
 set -euo pipefail
 

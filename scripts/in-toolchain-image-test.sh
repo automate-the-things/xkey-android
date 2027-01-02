@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Test that scripts/in-toolchain-image.sh starts every container under CI_CGROUP_PARENT (default ci.slice;
 # empty passes no --cgroup-parent, a bad name is refused) and asks for at most IN_IMAGE_MAX_CPUS (default 8)
 # CPUs. A fake docker first on PATH records its arguments; no real docker, network or image is needed.

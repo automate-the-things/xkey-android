@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5220-tests.py -- the regression tests for code-review.yml
 v5.22.0 and code-review-claude.yml v1.3.7: a second round is scoped.
 

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 package com.automatethethings.xkey.ui
 
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.p256

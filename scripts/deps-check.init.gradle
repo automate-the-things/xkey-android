@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Applies gradle-versions-plugin for `make deps-check`; deps-check.sh verifies the jar's pinned SHA-256 first.
 initscript {
     repositories {

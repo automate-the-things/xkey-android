@@ -1,4 +1,5 @@
 # automerge v13.8: restarts a pull_request CI run that ci.yml's preflight held
+# SPDX-License-Identifier: AGPL-3.0-only
 # (ci-template v1.67 and later) once the hold has cleared. That is its only
 # job. It merges nothing: on GitHub the Main ruleset and GitHub's squash
 # auto-merge merge a PR (sdlc.md §3). The file name and the workflow name

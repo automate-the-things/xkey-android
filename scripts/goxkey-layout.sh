@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Checks that the desktop checkout the developer scripts build the conformance probe from ($GOXKEY_DIR) has the go-xkey layout they use: go.mod, cmd/e2eprobe and cmd/xkey at its root. Exits 1 naming the first missing path. Usage: scripts/goxkey-layout.sh <desktop-xkey-dir>
-# Copyright (c) 2025 Jeremy Hahn / Automate The Things, LLC. AGPL-3.0 or commercial.
+# Copyright (c) 2025 Jeremy Hahn / Automate The Things, LLC. AGPL-3.0-only (version 3 only) or commercial.
 
 set -euo pipefail
 

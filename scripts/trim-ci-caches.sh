@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Remove the largest unused CI cache volume while the total exceeds <max-gib> (default 32). Usage: scripts/trim-ci-caches.sh <prefix> <image> [max-gib]
 set -u
 

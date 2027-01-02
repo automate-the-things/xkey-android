@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for code-review v5.18.0 (review only what is
 ready) and code-review-on-ci.yml v1.1.0.
 

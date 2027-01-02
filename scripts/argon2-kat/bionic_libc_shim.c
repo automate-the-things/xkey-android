@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 /* A stand-in for Android's libc.so so that an unmodified NDK-built x86_64
  * shared library can be loaded by a glibc JVM. It exports, under the bionic
  * symbol version LIBC, exactly the libc symbols the Signal libargon2.so

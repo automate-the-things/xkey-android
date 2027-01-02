@@ -1,4 +1,5 @@
 # code-review-claude-template: v1.3.16 -- Claude reviews a pull request when the review route chooses Claude, or while Codex is unavailable
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # code-review.yml starts it with workflow_dispatch (inputs pr and head). It
 # trusts neither input: the wait job reads the pull request, the marker, CI

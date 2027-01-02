@@ -39,6 +39,7 @@ lane-records/
 scheduled_tasks.lock
 
 # Generated
+__pycache__/
 *.apk
 *.ap_
 *.aab

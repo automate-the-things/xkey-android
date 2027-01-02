@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # shellcheck shell=sh disable=SC2034  # sourced: every name is read by its caller
 # Every tool version and download SHA-256, as plain KEY=value lines read by the Dockerfile, the Makefile and install-trivy.sh.
 

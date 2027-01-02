@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5144-tests.py -- the regression tests for code-review.yml
 v5.14.4: reviews are never parked, and a
 Dependabot dependency update needs no Codex round.

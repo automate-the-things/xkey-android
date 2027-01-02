@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Behavioural tests of ci-template v1.67's held pull request runs, as
 narrowed by v1.69 (HOLD_LABELS is needs-owner only) and v1.70 (a held gate
 passes only under the merge queue), and of automerge v13.7 and v13.8's restart.

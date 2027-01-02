@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Shows on an emulator that a run of the device tests leaves the settings of the
 # app alone, also when it is killed. Usage: ./scripts/settings-isolation-test.sh <emulator serial>
 #

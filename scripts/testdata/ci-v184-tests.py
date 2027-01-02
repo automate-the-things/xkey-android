@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ci.yml v1.84.0: the CODE_PATTERN scope, and ci:full keeping the path scopes
 under the merge queue.
 

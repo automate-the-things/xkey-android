@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ci-template v1.81.1 (Tenant Agent order 2026-12-04 19:35Z): no label
 trigger, and a literal CI Gate name.
 

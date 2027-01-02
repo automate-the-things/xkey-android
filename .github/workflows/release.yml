@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Release (#647): build, sign and publish one alpha pre-release for a v*-alpha
 # tag. It starts on a push of such a tag, or from release-on-push.yml, which
 # tags each green push to main and dispatches this workflow with --ref <tag>.

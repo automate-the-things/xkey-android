@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests scripts/ci-verify-signatures.sh against offline git fixtures; no head file may run. SCRIPT=<path> tests another copy.
 set -euo pipefail
 

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ci.yml v1.85.0 and ci-image-cache.sh v6: an image is built at most once per
 run, and normally not at all (adapted to xkey-android).
 

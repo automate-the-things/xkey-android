@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Part B of the TLS proof (tlsproof/README.md): the phone on the cable against
 # the openssl command line of this computer.
 #

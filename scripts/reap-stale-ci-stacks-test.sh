@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests reap-stale-ci-stacks.sh's image and lease rules against a stubbed docker. `make reaper-test`.
 set -euo pipefail
 

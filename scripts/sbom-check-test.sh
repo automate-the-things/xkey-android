@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests scripts/sbom-check.sh against a small SBOM and broken copies of it, so
 # it runs offline and without Gradle. `make sbom-check-test`.
 set -euo pipefail

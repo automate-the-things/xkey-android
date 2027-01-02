@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests scripts/licence-check.sh, and scripts/notices.sh whose file it reads, with
 # small SBOMs and allowlists, so it runs offline and without Gradle (needs bash,
 # jq and the JDK's jar). It runs copies of the scripts beside a copy of
@@ -59,10 +60,13 @@ expect_notices() {
 	fi
 }
 
+# The SBOM's own component, as the release SBOM names it.
+OWN='{"component": {"type": "application", "name": "xkey-android", "licenses": [{"license": {"id": "AGPL-3.0-only"}}]}}'
+
 # sbom licenses: an SBOM of one MIT dependency and com.example:lib 1.0 with
 # these licences.
 sbom() {
-	jq -n --argjson licenses "$1" '{bomFormat: "CycloneDX", components: [
+	jq -n --argjson own "${OWN}" --argjson licenses "$1" '{bomFormat: "CycloneDX", metadata: $own, components: [
 		{group: "com.example", name: "first", version: "2.0", licenses: [{license: {id: "MIT"}}]},
 		{group: "com.example", name: "lib", version: "1.0", licenses: $licenses}]}' > "${SBOM}"
 }
@@ -137,7 +141,7 @@ refused "build-only, but shipped" "${OTHER}" "Example Licence 1.0 (build-only, b
 # named who licence: an SBOM of the dependency group:name 1.0 under a licence
 # that has a name and no SPDX id.
 named() {
-	jq -n --arg who "$1" --arg licence "$2" '($who | split(":")) as [$group, $name] | {bomFormat: "CycloneDX",
+	jq -n --argjson own "${OWN}" --arg who "$1" --arg licence "$2" '($who | split(":")) as [$group, $name] | {bomFormat: "CycloneDX", metadata: $own,
 		components: [{$group, $name, version: "1.0", licenses: [{license: {name: $licence}}]}]}' > "${SBOM}"
 }
 
@@ -161,13 +165,29 @@ expect "Bouncy Castle library, other licence" 1 "org.bouncycastle:bcprov-jdk18on
 # The project's own list: it covers the three, and an SBOM fails with the name of
 # the one library it does not cover.
 cp "${SCRIPT_DIR}/../docs/licence-allowlist" "${LIST}"
-jq -n --arg licence "${BC}" '{bomFormat: "CycloneDX", components: [("bcprov", "bcpkix", "bcutil")
+jq -n --argjson own "${OWN}" --arg licence "${BC}" '{bomFormat: "CycloneDX", metadata: $own, components: [("bcprov", "bcpkix", "bcutil")
 	| {group: "org.bouncycastle", name: "\(.)-jdk18on", version: "1.0", licenses: [{license: {name: $licence}}]}]}' > "${SBOM}"
 expect "project list, Bouncy Castle" 0 "every dependency's licence is covered"
 jq '.components += [{group: "com.google.mlkit", name: "barcode-scanning", version: "17.3.0",
 	licenses: [{license: {name: "ML Kit Terms of Service"}}]}]' "${SBOM}" > "${TMP}/added.json" && mv "${TMP}/added.json" "${SBOM}"
 expect "project list, a library it does not cover" 1 \
 	"licence-check: ${SBOM}: com.google.mlkit:barcode-scanning 17.3.0: ML Kit Terms of Service (not on the list)"
+
+# The app's own licence: exactly AGPL-3.0-only, also when the list covers the other.
+list
+sbom '[{"license": {"id": "MIT"}}]'
+expect "own_licence_in_the_sbom" 0 "every dependency's licence is covered"
+for licenses in '[{"license": {"id": "AGPL-3.0-or-later"}}]' '[{"license": {"id": "MIT"}}]' '[]' 'null' \
+	'[{"license": {"name": "AGPL-3.0-only"}}]' '[{"expression": "AGPL-3.0-only OR MIT"}]' \
+	'[{"license": {"id": "AGPL-3.0-only"}}, {"license": {"id": "MIT"}}]'; do
+	sbom '[{"license": {"id": "MIT"}}]'
+	jq --argjson licenses "${licenses}" '.metadata.component.licenses = $licenses' "${SBOM}" > "${TMP}/own.json" && mv "${TMP}/own.json" "${SBOM}"
+	expect "own_licence_in_the_sbom: ${licenses}" 1 "${SBOM}: the licence of its own component is "
+done
+for metadata in null '{}' '{"component": []}'; do
+	jq --argjson metadata "${metadata}" '.metadata = $metadata' "${SBOM}" > "${TMP}/own.json" && mv "${TMP}/own.json" "${SBOM}"
+	expect "own_licence_in_the_sbom: metadata ${metadata}" 1 "its own component"
+done
 
 # Every uncovered dependency is named, a nested one too.
 list

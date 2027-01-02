@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # ci-image-cache.sh v8 (ci-template v1.85.3, adapted to this Android
 # repository): `save` runs scripts/ci-image-history.sh (v2) on the image
 # before it writes the hand-off file, as publish does before every push: a

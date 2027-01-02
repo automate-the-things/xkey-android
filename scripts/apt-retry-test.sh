@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Checks every apt-get stage has Acquire::Retries and that apt recovers from transient 500s against a stub mirror. `make apt-retry-test`.
 set -uo pipefail
 

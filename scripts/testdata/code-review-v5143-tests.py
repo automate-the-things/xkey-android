@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5143-tests.py -- the regression tests for code-review.yml
 v5.14.3 (Codex round 2 on go-trusted-platform 2585): a requested review whose folded job was
 cancelled before its guard started is a failed attempt, not nothing.

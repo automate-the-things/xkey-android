@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5141-tests.py -- the regression tests for code-review.yml
 v5.14.1 ("Require merge queue" on every main
 ruleset): the step `Re-arm auto-merge on the approved head` works with and

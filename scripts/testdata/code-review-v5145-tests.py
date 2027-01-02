@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5145-tests.py -- the regression tests for code-review.yml
 v5.14.5: five review rounds, no
 `needs-coordinator`, and a gate that names the true cause of no approval.

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Offline regression tests for the release, release-on-push and toolchain publish workflows."""
 
 import base64

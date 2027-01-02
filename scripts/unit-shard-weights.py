@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """Measured weights for the JVM unit suite's shards.
 
 app/build.gradle.kts splits testDebugUnitTest with -PtestShards=<n>

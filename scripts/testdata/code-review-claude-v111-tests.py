@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-claude-template v1.1.1:
 every run block is shellcheck clean.
 

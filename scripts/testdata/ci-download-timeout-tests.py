@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for ci-template v1.86.2 and v1.86.3: artifact downloads time out and
 are retried once.
 

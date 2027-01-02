@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review.yml v5.21.0 and code-review-claude.yml v1.3.6: the review guards
 (code only).
 
