@@ -23,8 +23,7 @@ SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(dirname -- "${SCRIPT_DIR}")
 WORK=$(mktemp -d)
 export WORK
-# shellcheck disable=SC2064  # expand WORK now
-trap "rm -rf '${WORK}'" EXIT INT TERM
+trap 'rm -rf "${WORK:?}"' EXIT INT TERM
 
 fail() { echo "notices: $1" >&2; exit 1; }
 
@@ -184,6 +183,13 @@ while IFS=$'\x1f' read -r name version address _ licences; do
 	else
 		echo '- The files published for this part hold no copyright line. The address above leads to its project and authors.'
 	fi
+	# Two icons of the app have the drawing of an icon of a part.
+	case ${name} in
+	androidx.media3:media3-ui) icon=(ic_chevron_right exo_ic_chevron_right) ;;
+	com.google.android.material:material) icon=(ic_check_circle ic_mtrl_checked_circle) ;;
+	*) icon=() ;;
+	esac
+	[ "${#icon[@]}" -eq 0 ] || printf -- '- The icon %s of the app has the drawing of %s in this part.\n' "${icon[@]}"
 	for file in "${notices[@]}"; do
 		shown=${file##*/}
 		printf -- '- Notice file: %s\n' "${shown//%//}"

@@ -870,6 +870,7 @@ release. Do not edit it by hand.
 - Copyright 2021 The Android Open Source Project
 - Copyright 2025 The Android Open Source Project
 - Copyright 2026 The Android Open Source Project
+- The icon ic_chevron_right of the app has the drawing of exo_ic_chevron_right in this part.
 
 ## androidx.navigationevent:navigationevent 1.0.0
 
@@ -1136,6 +1137,7 @@ release. Do not edit it by hand.
 - Copyright 2024 The Android Open Source Project
 - Copyright 2025 The Android Open Source Project
 - Copyright 2026 The Android Open Source Project
+- The icon ic_check_circle of the app has the drawing of ic_mtrl_checked_circle in this part.
 
 ## com.google.auto.value:auto-value-annotations 1.6.3
 
