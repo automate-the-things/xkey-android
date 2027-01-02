@@ -26,10 +26,11 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.NoAuditEntries
 import com.automatethethings.xkey.credential.handler.GetCredentialHandler
 import com.automatethethings.xkey.crypto.BiometricHelper
 import com.automatethethings.xkey.crypto.KeystoreManager
-import com.automatethethings.xkey.settings.BiometricSettingsRepository
+import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.dao.KeyDao
@@ -52,7 +53,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.Description
 import org.junit.runner.RunWith
+import org.junit.runners.model.Statement
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.Signature
@@ -70,6 +73,9 @@ import java.util.concurrent.ConcurrentLinkedQueue
  * The centrepiece is [assertionSignature_verifiesAgainstTheCredentialPublicKey]:
  * it takes the bytes the relying party would receive and verifies them the way
  * a relying party would, with [Signature].
+ *
+ * Every seeded credential is removed in [tearDown], with the audit rows about it
+ * ([RunPasskeys]).
  */
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -83,7 +89,7 @@ class GetCredentialHandlerTest {
     private lateinit var keystoreManager: KeystoreManager
     private lateinit var credentialDao: CredentialMetadataDao
     private lateinit var keyDao: KeyDao
-    private lateinit var settingsRepository: BiometricSettingsRepository
+    private lateinit var passkeys: RunPasskeys
 
     /** Credentials seeded by the running test, removed in [tearDown]. */
     private val seededCredentialIds = linkedSetOf<String>()
@@ -103,19 +109,14 @@ class GetCredentialHandlerTest {
         val database = XKeyDatabase.getInstance(context)
         credentialDao = database.credentialMetadataDao()
         keyDao = database.keyDao()
-        settingsRepository = BiometricSettingsRepository(context)
+        passkeys = RunPasskeys(context)
     }
 
     @After
     fun tearDown() {
-        if (!this::credentialDao.isInitialized) return
-        runBlocking {
-            for (credentialId in seededCredentialIds) {
-                runCatching { keystoreManager.deleteKey(credentialId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) }
-                credentialDao.deleteByCredentialId(credentialId)
-                keyDao.deleteByKeyId(credentialId)
-            }
-        }
+        // Assigned last in setUp: without it no test ran, and there is nothing to remove.
+        if (!this::passkeys.isInitialized) return
+        passkeys.removeSeeded(seededCredentialIds)
         seededCredentialIds.clear()
     }
 
@@ -665,9 +666,14 @@ class GetCredentialHandlerTest {
         val rpId = nextRpId()
         val credential = seedCredential(rpId, biometricRequired = false)
 
-        val authData = withStrictUserVerification(false) {
+        val authData = withStrictUserVerification(context, false) { settings ->
             authenticatorDataOf(
-                assertFor(credential, rpId, userVerification = "required")
+                assertFor(
+                    credential,
+                    rpId,
+                    userVerification = "required",
+                    handler = GetCredentialHandler(context, settingsRepository = settings)
+                )
             )
         }
 
@@ -683,6 +689,7 @@ class GetCredentialHandlerTest {
         val rpId = nextRpId()
         val credential = seedCredential(rpId, biometricRequired = false)
 
+        openTheAppLockUnlogged()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             var helper: BiometricHelper? = null
             scenario.onActivity { activity -> helper = BiometricHelper(activity) }
@@ -731,6 +738,8 @@ class GetCredentialHandlerTest {
     ): SeededCredential {
         val rawId = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val credentialId = CredentialRequestFixtures.encodeUrl(rawId)
+        // Before the key is made, so that a key whose rows were never stored is removed too.
+        seededCredentialIds += credentialId
         val publicKeyCose = runBlocking {
             keystoreManager.generateKeyWithAuthDuration(
                 credentialId = credentialId,
@@ -738,7 +747,6 @@ class GetCredentialHandlerTest {
                 requireStrongBox = false
             )
         }
-        seededCredentialIds += credentialId
 
         runBlocking {
             credentialDao.insert(
@@ -783,7 +791,8 @@ class GetCredentialHandlerTest {
         credential: SeededCredential,
         rpId: String,
         userVerification: String? = null,
-        clientDataHash: ByteArray = CredentialRequestFixtures.BROWSER_CLIENT_DATA_HASH
+        clientDataHash: ByteArray = CredentialRequestFixtures.BROWSER_CLIENT_DATA_HASH,
+        handler: GetCredentialHandler = this.handler
     ): String {
         val request = CredentialRequestFixtures.providerGetRequest(
             requestJson = CredentialRequestFixtures.getRequestJson(
@@ -807,17 +816,18 @@ class GetCredentialHandlerTest {
     private fun storedSignCount(credentialId: String): Long =
         runBlocking { credentialDao.getByCredentialId(credentialId) }!!.signCount
 
-    /** Runs [body] with strict user verification forced to [enabled]. */
-    private fun <T> withStrictUserVerification(enabled: Boolean, body: () -> T): T {
-        val original = runBlocking { settingsRepository.getSettings() }
-        runBlocking {
-            settingsRepository.updateSettings(original.copy(strictUserVerification = enabled))
+    /**
+     * Opens the lock of the app, as the test runner does for every screen. That
+     * writes an audit row which names nothing of this run and so could not be
+     * removed. Done here, on the thread of the test, it is never written.
+     */
+    private fun openTheAppLockUnlogged() {
+        val unlock = object : Statement() {
+            override fun evaluate() {
+                AppLock.machine.unlocked()
+            }
         }
-        try {
-            return body()
-        } finally {
-            runBlocking { settingsRepository.updateSettings(original) }
-        }
+        NoAuditEntries().apply(unlock, Description.EMPTY).evaluate()
     }
 
     /** A relying party unique to this run. */

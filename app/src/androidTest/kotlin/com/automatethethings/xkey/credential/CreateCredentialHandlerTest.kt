@@ -21,13 +21,21 @@ import android.os.Bundle
 import androidx.credentials.CreatePasswordRequest
 import androidx.credentials.provider.BeginCreatePasswordCredentialRequest
 import androidx.credentials.provider.ProviderCreateCredentialRequest
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.AuditOperationType
+import com.automatethethings.xkey.audit.RunAuditRows
 import com.automatethethings.xkey.credential.handler.CreateCredentialHandler
+import com.automatethethings.xkey.crypto.GeneratedKeyDiscard
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.crypto.UserKeyKind
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.settings.BiometricSettingsRepository
+import com.automatethethings.xkey.settings.RunPreferences
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.dao.KeyDao
@@ -46,6 +54,7 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.junit.runners.model.MultipleFailureException
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.interfaces.ECPublicKey
@@ -62,7 +71,8 @@ import java.security.spec.X509EncodedKeySpec
  * 1.3.0, so nothing here is a stand-in for the production path.
  *
  * Every credential this suite mints is removed in [tearDown]: its Keystore
- * alias, its `credential_metadata` row and its mirror row in `keys`.
+ * alias, its `credential_metadata` row, its mirror row in `keys` and the audit
+ * rows about it ([RunPasskeys]).
  */
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -76,7 +86,7 @@ class CreateCredentialHandlerTest {
     private lateinit var keystoreManager: KeystoreManager
     private lateinit var credentialDao: CredentialMetadataDao
     private lateinit var keyDao: KeyDao
-    private lateinit var settingsRepository: BiometricSettingsRepository
+    private lateinit var passkeys: RunPasskeys
 
     /** Relying parties this test touched; everything under them is removed. */
     private val touchedRpIds = linkedSetOf<String>()
@@ -96,21 +106,14 @@ class CreateCredentialHandlerTest {
         val database = XKeyDatabase.getInstance(context)
         credentialDao = database.credentialMetadataDao()
         keyDao = database.keyDao()
-        settingsRepository = BiometricSettingsRepository(context)
+        passkeys = RunPasskeys(context)
     }
 
     @After
     fun tearDown() {
-        if (!this::credentialDao.isInitialized) return
-        runBlocking {
-            for (rpId in touchedRpIds) {
-                for (row in credentialDao.getByRpId(rpId)) {
-                    runCatching { keystoreManager.deleteKey(row.credentialId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) }
-                    credentialDao.deleteByCredentialId(row.credentialId)
-                    keyDao.deleteByKeyId(row.credentialId)
-                }
-            }
-        }
+        // Assigned last in setUp: without it no test ran, and there is nothing to remove.
+        if (!this::passkeys.isInitialized) return
+        passkeys.removeRegistered(touchedRpIds)
         touchedRpIds.clear()
     }
 
@@ -572,9 +575,10 @@ class CreateCredentialHandlerTest {
             CredentialRequestFixtures.createRequestJson(rpId, userVerification = "required")
         )
 
-        val authData = withStrictUserVerification(false) {
+        val authData = withStrictUserVerification(context, false) { settings ->
+            val relaxed = CreateCredentialHandler(context, settingsRepository = settings)
             authenticatorDataOf(
-                runBlocking { handler.handleCreateCredential(request, userVerified = false) }
+                runBlocking { relaxed.handleCreateCredential(request, userVerified = false) }
             )
         }
 
@@ -733,19 +737,6 @@ class CreateCredentialHandlerTest {
             )
         )
 
-    /** Runs [body] with strict user verification forced to [enabled]. */
-    private fun <T> withStrictUserVerification(enabled: Boolean, body: () -> T): T {
-        val original = runBlocking { settingsRepository.getSettings() }
-        runBlocking {
-            settingsRepository.updateSettings(original.copy(strictUserVerification = enabled))
-        }
-        try {
-            return body()
-        } finally {
-            runBlocking { settingsRepository.updateSettings(original) }
-        }
-    }
-
     /** A relying party unique to this run, registered for cleanup. */
     private fun nextRpId(): String {
         val rpId = "create-$RUN_ID-${rpCounter++}.xkey.test"
@@ -774,4 +765,89 @@ class CreateCredentialHandlerTest {
         /** Keeps relying-party names unique across repeated runs on a device. */
         val RUN_ID: String = java.lang.Long.toString(System.nanoTime(), 36)
     }
+}
+
+/**
+ * The passkeys a run of a test class makes, and the audit rows that come with them.
+ *
+ * The app logs the registration, each assertion and the deletion of a passkey in
+ * the log it keeps for the person who uses it. Which of these rows there are is
+ * read from what the handlers stored, not from what a test meant to do: so the
+ * rows are also found when a test failed midway or a request it expected to be
+ * refused went through, and no row is waited for that was never written. Every
+ * credential id here is random and made by this run, so it names no other row.
+ */
+internal class RunPasskeys(context: Context) {
+
+    private val keystoreManager = KeystoreManager(context)
+    private val database = XKeyDatabase.getInstance(context)
+    private val credentialDao = database.credentialMetadataDao()
+    private val keyDao = database.keyDao()
+    private val auditRows = RunAuditRows(database)
+
+    /** Deletes the key of [credentialId] when it still has one; only then is the deletion logged. */
+    fun deleteKey(credentialId: String) {
+        if (keystoreManager.keyExists(credentialId, UserKeyKind.CREDENTIAL)) {
+            auditRows.expect(AuditOperationType.KEY_DELETED, credentialId)
+        }
+        val outcome = keystoreManager.deleteKey(credentialId, UserKeyKind.CREDENTIAL)
+        check(outcome != GeneratedKeyDiscard.FAILED) { "the key of test passkey $credentialId is still there" }
+    }
+
+    /** Removes the passkeys the handler registered for [rpIds], which only this run uses. */
+    fun removeRegistered(rpIds: Collection<String>) = removeAll {
+        for (rpId in rpIds) {
+            part {
+                for (credential in credentialDao.getByRpId(rpId)) {
+                    // The handler logs a registration once it has stored the credential.
+                    auditRows.expect(AuditOperationType.FIDO2_REGISTRATION, credential.credentialId)
+                    remove(credential.credentialId)
+                }
+            }
+        }
+    }
+
+    /** Removes the passkeys a test stored itself, without a registration. */
+    fun removeSeeded(credentialIds: Collection<String>) = removeAll { credentialIds.forEach { remove(it) } }
+
+    private fun Parts.remove(credentialId: String) {
+        part {
+            // The handler counts a use right before it logs the assertion.
+            val uses = keyDao.getByKeyId(credentialId)?.useCount ?: 0
+            repeat(uses.toInt()) { auditRows.expect(AuditOperationType.FIDO2_AUTHENTICATION, credentialId) }
+        }
+        part { deleteKey(credentialId) }
+        part { credentialDao.deleteByCredentialId(credentialId) }
+        part { keyDao.deleteByKeyId(credentialId) }
+    }
+
+    /** Runs [body] and then removes the audit rows; a part that fails is reported after all others ran. */
+    private fun removeAll(body: Parts.() -> Unit) {
+        val parts = Parts()
+        parts.body()
+        parts.part { auditRows.removeExpected() }
+        MultipleFailureException.assertEmpty(parts.failures)
+    }
+
+    private class Parts {
+        val failures = mutableListOf<Throwable>()
+
+        fun part(action: suspend () -> Unit) {
+            runCatching { runBlocking { action() } }.onFailure { failures += it }
+        }
+    }
+}
+
+/**
+ * Runs [body] with settings that have strict user verification set to [enabled].
+ * They are in a store of their own, which is written directly: the settings of
+ * the app stay as they are and its audit log gets no row about a change.
+ */
+internal fun <T> withStrictUserVerification(
+    context: Context,
+    enabled: Boolean,
+    body: (BiometricSettingsRepository) -> T
+): T = RunPreferences(context.cacheDir, "StrictUserVerification").use { preferences ->
+    runBlocking { preferences.store.edit { it[booleanPreferencesKey("strict_user_verification")] = enabled } }
+    body(BiometricSettingsRepository(preferences.store, enterprisePolicyFlow(context)))
 }
