@@ -136,6 +136,11 @@ class LicencesActivityTest {
         )) {
             assertThrows(why, IOException::class.java) { read(file) }
         }
+
+        // The file the licence check's test reads as well (scripts/licence-check-test.sh).
+        val unclosed = File("src/test/resources/licences/unclosed-text.md").readText()
+        assertThrows("a last text that is not closed", IOException::class.java) { read(unclosed) }
+        assertEquals(2, read("$unclosed~~~~\n").single().texts.single().text.lines().count { it.isNotEmpty() })
     }
 
     @Test
