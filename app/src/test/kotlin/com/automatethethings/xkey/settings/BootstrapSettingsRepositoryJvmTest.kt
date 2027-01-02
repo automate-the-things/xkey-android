@@ -612,9 +612,65 @@ class BootstrapSettingsRepositoryJvmTest {
         repository.updateDaneSettings(requireDnssec = true, serverUrl = "https://dane.example.com")
         repository.updateSpkiSettings(pinSha256 = "", enabled = true)
         repository.updateNoiseSettings(serverStaticKey = "", enabled = true)
-        repository.updateNameLookupSettings(NameLookupChoice.PLAIN, DNS_SERVERS)
+        repository.updateNameLookupSettings(NameLookupChoice.TLS, emptyList())
 
         assertEquals(emptyList<AuditLogEntity>(), inserted)
+    }
+
+    @Test
+    fun `a changed name lookup and changed DNS servers record one entry each`() = runBlocking {
+        val servers = DNS_SERVERS.joinToString(",")
+        repository.updateNameLookupSettings(NameLookupChoice.PLAIN, DNS_SERVERS.map { " $it " })
+        assertEquals(
+            mapOf("nameLookup" to ("TLS" to "PLAIN"), "dnsServers" to ("" to servers)),
+            changes(inserted)
+        )
+
+        inserted.clear()
+        repository.updateNameLookupSettings(nameLookup = NameLookupChoice.PHONE)
+        repository.updateNameLookupSettings(dnsServers = listOf("192.0.2.9"))
+        assertEquals(2, inserted.size)
+        assertChange(inserted[0], "nameLookup", "PLAIN", "PHONE")
+        assertChange(inserted[1], "dnsServers", servers, "192.0.2.9")
+
+        inserted.clear()
+        repository.updateNameLookupSettings(NameLookupChoice.PHONE, emptyList())
+        assertEquals(1, inserted.size)
+        assertChange(inserted[0], "dnsServers", "192.0.2.9", "")
+    }
+
+    @Test
+    fun `an unchanged name lookup and refused DNS servers record nothing`() = runBlocking {
+        repository.updateNameLookupSettings(NameLookupChoice.PLAIN, DNS_SERVERS)
+        inserted.clear()
+
+        assertTrue(repository.updateNameLookupSettings(NameLookupChoice.PLAIN, DNS_SERVERS.map { "$it " }))
+        assertTrue(repository.updateNameLookupSettings())
+        assertFalse(repository.updateNameLookupSettings(NameLookupChoice.TLS, listOf("dns.example.com")))
+        assertFalse(repository.updateNameLookupSettings(dnsServers = DNS_SERVERS + "192.0.2.5"))
+
+        assertEquals(emptyList<AuditLogEntity>(), inserted)
+    }
+
+    @Test
+    fun `updateSettings and resetToDefaults record a changed name lookup and changed DNS servers`() = runBlocking {
+        val settings = BootstrapSettingsData(nameLookup = NameLookupChoice.PLAIN, dnsServers = listOf("192.0.2.1"))
+        repository.updateSettings(settings)
+        assertEquals(
+            mapOf("nameLookup" to ("TLS" to "PLAIN"), "dnsServers" to ("" to "192.0.2.1")),
+            changes(inserted)
+        )
+
+        inserted.clear()
+        repository.updateSettings(settings)
+        assertFalse(repository.updateSettings(settings.copy(dnsServers = listOf("dns.example.com"))))
+        assertEquals(emptyList<AuditLogEntity>(), inserted)
+
+        repository.resetToDefaults()
+        assertEquals(
+            mapOf("nameLookup" to ("PLAIN" to "TLS"), "dnsServers" to ("192.0.2.1" to "")),
+            changes(inserted)
+        )
     }
 
     private companion object {
