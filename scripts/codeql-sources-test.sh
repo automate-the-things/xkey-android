@@ -191,6 +191,23 @@ check "no ABI in the build script: fails" eq "${rc}" 1
 check "no ABI in the build script: says so" says "names no ABI"
 gradle "abiFilters += listOf(${ABIS})"
 
+# A jq before 1.7 refuses --raw-output0 and does everything else.
+mkdir "${T}/old-jq"
+cat > "${T:?}/old-jq/jq" << EOF
+#!/usr/bin/env bash
+for arg in "\$@"; do
+	[ "\${arg}" != --raw-output0 ] || { echo "jq: Unknown arguments" >&2; exit 2; }
+done
+exec "$(command -v jq)" "\$@"
+EOF
+chmod +x "${T}/old-jq/jq"
+PATH="${T}/old-jq:${PATH}" run
+check "a jq without --raw-output0: fails" eq "${rc}" 1
+check "a jq without --raw-output0: names the version it needs" says "jq 1.7 or later is needed"
+check "a jq without --raw-output0: does not blame the build's list" not says "cannot be read"
+run
+check "the jq on PATH again: succeeds" eq "${rc}" 0
+
 run "${T}/none"
 check "no database folder: fails" eq "${rc}" 1
 check "no database folder: says so" says "there is no CodeQL database at ${T}/none"

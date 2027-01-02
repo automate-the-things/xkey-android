@@ -76,16 +76,20 @@ cat > "${T:?}/bin/make" << 'EOF'
 echo toolchain:pr-abc
 EOF
 # The registry answers when STUB_HIT is 1; every other address is a download.
+# Like the real curl it reads the configuration of `-K -` to its end first:
+# under pipefail a writer that finds the pipe closed turns a hit into a miss.
 cat > "${T:?}/bin/curl" << 'EOF'
 #!/usr/bin/env bash
-out='' url=''
+out='' url='' config=''
 while [ $# -gt 0 ]; do
 	case $1 in
 		-o | --output) out=$2; shift 2 ;;
+		-K) config=$2; shift 2 ;;
 		https://*) url=$1; shift ;;
 		*) shift ;;
 	esac
 done
+[ "${config}" != - ] || cat > /dev/null
 case ${url} in
 	https://ghcr.io/*) [ "${STUB_HIT}" = 1 ] || exit 22 ;;
 esac
