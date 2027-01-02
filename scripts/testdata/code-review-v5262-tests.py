@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review.yml v5.26.2: a diff that cannot be read is no "no rejected patch".
 
 same_patch() answers which rejected head carries the patch of this one. It

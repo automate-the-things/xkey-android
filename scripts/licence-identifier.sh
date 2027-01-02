@@ -22,6 +22,8 @@ OTHERS=(
 	"gradlew | Apache-2.0 | the Gradle wrapper, written by Gradle"
 	"gradlew.bat | Apache-2.0 | the Gradle wrapper, written by Gradle"
 	"gradle/wrapper/gradle-wrapper.jar | Apache-2.0 | the Gradle wrapper, written by Gradle"
+	"app/src/main/res/raw/third_party_notices.md | the licences it names | the notices and licence texts of the app's parts, written by scripts/notices.sh"
+	"scripts/licence-texts/ | the licences it names | licence texts and notices of other parties; its README.md names each source"
 )
 # Icons whose shape is the one of Google's Material icons.
 for icon in admin apps authenticator calendar check_circle chevron_right cloud_download dashboard delete error expand_more \
@@ -55,7 +57,7 @@ comment_form() {
 	local first=
 	case ${1##*/} in
 	*.kt | *.kts | *.java | *.gradle | *.c | *.cc | *.cpp | *.cxx | *.h | *.hpp | apt-*.conf) kind="slash" ;;
-	*.sh | *.bash | *.py | *.yml | *.yaml | *.toml | *.properties | *.pro | *.map | *.cmake | *.mk | \
+	*.sh | *.bash | *.py | *.yml | *.yaml | *.toml | *.jq | *.properties | *.pro | *.map | *.cmake | *.mk | \
 		CMakeLists.txt | Makefile | Dockerfile | *.Dockerfile) kind="hash" ;;
 	*.xml) kind="xml" ;;
 	*.*) kind= ;;
