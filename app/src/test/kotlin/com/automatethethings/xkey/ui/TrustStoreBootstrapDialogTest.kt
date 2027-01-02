@@ -17,6 +17,8 @@ package com.automatethethings.xkey.ui
 import android.app.Application
 import android.content.Context
 import android.content.DialogInterface
+import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
@@ -49,6 +51,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 import java.net.InetAddress
@@ -88,6 +91,9 @@ class TrustStoreBootstrapDialogTest {
         // The app trusts what the platform trusts, which here is the stub's certificate.
         mockkStatic(SSLSocketFactory::class)
         every { SSLSocketFactory.getDefault() } returns DnsTlsStubServer.trusting(dnsIdentity.certificate)
+        // The phone has a network, and its Private DNS names no server.
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        shadowOf(connectivity).setLinkProperties(connectivity.activeNetwork, LinkProperties())
         FakeAndroidKeyStore.install()
         XKeyDatabase.installForTest(
             Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java)
