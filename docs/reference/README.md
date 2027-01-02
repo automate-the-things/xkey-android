@@ -1,6 +1,6 @@
 # Implemented standards
 
-> **Status: REFERENCE** · Scope: industry standards the app's code implements or encodes · Last verified: 2027-01-01
+> **Status: REFERENCE** · Scope: industry standards the app's code implements or encodes · Last verified: 2027-01-02
 
 This page lists each industry standard that the app implements, encodes, or uses
 through a library, and the code that does so. A standard that only a document
@@ -21,7 +21,7 @@ publishers have withdrawn, superseded or updated.
 | Noise | The Noise Protocol Framework | Not pinned in the code | `Noise_XX_25519_ChaChaPoly_SHA256` sessions with a desktop; `Noise_NK_25519_ChaChaPoly_SHA256` to fetch a CA bundle | `ble.NoiseSession`, `ble.BleClient` (XX); `bootstrap.BootstrapClient` (NK) |
 | JSON-RPC | JSON-RPC 2.0 Specification | 2.0 | Request and response shape and the reserved error codes; messages carry no `jsonrpc` member | `protocol.Request`, `protocol.Response`, `protocol.ErrorCodes`, `protocol.RequestHandler` |
 | Bluetooth Core | Bluetooth Core Specification | Not pinned in the code | GATT services and the Client Characteristic Configuration descriptor (0x2902) | Android Bluetooth stack, called by `ble.GattServer`, `ble.fido.FidoGattServer` and the GATT client `ble.BleClient` |
-| CTAP | Client to Authenticator Protocol (CTAP) | 2.1 | CTAP2 commands, status codes and canonical CBOR, and the FIDO Bluetooth framing | `ble.fido.Ctap2Authenticator`, `ble.fido.Ctap2Requests`, `ble.fido.FidoBle`, `ble.fido.FidoBleSession`, `crypto.CborEncoder` |
+| CTAP | Client to Authenticator Protocol (CTAP) | 2.3, Proposed Standard, 26 February 2026 | CTAP2 commands, status codes and canonical CBOR, and the FIDO Bluetooth framing | `ble.fido.Ctap2Authenticator`, `ble.fido.Ctap2Requests`, `ble.fido.FidoBle`, `ble.fido.FidoBleSession`, `crypto.CborEncoder` |
 | WebAuthn | Web Authentication: An API for accessing Public Key Credentials | Level 3 | Passkey creation and assertion, RP ID and origin checks, user verification, the PRF salt (no app code calls `password.WebAuthnPrf`); the `packed` attestation of a passkey's registration, checked to a given root (no app code calls `password.KeyUseEvidence`) | `credential.handler.CreateCredentialHandler`, `credential.handler.GetCredentialHandler`, `credential.RelyingPartyOrigin`, `credential.UserVerificationCompliance`, `password.WebAuthnPrf`, `password.WebAuthnKeyEvidence` |
 | RFC 8949 | Concise Binary Object Representation (CBOR) | RFC 8949 | Encoding and decoding CTAP2 messages and COSE keys; decoding a passkey's attestation | `crypto.CborEncoder`, `crypto.CborDecoder`, which `password.WebAuthnKeyEvidence` calls |
 | RFC 9052 | CBOR Object Signing and Encryption (COSE): Structures and Process | RFC 9052 | `COSE_Key` structure of a passkey public key | `crypto.CborEncoder` |
@@ -100,7 +100,6 @@ the Revision column until a change says otherwise.
 
 | Standard | State | Current edition and updating documents | What it changes |
 |----------|-------|----------------------------------------|-----------------|
-| CTAP | superseded | 2.3 Proposed Standard, 26 February 2026 (2.2: 14 July 2025; 2.1 errata: 21 June 2022) | Adds hybrid (QR) transport, hmac-secret at creation, persistent PIN/UV token, PIN complexity policy, long-touch reset, third-party payment, and the version string `FIDO_2_3` |
 | RFC 8949 | updated | RFC 8949; 1 technical errata | EID 8589: NaN equivalence as map keys |
 | RFC 9052 | updated | RFC 9052 + RFC 9338; 0 technical errata | RFC 9338 (December 2022): countersignature version 2 |
 | RFC 9053 | updated | RFC 9053 + RFC 9864; 0 technical errata | RFC 9864 (October 2025): fully specified algorithms such as ESP256; polymorphic ES256 and EdDSA deprecated |
