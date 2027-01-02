@@ -298,29 +298,61 @@ private class PhoneDns(private val lookups: PlatformLookups, private val deadlin
 /** One query and its answer in clear text (RFC 1035 Section 4.2). */
 internal object PlainDnsExchange {
 
+    /** How long the first sending over UDP waits for an answer before the query is sent again. */
+    private const val FIRST_WAIT_MS = 1_000L
+
+    /** How long each later sending waits. */
+    private const val LATER_WAIT_MS = 2_000L
+
     /**
      * Sends [query] over UDP and returns the first datagram that actually came
      * from [server]. Accepting any arriving datagram would let an off-path
      * attacker race the real resolver, so the socket is connected (the kernel
      * then drops foreign sources) and the source address and port are re-checked
-     * on every datagram; unmatched datagrams are discarded and the receive is
-     * retried until [deadline].
+     * on every datagram; unmatched datagrams are discarded.
+     *
+     * UDP loses datagrams, so the same bytes are sent again from the same socket
+     * after [firstWaitMs] without an answer and then after each [laterWaitMs],
+     * until [deadline]. An answer to any of the sendings is the answer.
      */
-    fun overUdp(server: InetSocketAddress, query: ByteArray, deadline: Deadline): ByteArray {
+    fun overUdp(
+        server: InetSocketAddress,
+        query: ByteArray,
+        deadline: Deadline,
+        firstWaitMs: Long = FIRST_WAIT_MS,
+        laterWaitMs: Long = LATER_WAIT_MS
+    ): ByteArray {
         DatagramSocket().use { socket ->
             socket.connect(server)
-            socket.send(DatagramPacket(query, query.size, server))
+            var waitMs = firstWaitMs
+            while (!deadline.isPassed) {
+                socket.send(DatagramPacket(query, query.size, server))
+                val waitEnd = Deadline.after(minOf(waitMs, deadline.remainingMs().toLong()))
+                receiveFrom(server, socket, waitEnd)?.let { return it }
+                waitMs = laterWaitMs
+            }
+        }
+        throw timedOut(null)
+    }
 
-            val buffer = ByteArray(DnsMessage.UDP_PAYLOAD_SIZE)
-            while (true) {
-                val remainingMs = deadline.remainingMs()
-                if (remainingMs == 0) throw timedOut(null)
-                socket.soTimeout = remainingMs
-                val packet = DatagramPacket(buffer, buffer.size)
+    /**
+     * The first datagram [socket] gets from [server], or null if there is none
+     * until [waitEnd], which a datagram from another sender does not move.
+     */
+    fun receiveFrom(server: InetSocketAddress, socket: DatagramSocket, waitEnd: Deadline): ByteArray? {
+        val buffer = ByteArray(DnsMessage.UDP_PAYLOAD_SIZE)
+        while (true) {
+            val remainingMs = waitEnd.remainingMs()
+            if (remainingMs == 0) return null
+            socket.soTimeout = remainingMs
+            val packet = DatagramPacket(buffer, buffer.size)
+            try {
                 socket.receive(packet)
-                if (packet.address == server.address && packet.port == server.port) {
-                    return buffer.copyOf(packet.length)
-                }
+            } catch (_: SocketTimeoutException) {
+                return null
+            }
+            if (packet.address == server.address && packet.port == server.port) {
+                return buffer.copyOf(packet.length)
             }
         }
     }
