@@ -22,18 +22,22 @@ object EnterprisePolicyStoreHolder {
      * The store, built on first use from [context]'s application context.
      *
      * A store whose last read failed (for example because the Android Keystore
-     * did not answer) is [EffectivePolicy.Unreadable]; each call reads it
-     * again until a read succeeds. It stays the same store, so whoever
-     * already collects its policy sees the result.
+     * did not answer) is [EffectivePolicy.Unreadable]; a call reads it again
+     * until a read succeeds, at most once in five seconds
+     * ([EnterprisePolicyStore.readAgainIfUnreadable]). It stays the same
+     * store, so whoever already collects its policy sees the result. Once the
+     * store is built, no call waits for a read that another thread makes.
      *
      * @throws Exception whatever building the store throws; the next call
      *   tries again.
      */
     fun get(context: Context): EnterprisePolicyStore {
-        store?.let { if (it.effectivePolicy.value != EffectivePolicy.Unreadable) return it }
+        store?.let {
+            it.readAgainIfUnreadable()
+            return it
+        }
         return synchronized(lock) {
-            store?.also { it.readAgainIfUnreadable() }
-                ?: EnterprisePolicyStore(context.applicationContext).also { store = it }
+            store ?: EnterprisePolicyStore(context.applicationContext).also { store = it }
         }
     }
 
