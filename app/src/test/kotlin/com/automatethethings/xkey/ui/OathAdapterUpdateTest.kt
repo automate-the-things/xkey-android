@@ -21,6 +21,7 @@ import android.os.SystemClock
 import android.view.ContextThemeWrapper
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.recyclerview.widget.DefaultItemAnimator
@@ -41,6 +42,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import java.time.Duration
 
 /**
  * The OATH list is refreshed every second. A refresh of an unchanged
@@ -121,6 +123,28 @@ class OathAdapterUpdateTest {
     }
 
     @Test
+    fun `a finger held down over a refresh is one long click on the newest item`() {
+        val newest = item(code = "654321", secondsRemaining = 30)
+        val down = SystemClock.uptimeMillis()
+        touch(MotionEvent.ACTION_DOWN, down)
+        // A row in a scrolling list counts as pressed only after the tap timeout.
+        pass(ViewConfiguration.getTapTimeout())
+        assertTrue("the row is not pressed", row().itemView.isPressed)
+
+        show(newest)
+        assertEquals("the long click came before its time", 0, longClicked.size)
+        pass(ViewConfiguration.getLongPressTimeout())
+
+        assertEquals("the held press was lost", 1, longClicked.size)
+        touch(MotionEvent.ACTION_UP, down)
+        pass(ViewConfiguration.getLongPressTimeout())
+
+        assertEquals(1, longClicked.size)
+        assertSame(newest, longClicked.single())
+        assertEquals("the long press is also a click", 0, clicked.size)
+    }
+
+    @Test
     fun `a click and a long click hand over a credential whose counter alone is new`() {
         show(item(oathType = "HOTP", counter = 1))
         val holder = row()
@@ -191,6 +215,9 @@ class OathAdapterUpdateTest {
         assertTrue("the list was not updated within 10 s", committed)
         shadowOf(Looper.getMainLooper()).idle()
     }
+
+    /** Lets [millis] pass on the main looper and runs what falls due. */
+    private fun pass(millis: Int) = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(millis.toLong()))
 
     private fun touch(action: Int, downTime: Long) {
         val view = row().itemView
