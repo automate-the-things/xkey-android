@@ -16,6 +16,7 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
 import com.automatethethings.xkey.enterprise.RefusalReason
+import com.automatethethings.xkey.policy.PolicySignature
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.releaseMocks
@@ -90,8 +91,16 @@ class SetPolicyHandlerTest {
             source: PolicySourceKind,
             serial: Long?,
             origin: String?,
+        ) = refused(reason, source, serial, origin, keyId = null)
+
+        override fun refused(
+            reason: RefusalReason,
+            source: PolicySourceKind,
+            serial: Long?,
+            origin: String?,
+            keyId: String?,
         ) {
-            audited += "refused $reason $source $origin"
+            audited += "refused $reason $source $origin" + keyId?.let { " $it" }.orEmpty()
         }
 
         override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) {
@@ -209,6 +218,19 @@ class SetPolicyHandlerTest {
             assertEquals(reason.name, 5L, serialInForce())
             assertArrayEquals(reason.name, before, file.readBytes())
         }
+    }
+
+    @Test
+    fun aPushThatChangesToARetiredKeyIsDeniedAndAuditedWithTheKeyId() {
+        send(params(sign(payload(3), soKey)))
+        send(params(sign(payload(4, next = spki(otherKey)), soKey)))
+        audited.clear()
+
+        assertDenied(RefusalReason.RETIRED_KEY, send(params(sign(payload(5, next = spki(soKey)), otherKey))))
+
+        assertEquals(4L, serialInForce())
+        val retired = PolicySignature.keyId(spki(soKey))
+        assertEquals(listOf("refused RETIRED_KEY DESKTOP_PUSH $peer $retired"), audited)
     }
 
     @Test

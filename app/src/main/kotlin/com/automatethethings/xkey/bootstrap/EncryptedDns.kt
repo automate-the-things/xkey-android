@@ -17,31 +17,14 @@ package com.automatethethings.xkey.bootstrap
 import java.io.IOException
 import java.net.InetAddress
 import java.net.SocketTimeoutException
-import java.net.UnknownHostException
 import javax.net.ssl.SSLSocketFactory
 import okhttp3.Dns
-import okhttp3.OkHttpClient
 
-/**
- * A lookup of [EncryptedDns] that failed. The message names the DNS server and
- * not the name that was looked up. OkHttp passes this type on as the failure of
- * the call.
- */
+/** A lookup of [EncryptedDns] that failed. */
 class EncryptedDnsException internal constructor(
-    message: String,
+    reason: String,
     cause: Throwable? = null
-) : UnknownHostException(message) {
-    init {
-        initCause(cause)
-    }
-}
-
-/**
- * This client with [dns] in place of its own `Dns`, for the host of a redirect
- * too; the client itself without one.
- */
-internal fun OkHttpClient.lookingUpThrough(dns: EncryptedDns?): OkHttpClient =
-    if (dns == null) this else newBuilder().dns(dns).build()
+) : NameLookupException(reason, cause)
 
 /**
  * Looks names up over DNS over TLS (RFC 7858) and in no other way.
@@ -98,15 +81,7 @@ class EncryptedDns internal constructor(
     /** The addresses of [hostname], IPv4 first; an address literal is returned without a query. */
     override fun lookup(hostname: String): List<InetAddress> {
         DnsTlsServer.literalAddress(hostname)?.let { return listOf(InetAddress.getByAddress(it)) }
-        return asked { servers ->
-            if (!isQueryName(hostname)) {
-                throw EncryptedDnsException("DNS server ${servers.names()} was not asked: this is not a valid DNS name")
-            }
-            val addresses = addresses(servers, hostname, DnsRecordType.A) +
-                addresses(servers, hostname, DnsRecordType.AAAA)
-            if (addresses.isEmpty()) throw servers.unknownName()
-            addresses.distinct()
-        }
+        return asked { servers -> servers.addressesOf(hostname) }
     }
 
     /**
@@ -133,25 +108,6 @@ class EncryptedDns internal constructor(
         throw e
     } catch (e: Exception) {
         throw EncryptedDnsException("the lookup with DNS server ${servers.joinToString()} failed", e)
-    }
-
-    private fun addresses(servers: Servers, hostname: String, type: DnsRecordType): List<InetAddress> {
-        val query = DnsMessage.query(hostname, type, dnssecOk = false, hideClientSubnet = true)
-        val response = servers.exchange(query)
-        return servers.reading {
-            val message = DnsMessage.open(response, query)
-            if (message.rcode != 0 && message.rcode != DnsMessage.RCODE_NAME_ERROR) {
-                throw servers.failure("answered with error code ${message.rcode}")
-            }
-            message.checkQuestion()
-            if (message.rcode == DnsMessage.RCODE_NAME_ERROR) throw servers.unknownName()
-            message.records(type).map { address ->
-                if (address.size != if (type == DnsRecordType.A) 4 else 16) {
-                    throw DnsMessageException("$type record has ${address.size} bytes")
-                }
-                InetAddress.getByAddress(address)
-            }
-        }
     }
 
     private fun currentServers(deadline: Deadline): List<DnsTlsServer> {
@@ -187,21 +143,12 @@ class EncryptedDns internal constructor(
         return addresses.ifEmpty { throw failure(null) }
     }
 
-    /** The servers of one lookup. A server that could not be connected to is not tried again. */
-    private inner class Servers(private val list: List<DnsTlsServer>, private val deadline: Deadline) {
-        private var position = 0
+    /** The servers of one lookup. The next one is tried only where the one before could not be connected to. */
+    private inner class Servers(list: List<DnsTlsServer>, deadline: Deadline) : DnsServers(list, deadline) {
 
-        fun names(): String = list.joinToString()
+        override fun exception(reason: String, cause: Throwable?) = EncryptedDnsException(reason, cause)
 
-        fun failure(reason: String, cause: Throwable? = null): EncryptedDnsException =
-            EncryptedDnsException("DNS server ${list[position]} $reason", cause)
-
-        fun unknownName(): EncryptedDnsException = failure(
-            "knows no address for this name; the names of a private network are known " +
-                "only to that network's own DNS server"
-        )
-
-        fun exchange(query: ByteArray): ByteArray {
+        override fun exchange(query: ByteArray): ByteArray {
             var unreachable: IOException? = null
             while (true) {
                 if (deadline.isPassed) throw failure("was not asked, since no time was left", unreachable)
@@ -211,20 +158,15 @@ class EncryptedDns internal constructor(
                         if (unreachable == null) {
                             connection.handshake()
                             val response = connection.exchange(query)
-                            return reading {
-                                if (DnsMessage.open(response, query).isTruncated) {
-                                    throw DnsMessageException("DNS response is truncated")
-                                }
-                                response
-                            }
+                            return complete(response, query)
                         }
                     }
                 } catch (e: Exception) {
-                    throw e as? EncryptedDnsException ?: failure(reason(e), e)
+                    throw e as? NameLookupException ?: failure(reason(e), e)
                 }
                 if (deadline.isPassed) throw failure("could not be reached in time", unreachable)
                 if (position == list.lastIndex) {
-                    throw EncryptedDnsException("DNS server ${names()} cannot be reached", unreachable)
+                    throw failureOfAll("cannot be reached", unreachable)
                 }
                 position++
             }
@@ -237,13 +179,6 @@ class EncryptedDns internal constructor(
             null
         } catch (e: IOException) {
             e
-        }
-
-        /** Runs [block], which reads an answer of the current server. */
-        fun <T> reading(block: () -> T): T = try {
-            block()
-        } catch (e: DnsMessageException) {
-            throw failure("sent an answer that cannot be used", e)
         }
 
         private fun reason(failure: Exception): String = when {
@@ -265,13 +200,5 @@ class EncryptedDns internal constructor(
             "2001:4860:4860::8888#dns.google",
             "2001:4860:4860::8844#dns.google"
         ).map(DnsTlsServer::parse)
-
-        private const val MAX_NAME_LENGTH = 253
-        private val QUERY_LABEL = Regex("[A-Za-z0-9_-]{1,63}")
-
-        private fun isQueryName(hostname: String): Boolean {
-            val name = hostname.removeSuffix(".")
-            return name.length <= MAX_NAME_LENGTH && name.split('.').all(QUERY_LABEL::matches)
-        }
     }
 }

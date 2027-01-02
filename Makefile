@@ -3,7 +3,7 @@
 .PHONY: help build clean test test-shard unit-shard-weights coverage-merge integration-test protocol-test webauthn-test install \
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native \
-	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
+	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test notices-fetch-test notices docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
 	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test codeql-sources-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test argon2-reference-kat store-graphics test-pkgs-test tlsproof
 
@@ -242,7 +242,7 @@ lint: android-lint ## Android lint on the debug variant (the repository's own ga
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test codeql-sources-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test argon2-reference-kat ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + the CodeQL job's Android SDK + the CodeQL database's C files and ABIs + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals + the Argon2 source against its known answers
+lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test codeql-sources-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test notices-fetch-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test argon2-reference-kat ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + the CodeQL job's Android SDK + the CodeQL database's C files and ABIs + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the fetch of the notices' files + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals + the Argon2 source against its known answers
 
 # The Argon2 reference implementation of app/src/main/cpp, compiled for this
 # host with gcc: SHA256SUMS, the pin and passphrase records of
@@ -400,11 +400,23 @@ sbom: ## Write the release APK's CycloneDX JSON SBOM, every dependency on releas
 sbom-check-test: ## Test sbom-check.sh, the SBOM's shape check, against a small SBOM and broken copies of it (bash + jq, offline)
 	./scripts/sbom-check-test.sh
 
-licence-check: sbom ## Generate the release SBOM and fail on a dependency whose licence docs/licence-allowlist does not cover (needs jq)
-	./scripts/licence-check.sh $(SBOM) docs/licence-allowlist
+# The one file of notices: the app's Licences screen reads it and a release
+# publishes it.
+NOTICES := app/src/main/res/raw/third_party_notices.md
+NOTICES_FILES := app/build/reports/sbom/notices-files.tsv
+notices: sbom ## Write the third-party notices from the release SBOM and the files of its parts (needs jq, a JDK and the network); commit the result
+	NOTICES_SBOM=$(CURDIR)/$(SBOM) NOTICES_OUT=$(CURDIR)/$(NOTICES_FILES) \
+	  $(GRADLE) --no-configuration-cache --init-script scripts/notices.init.gradle :app:noticesParts
+	./scripts/notices.sh $(SBOM) $(NOTICES_FILES) $(NOTICES)
 
-licence-check-test: ## Test licence-check.sh, the dependency licence check, against small SBOMs and allowlists (bash + jq, offline)
+licence-check: sbom ## Generate the release SBOM and fail on a dependency whose licence docs/licence-allowlist does not cover or that has no entry in the notices, or one whose licence text is another licence's, cut short or not closed (needs jq)
+	./scripts/licence-check.sh $(SBOM) docs/licence-allowlist $(NOTICES)
+
+licence-check-test: ## Test licence-check.sh, the dependency licence check, and notices.sh, which writes the notices it reads, against small SBOMs and allowlists (bash + jq + jar, offline)
 	./scripts/licence-check-test.sh
+
+notices-fetch-test: ## Test that scripts/notices.init.gradle tells an archive that was never published from one that could not be fetched, with the real Gradle and a small repository on the loopback address (bash + jq + a JDK + Gradle, offline)
+	GRADLEW="$(GRADLEW)" ./scripts/notices-fetch-test.sh
 
 docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and integration images (skips a tag the daemon holds)
 

@@ -95,7 +95,9 @@ class XkmsServerConfiguredException : IllegalStateException(
  * fails ends the ceremony with its own cause.
  *
  * [allowedPcrBanks] answers the PCR banks the desktop's quote may use. It is
- * asked once, directly before the quote is.
+ * asked when the enrollment package is verified, before the credential
+ * activation, and again directly before the quote is asked for, so that a
+ * policy changed in between counts.
  *
  * [onboardingRequired] is set when trusted computing requires a trusted IDevID
  * or full attestation: the desktop is then trusted only once the ceremony has
@@ -326,6 +328,14 @@ class TcgEnrollmentCeremony(
             val iak = csr.iak
             val idevid = csr.idevid
 
+            // The quote of step 4 is made in the PCR bank of this IAK. When
+            // that bank is refused the activation could lead to nothing, so
+            // the desktop's TPM is not asked for it.
+            val quoteCheck = DesktopQuoteCheck(requester, allowedPcrBanks)
+            quoteCheck.refusalBeforeAsking(iak)?.let {
+                refuseEnrollment(publicKeyHex, deviceName, refusalOf(it))
+            }
+
             // Step 3: credential activation. Only a TPM holding both this
             // endorsement key and this attestation key can recover the secret.
             // The secret is wrapped by RSA-OAEP to an RSA EK and by ECDH with
@@ -380,15 +390,12 @@ class TcgEnrollmentCeremony(
             }
             Log.i(TAG, "Credential activation proved TPM possession for $deviceName")
 
-            // Step 4: a fresh quote, bound to a nonce this phone chose.
-            val checked = when (val result = DesktopQuoteCheck(requester, allowedPcrBanks).run(iak)) {
+            // Step 4: a fresh quote, bound to a nonce this phone chose. The
+            // check looks at the PCR bank again before it asks: the policy can
+            // have changed during the activation.
+            val checked = when (val result = quoteCheck.run(iak)) {
                 is QuoteCheck.Verified -> result
-                is QuoteCheck.NoPcrBank -> refuseEnrollment(
-                    publicKeyHex, deviceName, EnrollmentRefusal.MalformedPackage(result.detail)
-                )
-                is QuoteCheck.BankNotAllowed -> refuseEnrollment(
-                    publicKeyHex, deviceName, EnrollmentRefusal.QuoteInvalid(result.detail)
-                )
+                is QuoteCheck.BankRefused -> refuseEnrollment(publicKeyHex, deviceName, refusalOf(result))
                 is QuoteCheck.NoAnswer -> refuseEnrollment(
                     publicKeyHex, deviceName, EnrollmentRefusal.ActivationUnsupported(result.detail)
                 )
@@ -625,6 +632,12 @@ class TcgEnrollmentCeremony(
     ): Nothing = refuseEnrollment(
         enrolledRepo.takeUnless { isPairedAgain(deviceId) }, deviceId, deviceName, refusal
     )
+
+    /** The refusal a refused PCR bank ends enrollment with, the same wherever the bank is checked. */
+    private fun refusalOf(refused: QuoteCheck.BankRefused): EnrollmentRefusal = when (refused) {
+        is QuoteCheck.NoPcrBank -> EnrollmentRefusal.MalformedPackage(refused.detail)
+        is QuoteCheck.BankNotAllowed -> EnrollmentRefusal.QuoteInvalid(refused.detail)
+    }
 
     /**
      * Resolves and checks the endorsement key certificate for [csr].

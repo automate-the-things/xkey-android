@@ -35,7 +35,7 @@ import java.util.concurrent.CopyOnWriteArrayList
  *
  * `BootstrapClientTest` can only assert the configuration guard, because DANE
  * resolves TLSA records before it builds a request and there is no resolver to
- * answer it. Here a loopback DNS server supplies the records, and the HTTPS leg
+ * answer it. Here a loopback DNS-over-TLS server supplies the records, and the HTTPS leg
  * is short-circuited by an interceptor -- which works precisely because
  * `createDaneHttpClient` derives its client from the injected one, so the whole
  * branch runs without a TLS server whose chain has to match a TLSA digest.
@@ -45,7 +45,8 @@ class BootstrapDaneFetchTest {
     private val host = "kms.example.test"
     private val bootstrapPath = "/v1/ca/bootstrap"
 
-    private var dns: DnsStubServer? = null
+    private var dns: DnsTlsStubServer? = null
+    private val dnsIdentity = TestPki.selfSigned(DNS_NAME, dnsNames = listOf(DNS_NAME))
     private val queriedNames = CopyOnWriteArrayList<String>()
 
     @Before
@@ -66,35 +67,25 @@ class BootstrapDaneFetchTest {
     }
 
     /** A resolver that answers every TLSA query with one DANE-EE record. */
-    private fun startDns(): DnsStubServer = DnsStubServer { query, _ ->
-        val name = DnsWire.queriedName(query)
-        queriedNames.add(name)
-        DnsWire.replyTo(
-            query,
-            listOf(
-                DnsAnswer(
-                    owner = name,
-                    type = DnsWire.TYPE_TLSA,
-                    rdata = DnsWire.tlsaRdata(
-                        TlsaRecord.USAGE_DANE_EE,
-                        TlsaRecord.SELECTOR_SPKI,
-                        TlsaRecord.MATCHING_SHA256,
-                        ByteArray(32) { 0x5A }
-                    )
-                )
-            )
+    private fun startDns(flags: Int = DnsWire.FLAGS_OK): NameLookup {
+        val record = DnsWire.tlsaRdata(
+            TlsaRecord.USAGE_DANE_EE,
+            TlsaRecord.SELECTOR_SPKI,
+            TlsaRecord.MATCHING_SHA256,
+            ByteArray(32) { 0x5A }
         )
-    }.also { dns = it }
+        val respond = DnsTlsStubServer.answeringTlsa(host, listOf(record), flags) { queriedNames.add(it) }
+        val server = DnsTlsStubServer(dnsIdentity, respond = respond).also { dns = it }
+        return lookupAt(server.port)
+    }
 
-    private fun settings(
-        serverUrl: String = "https://$host:8443",
-        dnsServer: String
-    ) = BootstrapSettingsData(
+    private fun lookupAt(port: Int) = DnsTlsStubServer.lookupAt(port, dnsIdentity, DNS_NAME)
+
+    private fun settings(serverUrl: String = "https://$host:8443") = BootstrapSettingsData(
         methodOrder = listOf(BootstrapMethod.DANE),
         perMethodTimeoutSeconds = 15,
         daneEnabled = true,
         daneServerUrl = serverUrl,
-        daneDnsServer = dnsServer,
         daneRequireDnssec = true,
         noiseEnabled = false,
         spkiEnabled = false,
@@ -105,7 +96,7 @@ class BootstrapDaneFetchTest {
         endpoint: StubBootstrapEndpoint,
         serverUrl: String = "https://$host:8443"
     ): CABundleResult = runBlocking {
-        BootstrapClient(settings(serverUrl, startDns().address), endpoint.client())
+        BootstrapClient(settings(serverUrl), endpoint.client(), startDns())
             .fetchWithMethod(BootstrapMethod.DANE)
     }
 
@@ -115,7 +106,7 @@ class BootstrapDaneFetchTest {
         expected: Class<T>
     ): T = assertThrows(expected) {
         runBlocking {
-            BootstrapClient(settings(serverUrl, startDns().address), endpoint.client())
+            BootstrapClient(settings(serverUrl), endpoint.client(), startDns())
                 .fetchWithMethod(BootstrapMethod.DANE)
         }
     }
@@ -215,8 +206,9 @@ class BootstrapDaneFetchTest {
     @Test
     fun rejectsAServerUrlThatIsNotAUrl() {
         val client = BootstrapClient(
-            settings(serverUrl = "ht!tp://[not-a-url", dnsServer = "127.0.0.1:5353"),
-            StubBootstrapEndpoint.failing().client()
+            settings(serverUrl = "ht!tp://[not-a-url"),
+            StubBootstrapEndpoint.failing().client(),
+            lookupAt(5353)
         )
 
         val failure = assertThrows(DANEException::class.java) {
@@ -230,8 +222,9 @@ class BootstrapDaneFetchTest {
     @Test(timeout = 30_000)
     fun reportsATlsaLookupFailure() {
         val client = BootstrapClient(
-            settings(dnsServer = DnsStubServer.unusedAddress()).copy(perMethodTimeoutSeconds = 5),
-            StubBootstrapEndpoint.failing().client()
+            settings().copy(perMethodTimeoutSeconds = 5),
+            StubBootstrapEndpoint.failing().client(),
+            lookupAt(DnsStubServer.unusedAddress().substringAfter(':').toInt())
         )
 
         val failure = assertThrows(DANEException::class.java) {
@@ -246,22 +239,10 @@ class BootstrapDaneFetchTest {
     fun reportsAnUnsignedTlsaAnswerAsALookupFailure() {
         // The resolver requires the AD flag, so an answer that was not
         // DNSSEC-validated must not be usable for bootstrap.
-        dns = DnsStubServer { query, _ ->
-            DnsWire.replyTo(
-                query,
-                listOf(
-                    DnsAnswer(
-                        owner = DnsWire.queriedName(query),
-                        type = DnsWire.TYPE_TLSA,
-                        rdata = DnsWire.tlsaRdata(3, 1, 1, ByteArray(32))
-                    )
-                ),
-                flags = DnsWire.FLAGS_OK and DnsWire.FLAG_AD.inv()
-            )
-        }
         val client = BootstrapClient(
-            settings(dnsServer = dns!!.address),
-            StubBootstrapEndpoint.failing().client()
+            settings(),
+            StubBootstrapEndpoint.failing().client(),
+            startDns(flags = DnsWire.FLAGS_OK and DnsWire.FLAG_AD.inv())
         )
 
         val failure = assertThrows(DANEException::class.java) {
@@ -269,5 +250,9 @@ class BootstrapDaneFetchTest {
         }
 
         assertTrue(failure.reason, failure.reason.contains("TLSA lookup failed"))
+    }
+
+    private companion object {
+        const val DNS_NAME = "dns.example.test"
     }
 }

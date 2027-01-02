@@ -57,6 +57,15 @@ class OathAdapter(
         holder.bind(getItem(position))
     }
 
+    /** With a [CodeChanged] payload only the code and countdown are written; the row stays as it is. */
+    override fun onBindViewHolder(holder: ViewHolder, position: Int, payloads: MutableList<Any>) {
+        if (payloads.isNotEmpty() && payloads.all { it === CodeChanged }) {
+            holder.bindCode(getItem(position))
+        } else {
+            super.onBindViewHolder(holder, position, payloads)
+        }
+    }
+
     private fun buildPremiumOathCard(context: Context): com.google.android.material.card.MaterialCardView {
         val card = PremiumCardFactory.createElevatedCard(context).apply {
             (layoutParams as LinearLayout.LayoutParams).apply {
@@ -218,6 +227,19 @@ class OathAdapter(
         private val countdownView: TextView = itemView.findViewWithTag("countdown")
         private val progressView: ProgressBar = itemView.findViewWithTag("progress")
 
+        init {
+            // Set once, so a refresh of the row never replaces them under a press.
+            itemView.setOnClickListener { listed()?.let(onItemClick) }
+            itemView.setOnLongClickListener { listed()?.let(onItemLongClick) ?: false }
+        }
+
+        /**
+         * The item the list holds for this row now, or null when the row has no position in it.
+         * The row itself is not redrawn for a change it does not show, such as a new counter.
+         */
+        private fun listed(): OathCredentialWithCode? =
+            bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }?.let { getItem(it) }
+
         fun bind(item: OathCredentialWithCode) {
             // Initial letter
             val initial = item.credential.issuer
@@ -242,6 +264,13 @@ class OathAdapter(
                 View.GONE
             }
 
+            progressView.max = item.credential.periodSeconds
+
+            bindCode(item)
+        }
+
+        /** Writes what changes with every refresh: the code, the countdown and the progress. */
+        fun bindCode(item: OathCredentialWithCode) {
             // OTP code
             codeView.text = formatCode(item.code)
 
@@ -249,12 +278,7 @@ class OathAdapter(
             countdownView.text = "${item.secondsRemaining}s"
 
             // Progress bar
-            progressView.max = item.credential.periodSeconds
             progressView.progress = item.secondsRemaining
-
-            // Click handlers
-            itemView.setOnClickListener { onItemClick(item) }
-            itemView.setOnLongClickListener { onItemLongClick(item) }
         }
     }
 
@@ -272,10 +296,28 @@ class OathAdapter(
             newItem: OathCredentialWithCode
         ): Boolean {
             return oldItem.credential.oathId == newItem.credential.oathId &&
+                sameCredentialShown(oldItem, newItem) &&
                 oldItem.code == newItem.code &&
                 oldItem.secondsRemaining == newItem.secondsRemaining
         }
+
+        /** [CodeChanged] when only the code or countdown differs; null asks for a full bind. */
+        override fun getChangePayload(
+            oldItem: OathCredentialWithCode,
+            newItem: OathCredentialWithCode
+        ): Any? = if (sameCredentialShown(oldItem, newItem)) CodeChanged else null
+
+        /** Whether the row shows the same of both credentials, apart from the code and countdown. */
+        private fun sameCredentialShown(
+            oldItem: OathCredentialWithCode,
+            newItem: OathCredentialWithCode
+        ): Boolean = oldItem.credential.issuer == newItem.credential.issuer &&
+            oldItem.credential.accountName == newItem.credential.accountName &&
+            oldItem.credential.periodSeconds == newItem.credential.periodSeconds
     }
+
+    /** The change payload of a row whose code or countdown alone is new. */
+    private object CodeChanged
 
     companion object {
         /**

@@ -230,7 +230,7 @@ echo "EVENT=$event"
 
         # ---- A: the marker ------------------------------------------------------
         fixed = "EARLIER 1: FIXED\nEARLIER 2: FIXED\nAll good."
-        r = decide(doc("ok", [finding("P1")]), scoped=None)
+        r = decide(doc("ok", [finding("P1")]), scoped=None, blocking="P0 P1")
         m = r["body"].split("\n", 1)[0]
         check(r["event"] == "REQUEST_CHANGES" and f" round=2 base={base} base_ref=main -->" in m, f"A1 a full round's marker names the base commit and branch ({m!r} {r['log'][-200:]})")
         s = scope([review(1, "CHANGES_REQUESTED", r["body"])], head=H2)
@@ -314,8 +314,8 @@ unavailable() {{ echo "UNAVAILABLE: $1"; exit 7; }}
         for p in ("P1", "P2", "P3"):
             r = decide(doc(fixed, [finding(p, "an old one", "z.go", 9)]))
             check(r["event"] == "APPROVED" and "## Follow-up" in r["body"] and f"**{p}** an old one" not in r["body"], f"D2 a {p} outside it: follow-up, approved ({r['event']})")
-        r = decide(doc(fixed, [finding("P1", "new", "a.go", 1)]))
-        check(r["event"] == "REQUEST_CHANGES", f"D3 a P1 in the fix diff still blocks ({r['event']})")
+        r = decide(doc(fixed, [finding("P1", "new", "a.go", 1)]), blocking="P0 P1")
+        check(r["event"] == "REQUEST_CHANGES", f"D3 a P1 in the fix diff blocks when the set names P1 ({r['event']})")
 
         # ---- E: the Claude round's change ----------------------------------------
         fetch = once(r"\n        run: \|\n(.*?)(?=\n\S|\n        [a-z-]+:|\Z)", "\n" + step(job(cls, "review-claude"), "Read the change") + "\n", "the fetch step's run block")
@@ -351,7 +351,7 @@ unavailable() {{ echo "UNAVAILABLE: $1"; exit 7; }}
         check(rc == 0 and "verdict=" not in out and diff == text("a.go", "FIX"), f"E1 what a merge of the base brought in is dropped, a binary too; the fix stays ({rc} {out!r} {diff!r})")
         check("no longer changes" not in p, "E2 ... and the prompt does not name files no finding is in")
         rc, o, out, p, diff, _ = fetch_run(sc_of(one), text("a.go", "FIX") + binary("own.bin"), text("a.go", "WHOLE") + binary("own.bin"))
-        check(rc == 0 and "verdict=unavailable" in out and p == "", f"E3 a binary the pull request itself changes: Claude is unavailable ({rc} {out!r})")
+        check(rc == 1 and "verdict=unavailable" in out and p == "", f"E3 a binary the pull request itself changes: Claude is unavailable ({rc} {out!r})")
         rc, o, out, p, diff, _ = fetch_run(sc_of(one, item("P1", "gone", "sub/b.go:3")), text("a.go", "FIX") + text("sub/b.go", "BASE"), text("a.go", "WHOLE"))
         check(rc == 0 and diff == text("a.go", "FIX") and "The pull request no longer changes sub/b.go: a finding in it is fixed." in p,
               f"E4 a file with a finding that is back at the base's: dropped, and the prompt says so ({diff!r})")
@@ -364,7 +364,7 @@ unavailable() {{ echo "UNAVAILABLE: $1"; exit 7; }}
         check(rc == 0 and diff == text("a.go", "WHOLE") + text("c.go", "WHOLE"), "E7 a full round reads the whole change, unfiltered")
 
         # ---- F: one blocking set -------------------------------------------------
-        for val, want in ((None, "P0 or P1"), ("", "P0 or P1"), ("P0", "P0"), ("P1 P0 P2", "P0 or P1 or P2"), ("P2\nP0", "P0 or P2"), ("P1 P2", "P0 or P1"), ("bogus", "P0 or P1")):
+        for val, want in ((None, "P0"), ("", "P0"), ("P0", "P0"), ("P1 P0 P2", "P0 or P1 or P2"), ("P2\nP0", "P0 or P2"), ("P1 P2", "P0 or P1"), ("bogus", "P0 or P1")):
             rc, o, out, p, diff, _ = fetch_run(sc_of(one), merged, text("a.go", "WHOLE"), blocking=val)
             rf, of, outf, pf, _, _ = fetch_run(None, merged, text("a.go", "WHOLE"), blocking=val)
             check(rc == 0 and f"VERDICT: APPROVE   (every earlier {want} is fixed, the fix diff has no {want}, and you saw no P0)" in p

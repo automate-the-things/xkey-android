@@ -13,8 +13,9 @@
 #   2. dispatches release.yml again for each alpha tag on main that awaits
 #      publication, when all of these hold:
 #      - no published (not draft) release holds xkey-android-<tag>.apk,
-#        SHA256SUMS and signer-cert-sha256.txt, plus xkey-android-<tag>.aab
-#        and xkey-android-<tag>.cdx.json (the SBOM), each when the tag's own
+#        SHA256SUMS and signer-cert-sha256.txt, plus xkey-android-<tag>.aab,
+#        xkey-android-<tag>.cdx.json (the SBOM) and
+#        third-party-notices-<tag>.md, each when the tag's own
 #        release.yml publishes one, all fully uploaded;
 #      - the tagged commit is at most LOOKBACK_DAYS old;
 #      - no release.yml run for the tag is queued or running, and it has had
@@ -26,7 +27,8 @@
 #      that has no v* tag yet, and dispatches release.yml on each new tag.
 #      With no v* tag on main yet, only the commit whose CI run started this
 #      run is tagged.
-#      A commit that changes documentation only (DOCS_ONLY_PATTERN of ci.yml)
+#      A commit that changes documentation only (DOCS_ONLY_PATTERN of ci.yml,
+#      without the files of APP_INPUT_PATTERN, which the app packs)
 #      gets no tag: its CI run skips the build and the tests, so it proves
 #      nothing about the code below it. One exception: code that reached main in
 #      one push with later documentation commits has no CI run of its own. The
@@ -215,6 +217,10 @@ jobs:
             if git grep -qF "xkey-android-\$TAG.cdx.json" "refs/tags/$rtag" -- .github/workflows/release.yml; then
               required+=("xkey-android-$rtag.cdx.json")
             fi
+            # The same for the third-party notices.
+            if git grep -qF "third-party-notices-\$TAG.md" "refs/tags/$rtag" -- .github/workflows/release.yml; then
+              required+=("third-party-notices-$rtag.md")
+            fi
             complete=1
             for name in "${required[@]}"; do
               if [[ -z "${uploaded["$rtag $name"]:-}" ]]; then
@@ -304,6 +310,9 @@ jobs:
           # CI skips the build and the tests of a push that changes
           # documentation only, so such a run is green on failed code too.
           DOCS_ONLY_PATTERN='(\.md$|^docs/)'   # as in ci.yml
+          # What the app packs, the third-party notices above all, and the
+          # licence allowlist are never documentation; as in ci.yml.
+          APP_INPUT_PATTERN='^(app/src/main/res/|docs/licence-allowlist$)'
 
           # Is every file commit $1 changes documentation? No parent, an
           # unreadable or an empty diff is no.
@@ -311,6 +320,7 @@ jobs:
             local files rc=0
             files=$(git diff --name-only --no-renames "$1^1" "$1" 2>/dev/null) || return 1
             [[ -n "$files" ]] || return 1
+            ! grep -qE "$APP_INPUT_PATTERN" <<< "$files" || return 1
             grep -qvE "$DOCS_ONLY_PATTERN" <<< "$files" || rc=$?
             [[ "$rc" == 1 ]]
           }

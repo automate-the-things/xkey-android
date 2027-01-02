@@ -34,11 +34,14 @@ internal sealed interface QuoteCheck {
     /** The quote answers this request's nonce and verified under the key at [verifiedAt]. */
     class Verified(val quote: RemoteGetAttestationQuoteResult, val verifiedAt: Long) : QuoteCheck
 
-    /** The key names itself with a hash that has no PCR bank, so nothing was asked. */
-    class NoPcrBank(val detail: String) : QuoteCheck
+    /** The key's PCR bank is refused, so no quote was asked for. */
+    sealed interface BankRefused : QuoteCheck
 
-    /** A quote over the key's PCR bank is not allowed, so nothing was asked. */
-    class BankNotAllowed(val detail: String) : QuoteCheck
+    /** The key names itself with a hash that has no PCR bank. */
+    class NoPcrBank(val detail: String) : BankRefused
+
+    /** A quote over the key's PCR bank is not allowed. */
+    class BankNotAllowed(val detail: String) : BankRefused
 
     /** The desktop answered with an error, or did not answer. */
     class NoAnswer(val detail: String) : QuoteCheck
@@ -53,8 +56,8 @@ internal sealed interface QuoteCheck {
  * desktop use this one check.
  *
  * [allowedBanks] answers the PCR banks a quote may use. It is asked at each
- * [run], so a changed policy counts from the next check on, and what it throws
- * is passed on.
+ * [refusalBeforeAsking] and each [run], so a changed policy counts from the
+ * next of them on, and what it throws is passed on.
  */
 internal class DesktopQuoteCheck(
     private val requester: EnrollmentRequester,
@@ -76,19 +79,29 @@ internal class DesktopQuoteCheck(
     }
 
     /**
-     * Asks for a quote made with the attestation key [iak]. A key whose PCR
-     * bank is not allowed is asked nothing. Whatever the requester throws
-     * besides a [ProtocolException] is passed on.
+     * Why no quote made with the attestation key [iak] can be accepted now, or
+     * null when one can. It asks the desktop nothing. [run] looks here itself,
+     * so a caller needs this only to refuse a key before other work.
      */
-    suspend fun run(iak: TpmPublicArea): QuoteCheck {
-        val nonce = ByteArray(NONCE_SIZE).also { secureRandom.nextBytes(it) }
+    suspend fun refusalBeforeAsking(iak: TpmPublicArea): QuoteCheck.BankRefused? {
         // A nameAlg with no PCR bank is a property of the key, not of a quote:
         // none can be asked for, because there is no bank to ask about.
         val pcrBank = TpmAlg.bankName(iak.nameAlg)
             ?: return QuoteCheck.NoPcrBank(
                 "IAK names itself with hash 0x%04x, which has no PCR bank".format(iak.nameAlg)
             )
-        bankRefusal(pcrBank)?.let { return QuoteCheck.BankNotAllowed(it) }
+        return bankRefusal(pcrBank)?.let { QuoteCheck.BankNotAllowed(it) }
+    }
+
+    /**
+     * Asks for a quote made with the attestation key [iak]. A key whose PCR
+     * bank is refused ([refusalBeforeAsking]) is asked nothing. Whatever the
+     * requester throws besides a [ProtocolException] is passed on.
+     */
+    suspend fun run(iak: TpmPublicArea): QuoteCheck {
+        refusalBeforeAsking(iak)?.let { return it }
+        val pcrBank = checkNotNull(TpmAlg.bankName(iak.nameAlg)) { "a key with no PCR bank was not refused" }
+        val nonce = ByteArray(NONCE_SIZE).also { secureRandom.nextBytes(it) }
         val quote = requester.ask(
             MethodNames.REMOTE_GET_ATTESTATION_QUOTE,
             RemoteGetAttestationQuoteParams(

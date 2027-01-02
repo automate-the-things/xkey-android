@@ -20,7 +20,7 @@ import com.automatethethings.xkey.settings.BootstrapSettingsData
 /**
  * The settings for the one bootstrap started from the trust store's dialog.
  *
- * Only the DNS server, DNS over TLS and the timeout per method come from
+ * Only the name lookup, its DNS servers and the timeout per method come from
  * [stored]. The servers come from [url] and [noiseKey] and [spkiPin] from the
  * dialog, so a stored server, key or pin is never used for a server the user
  * typed. DNSSEC stays required whatever is stored, and only [method] is
@@ -37,8 +37,8 @@ internal fun bootstrapDialogSettings(
 ): BootstrapSettingsData? {
     val base = BootstrapSettingsData(
         perMethodTimeoutSeconds = stored.perMethodTimeoutSeconds,
-        daneDnsServer = stored.daneDnsServer,
-        daneDnsOverTls = stored.daneDnsOverTls
+        nameLookup = stored.nameLookup,
+        dnsServers = stored.dnsServers
     )
     val derived = base.deriveFromUrl(url)
     // deriveFromUrl returns its receiver for a URL it does not accept.

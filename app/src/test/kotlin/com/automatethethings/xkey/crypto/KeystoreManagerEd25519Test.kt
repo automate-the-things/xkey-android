@@ -354,4 +354,85 @@ class KeystoreManagerEd25519Test {
         }
         Unit
     }
+
+    /**
+     * Some Android versions have no provider that reads an X.509 Ed25519
+     * public key. The check of a signature asks none for that algorithm, so a
+     * valid signature is accepted there too, and every other one is refused.
+     */
+    @Test
+    fun `an Ed25519 signature is checked without a platform provider`() {
+        val message = "challenge".toByteArray()
+        val own = signed("Ed25519", credentialPair, message)
+        val other = signed("Ed25519", stalePair, message)
+        val der = credentialPair.public.encoded
+        mockkStatic(KeyFactory::class)
+        every { KeyFactory.getInstance("Ed25519") } throws java.security.NoSuchAlgorithmException("Ed25519")
+        mockkStatic(java.security.Signature::class)
+        every { java.security.Signature.getInstance("Ed25519") } throws java.security.NoSuchAlgorithmException("Ed25519")
+        val manager = manager(34)
+        fun verifies(data: ByteArray, signature: ByteArray, key: ByteArray = der) =
+            manager.verifiesUnder(key, "Ed25519", null, data, signature)
+
+        assertTrue("the key's own signature is refused", verifies(message, own))
+        assertFalse("another key's signature is accepted", verifies(message, other))
+        assertFalse("the signature is accepted under another key", verifies(message, own, stalePair.public.encoded))
+        assertFalse("a signature over other data is accepted", verifies("changed".toByteArray(), own))
+        assertFalse("a cut signature is accepted", verifies(message, own.copyOf(own.size - 1)))
+        assertFalse("an empty signature is accepted", verifies(message, ByteArray(0)))
+        assertFalse("a lengthened signature is accepted", verifies(message, own + 0))
+        assertFalse("a key that is no X.509 key is accepted", verifies(message, own, byteArrayOf(1, 2, 3)))
+        assertFalse("an EC key is accepted as an Ed25519 key", verifies(message, own, EC_PAIR.public.encoded))
+        verify(exactly = 0) { KeyFactory.getInstance("Ed25519") }
+        verify(exactly = 0) { java.security.Signature.getInstance("Ed25519") }
+    }
+
+    @Test
+    fun `RSA, EC and ML-DSA signatures are checked under their own key`() {
+        val message = "challenge".toByteArray()
+        val changed = "changed".toByteArray()
+        val manager = manager(34)
+        for ((algorithm, pair) in listOf("SHA256withRSA" to RSA_PAIR, "SHA256withECDSA" to EC_PAIR)) {
+            val signature = signed(algorithm, pair, message)
+            assertTrue(algorithm, manager.verifiesUnder(pair.public.encoded, algorithm, null, message, signature))
+            assertFalse("$algorithm over other data", manager.verifiesUnder(pair.public.encoded, algorithm, null, changed, signature))
+            assertFalse(
+                "$algorithm under an Ed25519 key",
+                manager.verifiesUnder(credentialPair.public.encoded, algorithm, null, message, signature)
+            )
+        }
+
+        val set = MlDsaParameterSet.ML_DSA_44
+        val mlDsa = org.bouncycastle.crypto.generators.MLDSAKeyPairGenerator().apply {
+            init(
+                org.bouncycastle.crypto.params.MLDSAKeyGenerationParameters(
+                    java.security.SecureRandom(),
+                    PqcSoftwareKeyStore.bcParameters(set)
+                )
+            )
+        }.generateKeyPair()
+        val spki = org.bouncycastle.crypto.util.SubjectPublicKeyInfoFactory.createSubjectPublicKeyInfo(mlDsa.public).encoded
+        val signature = org.bouncycastle.crypto.signers.MLDSASigner().run {
+            init(true, mlDsa.private)
+            update(message, 0, message.size)
+            generateSignature()
+        }
+        assertTrue("ML-DSA", manager.verifiesUnder(spki, "ML-DSA", set, message, signature))
+        assertFalse("ML-DSA over other data", manager.verifiesUnder(spki, "ML-DSA", set, changed, signature))
+    }
+
+    private fun signed(algorithm: String, pair: java.security.KeyPair, data: ByteArray): ByteArray =
+        java.security.Signature.getInstance(algorithm).run {
+            initSign(pair.private)
+            update(data)
+            sign()
+        }
+
+    private companion object {
+        // Made with the class, before any test mocks KeyPairGenerator.
+        val RSA_PAIR: java.security.KeyPair =
+            KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
+        val EC_PAIR: java.security.KeyPair =
+            KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+    }
 }

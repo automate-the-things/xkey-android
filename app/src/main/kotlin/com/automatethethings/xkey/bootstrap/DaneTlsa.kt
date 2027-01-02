@@ -14,11 +14,8 @@
  */
 package com.automatethethings.xkey.bootstrap
 
-import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.security.cert.CertPathValidator
@@ -180,42 +177,13 @@ class DnsTlsaResolver internal constructor(
     internal fun buildQuery(qname: String): ByteArray =
         DnsMessage.query(qname, DnsRecordType.TLSA, dnssecOk = true, hideClientSubnet = encryptedDns != null)
 
-    /**
-     * Sends [query] over UDP and returns the first datagram that actually came
-     * from the configured server. Accepting any arriving datagram would let an
-     * off-path attacker race the real resolver, so the socket is connected (the
-     * kernel then drops foreign sources) and the source address and port are
-     * re-checked on every datagram; unmatched datagrams are discarded and the
-     * receive is retried until the overall timeout expires.
-     */
-    private fun exchangeUdp(query: ByteArray): ByteArray {
-        DatagramSocket().use { socket ->
-            val address = InetAddress.getByName(serverHost)
-            socket.connect(address, serverPort)
-            socket.send(DatagramPacket(query, query.size, address, serverPort))
+    private fun exchangeUdp(query: ByteArray): ByteArray =
+        PlainDnsExchange.overUdp(plainServer(), query, Deadline.after(timeoutMs.toLong()))
 
-            val deadline = System.nanoTime() + timeoutMs * 1_000_000L
-            val buffer = ByteArray(DnsMessage.UDP_PAYLOAD_SIZE)
-            while (true) {
-                val remainingMs = (deadline - System.nanoTime()) / 1_000_000L
-                if (remainingMs <= 0) throw DaneTlsaException("DNS query timed out")
-                socket.soTimeout = remainingMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-                val packet = DatagramPacket(buffer, buffer.size)
-                socket.receive(packet)
-                if (packet.address == address && packet.port == serverPort) {
-                    return buffer.copyOf(packet.length)
-                }
-            }
-        }
-    }
+    private fun exchangeTcp(query: ByteArray): ByteArray =
+        PlainDnsExchange.overTcp(plainServer(), query, Deadline.after(timeoutMs.toLong()))
 
-    private fun exchangeTcp(query: ByteArray): ByteArray {
-        Socket().use { socket ->
-            socket.soTimeout = timeoutMs
-            socket.connect(InetSocketAddress(serverHost, serverPort), timeoutMs)
-            return DnsTlsConnection.exchangeStream(socket, query)
-        }
-    }
+    private fun plainServer() = InetSocketAddress(InetAddress.getByName(serverHost), serverPort)
 
     /**
      * Performs the exchange over DNS-over-TLS ([DnsTlsConnection]): the DNS
