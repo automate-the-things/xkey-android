@@ -30,6 +30,7 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.oath.OathCredentialEntity
 import com.automatethethings.xkey.oath.OathCredentialWithCode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -45,7 +46,7 @@ import org.robolectric.annotation.Config
  * The OATH list is refreshed every second. A refresh of an unchanged
  * credential writes its code and countdown into the row on screen, so a press
  * that lies over a refresh still lands, and a press always hands over the
- * item the row shows at that moment.
+ * item the list holds at that moment.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -120,6 +121,37 @@ class OathAdapterUpdateTest {
     }
 
     @Test
+    fun `a click and a long click hand over a credential whose counter alone is new`() {
+        show(item(oathType = "HOTP", counter = 1))
+        val holder = row()
+        val newest = item(oathType = "HOTP", counter = 2)
+        show(newest)
+
+        assertSame("the row has a new view holder", holder, row())
+        assertTrue(holder.itemView.performClick())
+        assertTrue(holder.itemView.performLongClick())
+
+        assertEquals(1, clicked.size)
+        assertSame(newest, clicked.single())
+        assertEquals(1, longClicked.size)
+        assertSame(newest, longClicked.single())
+    }
+
+    @Test
+    fun `a click and a long click on a row that left the list hand over nothing`() {
+        val holder = row()
+        submit(emptyList())
+
+        assertEquals(RecyclerView.NO_POSITION, holder.bindingAdapterPosition)
+        holder.itemView.performClick()
+        // The row has no parent any more that could take an unhandled long click.
+        assertFalse(shadowOf(holder.itemView).onLongClickListener.onLongClick(holder.itemView))
+
+        assertEquals(emptyList<OathCredentialWithCode>(), clicked)
+        assertEquals(emptyList<OathCredentialWithCode>(), longClicked)
+    }
+
+    @Test
     fun `a changed issuer, account name or period binds the whole row`() {
         show(item(issuer = "Zebra", accountName = "bob@example.com", periodSeconds = 60))
 
@@ -138,8 +170,18 @@ class OathAdapterUpdateTest {
 
     /** Submits [item] as the list and waits until the row on screen is laid out with it. */
     private fun show(item: OathCredentialWithCode) {
+        submit(listOf(item))
+        list.measure(
+            View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY)
+        )
+        list.layout(0, 0, WIDTH, HEIGHT)
+    }
+
+    /** Submits [items] and waits until the adapter holds them. */
+    private fun submit(items: List<OathCredentialWithCode>) {
         var committed = false
-        adapter.submitList(listOf(item)) { committed = true }
+        adapter.submitList(items) { committed = true }
         // The diff runs on a background thread and posts its result here.
         val deadline = System.nanoTime() + 10_000_000_000L
         while (!committed && System.nanoTime() < deadline) {
@@ -148,11 +190,6 @@ class OathAdapterUpdateTest {
         }
         assertTrue("the list was not updated within 10 s", committed)
         shadowOf(Looper.getMainLooper()).idle()
-        list.measure(
-            View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY),
-            View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY)
-        )
-        list.layout(0, 0, WIDTH, HEIGHT)
     }
 
     private fun touch(action: Int, downTime: Long) {
@@ -178,14 +215,17 @@ class OathAdapterUpdateTest {
         secondsRemaining: Int = 17,
         issuer: String? = "GitHub",
         accountName: String = "alice@example.com",
-        periodSeconds: Int = 30
+        periodSeconds: Int = 30,
+        oathType: String = "TOTP",
+        counter: Long = 0
     ) = OathCredentialWithCode(
         credential = OathCredentialEntity(
             oathId = "github:alice",
-            oathType = "TOTP",
+            oathType = oathType,
             algorithm = "SHA1",
             digits = code.length,
             periodSeconds = periodSeconds,
+            counter = counter,
             issuer = issuer,
             accountName = accountName,
             secretEncrypted = byteArrayOf(0x00),

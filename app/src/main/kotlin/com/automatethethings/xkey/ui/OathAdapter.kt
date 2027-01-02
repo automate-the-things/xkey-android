@@ -227,14 +227,18 @@ class OathAdapter(
         private val countdownView: TextView = itemView.findViewWithTag("countdown")
         private val progressView: ProgressBar = itemView.findViewWithTag("progress")
 
-        /** The item the row shows now: what a click or a long click hands over. */
-        private var shown: OathCredentialWithCode? = null
-
         init {
             // Set once, so a refresh of the row never replaces them under a press.
-            itemView.setOnClickListener { shown?.let(onItemClick) }
-            itemView.setOnLongClickListener { shown?.let(onItemLongClick) ?: false }
+            itemView.setOnClickListener { listed()?.let(onItemClick) }
+            itemView.setOnLongClickListener { listed()?.let(onItemLongClick) ?: false }
         }
+
+        /**
+         * The item the list holds for this row now, or null when the row has no position in it.
+         * The row itself is not redrawn for a change it does not show, such as a new counter.
+         */
+        private fun listed(): OathCredentialWithCode? =
+            bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION }?.let { getItem(it) }
 
         fun bind(item: OathCredentialWithCode) {
             // Initial letter
@@ -267,8 +271,6 @@ class OathAdapter(
 
         /** Writes what changes with every refresh: the code, the countdown and the progress. */
         fun bindCode(item: OathCredentialWithCode) {
-            shown = item
-
             // OTP code
             codeView.text = formatCode(item.code)
 
