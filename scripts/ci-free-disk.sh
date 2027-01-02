@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # ci-free-disk.sh v1 (ci-template v1.86.0): free a GitHub-hosted runner's disk
 # only when it is short, and in the background, so the job's first steps
 # (checkout, image pulls) run while the large preinstalled toolsets are

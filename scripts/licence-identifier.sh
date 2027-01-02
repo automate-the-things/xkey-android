@@ -29,6 +29,13 @@ for icon in admin apps authenticator calendar check_circle chevron_right cloud_d
 	OTHERS+=("app/src/main/res/drawable/ic_${icon}.xml | Apache-2.0 | Material icons, github.com/google/material-design-icons")
 done
 
+# Product files that do not have the line yet: path | reason. They are not under
+# another licence. To finish one, remove its entry and run this script.
+PENDING=(
+	".github/workflows/ | repository settings, changed on their own"
+	".github/actionlint.yaml | repository settings, changed on their own"
+)
+
 die() { echo "licence-identifier: $1" >&2; exit 1; }
 
 check=0
@@ -41,7 +48,9 @@ cd -- "$(dirname -- "$0")/.."
 
 declare -A other=()
 folders=()
-for entry in "${OTHERS[@]}"; do
+pending=
+for entry in "${PENDING[@]}"; do pending+=${pending:+, }${entry%% | *}; done
+for entry in "${OTHERS[@]}" "${PENDING[@]}"; do
 	path=${entry%% | *}
 	case ${path} in
 	*/) folders+=("${path}") ;;
@@ -152,4 +161,4 @@ if [ -n "${findings}" ]; then
 	done <<< "${findings}" >&2
 	exit 1
 fi
-echo "licence-identifier: all ${#files[@]} product files state ${LICENCE}"
+echo "licence-identifier: all ${#files[@]} product files state ${LICENCE}${pending:+; pending: ${pending}}"

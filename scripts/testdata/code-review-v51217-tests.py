@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v51217-tests.py -- the regression tests for code-review.yml
 v5.12.17 (owner ruling via the Tenant Agent 14:38Z 11-29, "we should allow
 code reviews for fix branches"): a head in this repository on `fix/<slug>`

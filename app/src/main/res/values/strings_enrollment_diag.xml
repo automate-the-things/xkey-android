@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
 <!--
   Copyright (c) 2026 Jeremy Hahn
   Copyright (c) 2026 Automate The Things, LLC
 
-  This file is part of xKey. Dual-licensed AGPL-3.0 / Commercial.
+  This file is part of xKey. Dual-licensed AGPL-3.0-only (version 3 only) / Commercial.
 
   Diagnostics for a device enrollment this phone refused. The ceremony has
   never run against real hardware, so these rows are the only account of why a

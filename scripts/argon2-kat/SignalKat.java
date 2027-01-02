@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import org.signal.argon2.Argon2;
 import org.signal.argon2.MemoryCost;
 import org.signal.argon2.Type;

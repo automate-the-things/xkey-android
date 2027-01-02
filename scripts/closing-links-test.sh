@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests revert-red-main.yml's closing-link parse against fixture PR bodies. `make closing-links-test`.
 set -euo pipefail
 

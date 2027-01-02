@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for code-review v5.16.1 (Tenant Agent order 13:34Z, 2026-12-05).
 
 Every fallback review refused that day was refused for size: the limits were

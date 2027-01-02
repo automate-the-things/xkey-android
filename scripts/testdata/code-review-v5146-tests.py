@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5146-tests.py -- the regression tests for code-review.yml
 v5.14.6: the Codex default is gpt-6.2-sol, and the review tier is picked by
 rule (model-usage.md §4, Review tiers).

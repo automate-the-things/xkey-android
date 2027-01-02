@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests of the documentation-only push to main (ci-template v1.87.0): it
 runs only the docs checks, and any doubt runs everything.
 

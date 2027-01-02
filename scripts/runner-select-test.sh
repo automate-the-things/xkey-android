@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests ci.yml's runner selection: the run script of preflight's `Balanced
 # runner pool` step, read from the workflow itself, against a curl stub that
 # answers the Actions API from files and logs every URL. Checks the pool each

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests ci.yml's tiers (ci-template v1.67, v1.70): integration is the full
 # tier, so a pull request runs it only when labelled ci:full, and never a
 # docs-only, draft or held one; CI Gate, its run scripts read from the

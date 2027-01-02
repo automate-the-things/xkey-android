@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Checks the app's own native library in a built APK (make release-check runs it
 # on the release APK): it is there for exactly the four ABIs the app is built
 # for, each copy is aligned for 16 KiB memory pages in the ELF file and in the

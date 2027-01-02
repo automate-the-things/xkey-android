@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 package com.automatethethings.xkey.usb
 
 import com.automatethethings.xkey.testing.releaseMocks

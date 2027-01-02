@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v51215-tests.py -- the regression tests for code-review.yml
 v5.12.15: an incomplete review is not a finding.
 

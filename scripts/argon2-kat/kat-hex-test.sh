@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests the fixture hex decoder SignalKat uses (KatHex.java): a trailing digit
 # or a non-hex character must be refused, not dropped. Needs only a JDK, not
 # the Signal AAR; signal-jni-kat.sh runs it before it derives anything.

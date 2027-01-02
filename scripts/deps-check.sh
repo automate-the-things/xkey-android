@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # `make deps-check`: fails when a dependency is behind a stable release older than DEPS_CHECK_GRACE_DAYS (7); exemptions in scripts/deps-check-exempt.txt. Usage: scripts/deps-check.sh [--report FILE | --order V... | --equal V...]
 set -euo pipefail
 export LC_ALL=C

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Checks the warm stage runs the gates through gradle-retry and tests gradle-retry's bound and backoff with stubs. `make gradle-retry-test`.
 set -uo pipefail
 

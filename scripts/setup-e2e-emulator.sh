@@ -1,4 +1,5 @@
 #!/bin/bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Prepare an API 34+ Google APIs emulator with Chrome for xKey E2E tests. Usage: ./scripts/setup-e2e-emulator.sh [--build] [--run]
 
 set -euo pipefail

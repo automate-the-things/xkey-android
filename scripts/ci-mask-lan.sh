@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # scripts/ci-mask-lan.sh: mask the LAN addresses a pool runner's environment
 # names (Tenant Agent ruling 887: internal addresses stay out of public
 # repositories, and their CI logs count). The pool sets the DEVCACHE_*

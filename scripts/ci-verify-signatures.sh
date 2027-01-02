@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Verify commit signatures against .github/allowed_signers, from the base checkout (env: EVENT, PR, BASE_SHA, HEAD_SHA, BEFORE, REPO, API, GH_TOKEN, RUNNER_TEMP).
 set -euo pipefail
 zero() { [ -z "$1" ] || printf '%s' "$1" | grep -qE '^0+$'; }

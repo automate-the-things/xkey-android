@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 /*
  * Copyright (c) 2027 Jeremy Hahn
  * Copyright (c) 2027 Automate The Things, LLC
@@ -6,7 +7,7 @@
  *
  * xkey-android is dual-licensed:
  *
- * 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+ * 1. GNU Affero General Public License, version 3 only (AGPL-3.0-only)
  *    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
  *
  * 2. Commercial License

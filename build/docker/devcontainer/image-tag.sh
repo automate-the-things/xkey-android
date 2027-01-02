@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
 # Prints a devcontainer image tag from the content hash of its inputs. Usage: image-tag.sh toolchain|it [trusted|pr]
 # toolchain hashes the Dockerfile, fetch.sh, the pins and the Gradle build files; it hashes the tree plus APK_INDEX_SUM/APT_INDEX_SUM.
 set -eu

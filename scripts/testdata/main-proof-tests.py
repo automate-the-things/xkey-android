@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Behavioural tests of ci-template v1.72's merge_group proof, adapted: on
 github.com a push to main skips its test jobs when a successful merge_group
 run of this workflow on the same commit has a green CI Gate and Integration

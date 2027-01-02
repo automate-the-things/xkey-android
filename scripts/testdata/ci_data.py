@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """ci_data v1 (ci-template v1.86.0): where the CI files are, and the
 repository's DATA, for the template's tests, so a port copies the tests
 unchanged and writes data only.

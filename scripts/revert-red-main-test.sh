@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests that revert-red-main.yml resumes a partial run, against a fake forge and a bare repository. `make revert-red-main-test`.
 set -euo pipefail
 

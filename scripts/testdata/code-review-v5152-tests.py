@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review.yml v5.15.2: every label removal keeps the required check.
 
 Run: python3 -I code-review-v5152-tests.py [path/to/code-review.yml]

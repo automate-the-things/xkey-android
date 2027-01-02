@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # The Argon2 reference implementation (argon2/, unchanged; argon2/SHA256SUMS
 # lists its files) and the one JNI function over it, for app/build.gradle.kts.
 cmake_minimum_required(VERSION 4.4)

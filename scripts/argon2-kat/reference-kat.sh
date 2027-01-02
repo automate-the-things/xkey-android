@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Compiles the Argon2 reference implementation in app/src/main/cpp for this
 # host, with threads, and checks it (make argon2-reference-kat):
 #

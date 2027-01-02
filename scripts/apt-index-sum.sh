@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Prints one sha256 over the Debian package index of BASE_IMAGE, for APT_INDEX_SUM; exits 1 if it cannot be read. Usage: scripts/apt-index-sum.sh
 set -euo pipefail
 

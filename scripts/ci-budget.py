@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """ci-budget.py v1.3: the CI time budget of one repository (ci-budget-template v1.3).
 v1.3 (ci-template v1.86.0): a run that selected affected packages reports
 both numbers, the selection (tests N of M packages) beside the critical path,

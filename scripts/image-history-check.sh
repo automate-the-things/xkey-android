@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # image-history-check.sh <image>...: fails when the history (`docker history
 # --no-trunc`) or the config (`docker inspect`) of an image holds a cache
 # address or a proxy setting. `make image-history-check`.

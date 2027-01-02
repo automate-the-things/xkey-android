@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for ci-template v1.64 and later (owner direction 12-01): the merge queue and
 GitHub-hosted runners by default. ci.yml takes the merge_group trigger; a
 queue run is the full pull request gate set, CI Gate reports on the queue

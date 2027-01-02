@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5212-tests.py -- the regression tests for code-review.yml
 v5.21.2: a failed continuation pass keeps the passes before it.
 

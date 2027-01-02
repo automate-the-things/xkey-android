@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests GO_TEST_PKGS on the unit-test targets with `make -n`. `make test-pkgs-test`.
 #
 # For test, coverage, test-shard, it-jvm-test and it-jvm-test-shard: unset

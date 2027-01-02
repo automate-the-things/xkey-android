@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests scripts/codeql-sources.sh against a made-up repository, CodeQL database and native build, and that codeql.yml runs it: no CodeQL, no SDK, no network. `make codeql-sources-test`.
 set -euo pipefail
 

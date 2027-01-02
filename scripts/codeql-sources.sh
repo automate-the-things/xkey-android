@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # codeql-sources.sh <database> <native build folder>: fails when the C and C++
 # database CodeQL made does not hold every C and C++ file of the app, or when
 # the native build did not compile one of them for an ABI the app builds. A

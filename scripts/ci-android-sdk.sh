@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # ci-android-sdk.sh <dest>: gives a CI job outside the toolchain image the
 # Android SDK that scripts/tool-pins.sh pins, the NDK and CMake included, and
 # prints its path, the only line on stdout.
