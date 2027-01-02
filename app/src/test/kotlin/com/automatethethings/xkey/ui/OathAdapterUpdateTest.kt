@@ -176,6 +176,45 @@ class OathAdapterUpdateTest {
     }
 
     @Test
+    fun `a click and a long click after a row came before theirs hand over their own newest item`() {
+        val first = item(oathId = "first")
+        val second = item(oathId = "second")
+        show(listOf(first, second, item(oathId = "pressed", oathType = "HOTP", counter = 1)))
+        val newest = item(oathId = "pressed", oathType = "HOTP", counter = 2)
+
+        pressBeforeLayout(
+            holder = row(2),
+            items = listOf(item(oathId = "added"), first, second, newest),
+            layoutPosition = 2,
+            listPosition = 3
+        )
+
+        assertEquals(1, clicked.size)
+        assertSame("the click is for another item", newest, clicked.single())
+        assertEquals(1, longClicked.size)
+        assertSame("the long click is for another item", newest, longClicked.single())
+    }
+
+    @Test
+    fun `a click and a long click after a row before theirs went hand over their own newest item`() {
+        val last = item(oathId = "last")
+        show(listOf(item(oathId = "removed"), item(oathId = "pressed", oathType = "HOTP", counter = 1), last))
+        val newest = item(oathId = "pressed", oathType = "HOTP", counter = 2)
+
+        pressBeforeLayout(
+            holder = row(1),
+            items = listOf(newest, last),
+            layoutPosition = 1,
+            listPosition = 0
+        )
+
+        assertEquals(1, clicked.size)
+        assertSame("the click is for another item", newest, clicked.single())
+        assertEquals(1, longClicked.size)
+        assertSame("the long click is for another item", newest, longClicked.single())
+    }
+
+    @Test
     fun `a changed issuer, account name or period binds the whole row`() {
         show(item(issuer = "Zebra", accountName = "bob@example.com", periodSeconds = 60))
 
@@ -193,8 +232,11 @@ class OathAdapterUpdateTest {
     }
 
     /** Submits [item] as the list and waits until the row on screen is laid out with it. */
-    private fun show(item: OathCredentialWithCode) {
-        submit(listOf(item))
+    private fun show(item: OathCredentialWithCode) = show(listOf(item))
+
+    /** Submits [items] and waits until the rows on screen are laid out with them. */
+    private fun show(items: List<OathCredentialWithCode>) {
+        submit(items)
         list.measure(
             View.MeasureSpec.makeMeasureSpec(WIDTH, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(HEIGHT, View.MeasureSpec.EXACTLY)
@@ -202,10 +244,30 @@ class OathAdapterUpdateTest {
         list.layout(0, 0, WIDTH, HEIGHT)
     }
 
-    /** Submits [items] and waits until the adapter holds them. */
-    private fun submit(items: List<OathCredentialWithCode>) {
+    /**
+     * Submits [items] and clicks and long-clicks [holder] as soon as the adapter holds them. The
+     * next layout has not run then: the row is still laid out at [layoutPosition], while its
+     * credential is at [listPosition] in the list.
+     */
+    private fun pressBeforeLayout(
+        holder: RecyclerView.ViewHolder,
+        items: List<OathCredentialWithCode>,
+        layoutPosition: Int,
+        listPosition: Int
+    ) = submit(items) {
+        assertEquals("the new list is already laid out", layoutPosition, holder.layoutPosition)
+        assertEquals(listPosition, holder.bindingAdapterPosition)
+        assertTrue(holder.itemView.performClick())
+        assertTrue(holder.itemView.performLongClick())
+    }
+
+    /** Submits [items] and waits until the adapter holds them; [onCommit] runs at that moment, before a layout. */
+    private fun submit(items: List<OathCredentialWithCode>, onCommit: () -> Unit = {}) {
         var committed = false
-        adapter.submitList(items) { committed = true }
+        adapter.submitList(items) {
+            committed = true
+            onCommit()
+        }
         // The diff runs on a background thread and posts its result here.
         val deadline = System.nanoTime() + 10_000_000_000L
         while (!committed && System.nanoTime() < deadline) {
@@ -229,9 +291,9 @@ class OathAdapterUpdateTest {
         event.recycle()
     }
 
-    private fun row(): RecyclerView.ViewHolder {
-        val holder = list.findViewHolderForAdapterPosition(0)
-        assertNotNull("no row is laid out", holder)
+    private fun row(position: Int = 0): RecyclerView.ViewHolder {
+        val holder = list.findViewHolderForAdapterPosition(position)
+        assertNotNull("no row is laid out at $position", holder)
         return holder!!
     }
 
@@ -244,10 +306,11 @@ class OathAdapterUpdateTest {
         accountName: String = "alice@example.com",
         periodSeconds: Int = 30,
         oathType: String = "TOTP",
-        counter: Long = 0
+        counter: Long = 0,
+        oathId: String = "github:alice"
     ) = OathCredentialWithCode(
         credential = OathCredentialEntity(
-            oathId = "github:alice",
+            oathId = oathId,
             oathType = oathType,
             algorithm = "SHA1",
             digits = code.length,
