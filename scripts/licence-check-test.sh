@@ -334,7 +334,8 @@ echo 'The notice of Example Work.' > "${COPY:?}/licence-texts/embedded/work.txt"
 echo 'The terms of MIT for Example Work.' > "${COPY:?}/licence-texts/MIT.txt"
 known MIT "${COPY}/licence-texts/MIT.txt"
 cp "${COPY}/licence-texts/embedded.tsv" "${TMP}/embedded.tsv"
-printf 'com.example:first\t2.0\t%s\tMIT\thttps://example.com/%s\t%s\n' 'Example Work' work work.txt 'Other Work' other missing \
+echo 'The notice of Other Work.' > "${COPY:?}/licence-texts/embedded/other.txt"
+printf 'com.example:first\t2.0\t%s\tMIT\thttps://example.com/%s\t%s\n' 'Example Work' work work.txt 'Other Work' other other.txt \
 	>> "${COPY:?}/licence-texts/embedded.tsv"
 written "embedded_work_is_in_the_entry" 0 '- Contains: Example Work, https://example.com/work
 - Contains: Other Work, https://example.com/other
@@ -345,9 +346,23 @@ written "embedded work, its notice" 0 '- Notice file: Example Work
 The notice of Example Work.
 ~~~~'
 written "embedded work, its licence" 0 'The terms of MIT for Example Work.'
-written "embedded work, a notice still missing" 0 'com.example:first 2.0: the notice of Other Work is missing'
-expect_notices "embedded work, all there" 0 "note: com.example:first 2.0: the notice of Other Work is still missing; its source is https://example.com/other"
+written "embedded work, the notice of a second one" 0 '- Notice file: Other Work
+
+~~~~text
+The notice of Other Work.
+~~~~'
+expect_notices "embedded work, all there" 0 "every dependency's licence is covered"
 cp "${NOTICES}" "${TMP}/whole.md"
+# A line without the notice of its work fails, also where the notices lack it too:
+# the word missing, a file that does not exist, no file at all.
+cp "${COPY}/licence-texts/embedded.tsv" "${TMP}/works.tsv"
+sed '/^- Notice file: Other Work$/,/^~~~~$/d' "${TMP}/whole.md" > "${NOTICES}"
+for notice in missing absent.txt ''; do
+	sed "s/other\.txt\$/${notice}/" "${TMP}/works.tsv" > "${COPY:?}/licence-texts/embedded.tsv"
+	expect_notices "embedded_work_without_its_notice_fails: '${notice}'" 1 "com.example:first 2.0: the notice of Other Work is missing in embedded.tsv; its source is https://example.com/other"
+	written "embedded_work_without_its_notice_stops: '${notice}'" 1 "com.example:first 2.0: the notice of Other Work is missing; its source is https://example.com/other"
+done
+cp "${TMP}/works.tsv" "${COPY:?}/licence-texts/embedded.tsv"
 # without name pattern want-text: the check on the notices without these lines.
 without() {
 	sed "/$2/d" "${TMP}/whole.md" > "${NOTICES}"

@@ -7,7 +7,8 @@
 # the text of each of its licences; scripts/notices.sh writes them. A text counts
 # when scripts/licence-texts/known.tsv lists its SHA-256 under that licence, so
 # one of another licence, a changed one and one cut short fail. The notices also
-# have to hold what scripts/licence-texts/embedded.tsv says is inside a part.
+# have to hold what scripts/licence-texts/embedded.tsv says is inside a part, and
+# each line of that list has to name the work's own notice.
 # Needs bash, jq and the coreutils, no network; `make licence-check` runs it.
 #   scripts/licence-check.sh <sbom.json> <allowlist> <notices.md>
 set -euo pipefail
@@ -139,6 +140,9 @@ if ! missing=$(jq -r -L "${SCRIPT_DIR}" --slurpfile read <(printf '%s' "${read}"
 	$read[0] as $n
 	| ($embedded | rows) as $works
 	| ($ARGS.positional[] as $number | "text \($number) is not a whole text of \($n.texts[$number].id) that known.tsv lists"),
+	($works[] | . as [$of, $version, $what, $_, $source, $notice]
+		| select($notice == "missing" or ($ARGS.named[$notice // ""] // "" | test("\\S") | not))
+		| "\($of) \($version): the notice of \($what) is missing in embedded.tsv; its source is \($source)"),
 	(.components | recurse(.[].components | arrays) | .[]
 	| "\(.group // ""):\(.name)" as $who
 	| .version as $version
@@ -158,7 +162,7 @@ if ! missing=$(jq -r -L "${SCRIPT_DIR}" --slurpfile read <(printf '%s' "${read}"
 			else
 				($licence | text_of),
 				(select(any($entry.contains[]; . == "\($what), \($source)") | not) | "\($part): no line in the notices that it contains \($what)"),
-				(select($notice != "missing" and $entry.files[$what] != $ARGS.named[$notice])
+				(select($entry.files[$what] != $ARGS.named[$notice // ""])
 					| "\($part): the notice of \($what) is not that of embedded/\($notice)")
 			end)
 	end)' "${SBOM}" --args "${unknown[@]}"); then
@@ -167,9 +171,3 @@ fi
 [ -z "${missing}" ] || report "${NOTICES}" "${missing}
 run make notices and commit the file"
 echo "licence-check: ${SBOM}: every dependency's licence is covered by ${ALLOWLIST}, and ${NOTICES} holds its text"
-# A notice that embedded.tsv itself calls missing is no failure, but is told.
-jq -r -L "${SCRIPT_DIR}" --rawfile embedded "${TEXTS}/embedded.tsv" '
-	include "licences";
-	.components | recurse(.[].components | arrays) | .[] | "\(.group // ""):\(.name)" as $who | .version as $version
-	| ($embedded | rows)[] | select(.[0] == $who and .[5] == "missing")
-	| "licence-check: note: \($who) \($version): the notice of \(.[2]) is still missing; its source is \(.[4])"' "${SBOM}" >&2

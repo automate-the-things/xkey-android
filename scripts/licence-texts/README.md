@@ -27,10 +27,8 @@ stops both scripts until somebody looks at the new version and changes the line.
 
 | File | Source |
 | --- | --- |
+| `embedded/libyuv.txt` | The file `LICENSE` at <https://chromium.googlesource.com/libyuv/libyuv>, unchanged |
 | `embedded/public-suffix-list.txt` | The header of `mozilla/public-suffix-list.txt` in `org.apache.httpcomponents:httpclient:4.5.14`. The list in `okhttp-android` is packed in a form without its comments |
 
-`missing` in place of a file means that the work's copyright notice is not in the
-repository yet. Both scripts say so each time they run. This is so for libyuv: its
-notice is the file `LICENSE` at <https://chromium.googlesource.com/libyuv/libyuv>.
-To add it, save that file as `embedded/libyuv.txt`, name it in `embedded.tsv` and run
-`make notices`.
+Every line needs its file. Both scripts fail, with the name of the part, at a line
+that says `missing` or names a file that is not in `embedded/` or is empty.

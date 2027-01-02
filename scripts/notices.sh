@@ -16,7 +16,8 @@
 # Where it holds no copyright line, the entry says so. A licence or a licence text
 # that scripts/licence-texts/known.tsv does not list stops the script.
 # scripts/licence-texts/embedded.tsv names the work of others inside a part whose
-# archive does not tell of it.
+# archive does not tell of it. A line of it without the work's notice stops the
+# script.
 # Needs bash, jq and the JDK's jar; no network.
 set -euo pipefail
 export LC_ALL=C
@@ -99,6 +100,13 @@ declare -A known=()
 while IFS=$'\t' read -r id sum _; do
 	case ${id} in '' | '#'*) ;; *) known["${id} ${sum}"]=1 ;; esac
 done < "${TEXTS}/known.tsv"
+
+# Every line of embedded.tsv has the notice of its work.
+while IFS=$'\t' read -r part version what _ source notice; do
+	case ${part} in '' | '#'*) continue ;; esac
+	[ -n "${notice}" ] && [ "${notice}" != missing ] && [ -s "${TEXTS}/embedded/${notice}" ] \
+		|| fail "${part} ${version}: the notice of ${what} is missing; its source is ${source}"
+done < "${TEXTS}/embedded.tsv"
 
 # sum_of file: the SHA-256 of its text as it stands between two fences. Sets SUM.
 sum_of() {
@@ -232,11 +240,7 @@ while IFS=$'\x1f' read -r name version address _ licences expressions works; do
 	for work in "${works[@]}"; do
 		IFS=$'\x1d' read -r what source notice <<< "${work}"
 		printf -- '- Contains: %s, %s\n' "${what}" "${source}"
-		if [ "${notice}" = missing ]; then
-			echo "notices: ${part}: the notice of ${what} is missing; embedded.tsv names its source" >&2
-		else
-			notices+=("${TEXTS}/embedded/${notice}") names+=("${what}")
-		fi
+		notices+=("${TEXTS}/embedded/${notice}") names+=("${what}")
 	done
 
 	lines=$(cat "${dir}"/*/copyright | sort -u)
