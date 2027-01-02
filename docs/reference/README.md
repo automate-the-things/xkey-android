@@ -30,7 +30,7 @@ publishers have withdrawn, superseded or updated.
 | RFC 6238 | TOTP: Time-Based One-Time Password Algorithm | RFC 6238 | TOTP codes | `oath.OathEngine` |
 | Key Uri Format | Key Uri Format (`otpauth://`) | Not pinned in the code | Import and export of OATH accounts | `oath.OathRepository` |
 | RFC 3986 | Uniform Resource Identifier (URI): Generic Syntax | RFC 3986 | Percent-encoding in `otpauth://` URIs | `oath.OathRepository` (`otpauthUri`) |
-| RFC 4648 | The Base16, Base32, and Base64 Data Encodings | RFC 4648 | Base32 OATH secrets; the base64 security officer key; base64url in organization policies and DPoP proofs | `crypto.Base32`, `oath.OathRepository`, `remote.RemoteOathClient`; platform `Base64`, called by `enterprise.SoKeyPin`, `policy.PolicyEnvelope`, `policy.PolicyPayload` and `protocol.DpopProofInput` |
+| RFC 4648 | The Base16, Base32, and Base64 Data Encodings | RFC 4648 | Base32 OATH secrets; the base64 security officer key; base64url in organization policies and DPoP proofs | `crypto.Base32`, `oath.OathRepository`, `remote.RemoteOathClient`; platform `Base64`, called by `enterprise.SoKeyPin`, `policy.PolicyFile` and `protocol.DpopProofInput` |
 | ISO/IEC 18004 | QR Code bar code symbology specification | Not pinned in the code | Drawing and scanning QR codes | ZXing, called by `qr.QrCodeGenerator`, `qr.QrFrameDecoder` and `ui.ContactManagementActivity` |
 | SP 800-73 | Interfaces for Personal Identity Verification | SP 800-73-5 | PIV slots | `piv.PivSlot` |
 | Yubico PIV attestation | PIV attestation (developers.yubico.com) | Not pinned in the code | The key and the PIN policy (extension 1.3.6.1.4.1.41482.3.8) in a PIV slot's attestation certificate; no app code calls `password.KeyUseEvidence` | `password.PivKeyEvidence` |
@@ -82,11 +82,10 @@ publishers have withdrawn, superseded or updated.
 | RFC 8310 | Usage Profiles for DNS over TLS and DNS over DTLS | RFC 8310 | Checking the DNS server's name in its certificate, with no fallback to another lookup | `bootstrap.DnsTlsConnection`, for `bootstrap.DnsTlsaResolver` and `bootstrap.EncryptedDns` |
 | RFC 6066 | Transport Layer Security (TLS) Extensions: Extension Definitions | RFC 6066 | No server name indication for a DNS server given by its address only | `bootstrap.DnsTlsConnection`, for `bootstrap.DnsTlsaResolver` and `bootstrap.EncryptedDns` |
 | RFC 9449 | OAuth 2.0 Demonstrating Proof of Possession (DPoP) | RFC 9449 | Checking a DPoP proof's signing input before a DPoP key signs it | `protocol.DpopProofInput` |
-| RFC 7515 | JSON Web Signature (JWS) | RFC 7515 | The compact signing input of a DPoP proof | `protocol.DpopProofInput` |
+| RFC 7515 | JSON Web Signature (JWS) | RFC 7515 | The compact signing input of a DPoP proof; the compact form of the signed organization policy file | `protocol.DpopProofInput`, `policy.PolicyFile` |
 | RFC 7517 | JSON Web Key (JWK) | RFC 7517 | The `jwk` header member of a DPoP proof | `protocol.DpopProofInput` |
-| RFC 7518 | JSON Web Algorithms (JWA) | RFC 7518 | The `ES256` algorithm and the P-256 key members of a DPoP proof | `protocol.DpopProofInput` |
+| RFC 7518 | JSON Web Algorithms (JWA) | RFC 7518 | The `ES256` algorithm and the P-256 key members of a DPoP proof; the `ES256` signature of the policy file | `protocol.DpopProofInput`, `policy.PolicyFile`, `policy.PolicySignature` |
 | RFC 8259 | The JavaScript Object Notation (JSON) Data Interchange Format | RFC 8259 | Strict parsing of a DPoP proof's header and payload | `protocol.StrictJsonScan` (in `DpopProofInput.kt`) |
-| RFC 8785 | JSON Canonicalization Scheme (JCS) | RFC 8785 | The signed bytes of an organization policy | `policy.CanonicalJson`, `policy.PolicyEnvelope` |
 | RFC 3339 | Date and Time on the Internet: Timestamps | RFC 3339 | Times in sync, password entries and policies | `crypto.SyncCodec`, `usb.PasswordStoreMethods`, `policy.PolicyPayload` |
 | ISO 8601 | Date and time: Representations for information interchange | Not pinned in the code | Timestamps of media signatures | Platform `Instant`, called by `media.CoSignPayload` and `media.MediaSigningService` |
 | RFC 4180 | Common Format and MIME Type for Comma-Separated Values (CSV) Files | RFC 4180 | Audit log export | `audit.AuditCsv` |
@@ -127,6 +126,5 @@ the Revision column until a change says otherwise.
 | RFC 6066 | updated | RFC 6066 + RFC 8446, 8449, 9325, 9846; 1 technical errata | RFC 9846, 9325, 8449; EID 3283: one name per name type |
 | RFC 7518 | updated | RFC 7518 + RFC 9864; 1 technical errata | RFC 9864 (October 2025): fully specified algorithm names, polymorphic `EdDSA` deprecated |
 | RFC 8259 | updated | RFC 8259; 3 technical errata | EID 7600, 7603, 7383: wording and ABNF case |
-| RFC 8785 | updated | RFC 8785; 1 technical errata | EID 7920: `-0` SHOULD be an error |
 | RFC 3339 | updated | RFC 3339 + RFC 9557; 1 technical errata | RFC 9557: `Z` no longer means UTC is the preferred reference point; adds the bracketed suffix |
 | RFC 4180 | updated | RFC 4180 + RFC 7111; 0 technical errata | RFC 7111 adds only fragment identifiers |

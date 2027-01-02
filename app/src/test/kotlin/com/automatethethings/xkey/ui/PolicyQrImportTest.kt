@@ -132,13 +132,13 @@ class PolicyQrImportTest {
     }
 
     @Test
-    fun `a scanned envelope reaches the confirm dialog and is applied once as a user import`() {
-        val envelope = String(sign(payload(4), soKey), Charsets.UTF_8)
-        val started = handOver(host(), scanned(envelope))
+    fun `a scanned policy file reaches the confirm dialog and is applied once as a user import`() {
+        val policyFile = String(sign(payload(4), soKey), Charsets.UTF_8)
+        val started = handOver(host(), scanned(policyFile))
         assertNotNull(started)
         assertEquals(PolicyImportActivity::class.java.name, started!!.component?.className)
         assertEquals(Intent.ACTION_SEND, started.action)
-        assertEquals(envelope, started.getStringExtra(Intent.EXTRA_TEXT))
+        assertEquals(policyFile, started.getStringExtra(Intent.EXTRA_TEXT))
 
         val controller = Robolectric.buildActivity(PolicyImportActivity::class.java, started).setup()
         controllers += controller
@@ -156,9 +156,9 @@ class PolicyQrImportTest {
     }
 
     @Test
-    fun `a scanned envelope from another key is refused on the import screen`() {
-        val envelope = String(sign(payload(4), p256()), Charsets.UTF_8)
-        val started = handOver(host(), scanned(envelope))!!
+    fun `a scanned policy file from another key is refused on the import screen`() {
+        val policyFile = String(sign(payload(4), p256()), Charsets.UTF_8)
+        val started = handOver(host(), scanned(policyFile))!!
         val controller = Robolectric.buildActivity(PolicyImportActivity::class.java, started).setup()
         controllers += controller
         val activity = controller.get()

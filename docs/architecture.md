@@ -173,7 +173,7 @@ com.automatethethings.xkey
   /password       Password vault
   /pin            SO PIN and User PIN
   /piv            PIV slots
-  /policy         PolicyEnvelope, PolicyPayload, PolicySignature, CanonicalJson
+  /policy         PolicyFile, PolicyPayload, PolicySignature, CanonicalJson
   /protocol       RequestHandler (Handler.kt), Messages, AttestationHelper
   /qr             QrCodeGenerator, QrCodeScannerHelper
   /remote         RemoteKeyClient, BidirectionalMessageRouter, RemoteShareClient, RemoteSyncClient

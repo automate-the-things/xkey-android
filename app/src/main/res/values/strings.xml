@@ -657,7 +657,7 @@
     <string name="audit_log_op_policy_key_rotated">Policy Signing Key Rotated</string>
     <string name="audit_log_op_policy_pin_replaced">Policy Signing Key Pin Replaced</string>
     <string name="restriction_so_policy_title">Security officer policy</string>
-    <string name="restriction_so_policy_description">The signed security officer policy file, as its JSON text.</string>
+    <string name="restriction_so_policy_description">The signed security officer policy file.</string>
     <string name="restriction_so_key_pin_title">Security officer key pin</string>
     <string name="restriction_so_key_pin_description">The SHA-256 of the security officer key\'s SubjectPublicKeyInfo, as 64 hex digits. The first policy applies only if its key matches.</string>
     <string name="restriction_so_key_title">Security officer key</string>

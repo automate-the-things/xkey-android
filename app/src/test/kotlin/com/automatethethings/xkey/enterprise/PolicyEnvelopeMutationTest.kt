@@ -4,7 +4,7 @@ import com.automatethethings.xkey.enterprise.PolicyTestSigner.p256
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.payload
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.sign
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.spki
-import com.automatethethings.xkey.policy.PolicyEnvelope
+import com.automatethethings.xkey.policy.PolicyFile
 import java.time.Instant
 import java.util.Random
 import org.junit.Assert.assertTrue
@@ -31,6 +31,10 @@ class PolicyEnvelopeMutationTest {
             "{", "}", "[", "]", ":", ",", "\"", "\\", "\\u0000", "\\ud800", " ", "\n", "-", "0", "1e999", "1.5",
             "9223372036854775808", "true", "false", "null", "\"payload\":", "\"alg\":", "\"ES256\"", "\"kid\":",
             "\"sig\":", "\"policy_serial\":", "\"expires\":", "\"\"", "\"AA\"", "é", "{}", "[]",
+            ".", "..", "=", "-_", "+/", "A", "AA", "AAA", "AAAA", "\r\n", "e30", // {}
+            "eyJhbGciOiJFUzI1NiIs", // {"alg":"ES256",
+            "ImtpZCI6IngiLCJ0eXAiOiJ4a2V5LXBvbGljeStqd3MifQ", // "kid":"x","typ":"xkey-policy+jws"}
+            "eyJwb2xpY3lfdmVyc2lvbiI6MX0", // {"policy_version":1}
         )
     }
 
@@ -66,11 +70,12 @@ class PolicyEnvelopeMutationTest {
         }
     }
 
-    /** Whether two files differ in spelling only: the same canonical payload, key id and signature bytes. */
+    /** Whether two files are the same but for the line break at the end: the signed bytes, key id and signature. */
     private fun samePolicy(input: ByteArray, original: ByteArray): Boolean {
-        val a = PolicyEnvelope.parse(input)
-        val b = PolicyEnvelope.parse(original)
-        return a.signedBytes().contentEquals(b.signedBytes()) && a.kid == b.kid && a.sig.contentEquals(b.sig)
+        val a = PolicyFile.read(input)
+        val b = PolicyFile.read(original)
+        return a.signedBytes().contentEquals(b.signedBytes()) &&
+            a.kid == b.kid && a.signature.contentEquals(b.signature)
     }
 
     private fun assertAccepted(file: ByteArray) {
@@ -80,7 +85,7 @@ class PolicyEnvelopeMutationTest {
 
     /**
      * Each byte is replaced twice: by any other byte, and by another printable
-     * character, which more often leaves a file that is still JSON.
+     * character, which more often leaves a file that still has its form.
      */
     private fun changeEveryByte(file: ByteArray) {
         assertAccepted(file)

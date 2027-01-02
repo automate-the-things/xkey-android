@@ -9,7 +9,7 @@ import java.time.format.DateTimeParseException
 import java.util.Locale
 
 /**
- * The typed payload of a [PolicyEnvelope]: the fields the phone reads from a
+ * The typed payload of a [PolicyFile]: the fields the phone reads from a
  * security-officer policy. A `phone_*` key the phone does not read is refused
  * as a format error, since a restriction the phone cannot enforce must not be
  * silently dropped. Other unknown keys and the desktop-only keys
