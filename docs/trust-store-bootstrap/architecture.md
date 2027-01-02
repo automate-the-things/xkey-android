@@ -118,8 +118,9 @@ reported as a failure of the import. So is a Noise entry that is not base64.
 ## Name lookup
 
 Bootstrap and the URL import look names up as the setting "Name lookup"
-(`nameLookup`) says. It stands beside the time limit in the settings, with the
-field "DNS servers" (`dnsServers`):
+(`nameLookup`) says. It stands below the bootstrap methods in the settings, with
+the field "DNS servers" (`dnsServers`), and is shown while Auto-Bootstrap is off
+too, since a download the user starts uses it as well:
 
 | Choice | Who is asked | How |
 |--------|--------------|-----|
@@ -134,7 +135,14 @@ cannot be read and a fifth one are refused, and nothing is stored. A stored
 entry that cannot be read later fails the download with a message that names the
 setting: nobody else is asked in its place. Private DNS on "automatic" names no
 server and changes nothing here. An unknown stored choice is read as `TLS`. A
-DNS server stored for DANE by an earlier version is not used.
+DNS server stored for DANE by an earlier version is not used. A changed choice
+and changed servers are one entry each in the audit log, with the old and the
+new value.
+
+A query over UDP that gets no answer is sent again, unchanged and from the same
+socket, after 1 s and then every 2 s, until the server's share of the time limit
+is used up. Only then is the next server asked. A datagram from another sender
+is dropped and changes nothing in these times.
 
 For all three choices:
 
@@ -162,7 +170,8 @@ With `TLS`:
 
 - The Private DNS server is read from the active network at each lookup and
   asked on port 853. If it cannot be read, or that server fails, no other one is
-  asked.
+  asked. Without an active network, or if the properties of that network cannot
+  be read, the app does not know whether a server is named, so the lookup fails.
 - The DNS server's certificate must be valid for its name, or for its address
   when the entry has no name. Only an address that accepts no connection leads
   to the next address of the same server.
@@ -314,10 +323,10 @@ other refusals are in
 | `Tls13OnlyTest` (`app/src/test/.../bootstrap/`) | TLS 1.3 only in the HTTPS clients and the DNS-over-TLS resolver, and the failure messages |
 | `EncryptedDnsTest`, `DnsTlsServerTest` (`app/src/test/.../bootstrap/`) | Name lookup over DNS over TLS: refused servers and answers, the choice of server, the time limit; DNS servers read from text |
 | `BootstrapNameLookupTest` (`app/src/test/.../bootstrap/`) | Every bootstrap method and a redirect with each choice of the name lookup, DANE refused without TLS, downloads behind a proxy, and the messages when a lookup fails |
-| `NameLookupTest` (`app/src/test/.../bootstrap/`) | The lookup in clear text and by the phone's resolver, the Private DNS server and the order of the servers, stored entries that cannot be read |
+| `NameLookupTest` (`app/src/test/.../bootstrap/`) | The lookup in clear text, also when datagrams are lost, and by the phone's resolver, the Private DNS server and the order of the servers, stored entries that cannot be read |
 | `BootstrapNoiseTest`, `BootstrapNoiseTamperTest` (`app/src/test/.../bootstrap/`) | Noise_NK bootstrap against honest and tampering test responders |
 | `BootstrapSpkiTlsTest` (`app/src/test/.../bootstrap/`) | SPKI pinning over a real TLS handshake |
-| `BootstrapSettingsDataTest`, `BootstrapSettingsRepositoryJvmTest` (`app/src/test/.../settings/`) | Enabled methods, stored settings, URL derivation, defaults of the name lookup and refused DNS servers |
+| `BootstrapSettingsDataTest`, `BootstrapSettingsRepositoryJvmTest` (`app/src/test/.../settings/`) | Enabled methods, stored settings, URL derivation, defaults of the name lookup, refused DNS servers, audit entries |
 | `CABundleFetcherTest` (`app/src/test/.../truststore/`) | `/acme/ca-bundle` fetch, and its name lookup |
 | `PemCertificatesTest` (`app/src/test/.../truststore/`) | The shared PEM parser: order, malformed and cut-off blocks, the block limit |
 | `TrustStoreNameLookupTest`, `TrustStoreBootstrapDialogTest`, `BootstrapDialogSettingsTest` (`app/src/test/.../ui/`) | The bootstrap dialog and the URL import of the trusted-CA screen use the stored name lookup; the settings the dialog starts from |
@@ -328,7 +337,7 @@ other refusals are in
 | `IDevIDVerifierTest` (`app/src/test/.../truststore/`) | `IDevIDVerifier` results |
 | `GattServerEndorsementVerifierTest` (`app/src/test/.../ble/`) | TPM enrollment continues only on `Trusted` |
 | `SyncEngineTrustStoreTest`, `SyncedTrustAnchorTest` (`app/src/test/.../sync/`) | Certificate merge through the store; synced certificates never anchor |
-| `SettingsActivityBootstrapRefusalTest` (`app/src/test/.../ui/`) | A malformed SPKI pin, Noise key or DNS server is refused on the settings screen; the choice of the name lookup and its texts; the import message of both bootstrap buttons |
+| `SettingsActivityBootstrapRefusalTest` (`app/src/test/.../ui/`) | A malformed SPKI pin, Noise key or DNS server is refused on the settings screen; the choice of the name lookup, its texts and its place outside the Auto-Bootstrap switch; the import message of both bootstrap buttons |
 | `BootstrapSettingsRepositoryTest` (`app/src/androidTest/.../settings/`) | Stored bootstrap settings |
 | `TrustStoreSystemInstallTest` (`app/src/androidTest/.../truststore/`) | System-install status |
 | `SettingsBootstrapFlowTest` (`app/src/androidTest/.../ui/`) | Bootstrap method settings, and the refusals of both bootstrap buttons |
