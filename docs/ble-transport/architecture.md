@@ -139,10 +139,10 @@ advertising PDU.
 
 | Characteristic | UUID | Properties | Permissions | Value |
 |----------------|------|------------|-------------|-------|
-| fidoControlPoint | `F1D0FFF1-DEAF-ADDA-1234-56789ABCDEF0` | write | write, encrypted MITM | request frames, at most fidoControlPointLength bytes |
-| fidoStatus | `F1D0FFF2-DEAF-ADDA-1234-56789ABCDEF0` | notify (CCCD read/write, encrypted MITM) | none | response frames |
-| fidoControlPointLength | `F1D0FFF3-DEAF-ADDA-1234-56789ABCDEF0` | read | read, encrypted MITM | the client's ATT MTU less 3, clamped to 20..512, 2 bytes big-endian |
-| fidoServiceRevisionBitfield | `F1D0FFF4-DEAF-ADDA-1234-56789ABCDEF0` | read, write | read/write, encrypted MITM | 0x20 (FIDO2 only); a write of anything else is refused |
+| fidoControlPoint | `F1D0FFF1-DEAA-ECEE-B42F-C9BA7ED623BB` | write | write, encrypted MITM | request frames, at most fidoControlPointLength bytes |
+| fidoStatus | `F1D0FFF2-DEAA-ECEE-B42F-C9BA7ED623BB` | notify (CCCD read/write, encrypted MITM) | none | response frames |
+| fidoControlPointLength | `F1D0FFF3-DEAA-ECEE-B42F-C9BA7ED623BB` | read | read, encrypted MITM | the client's ATT MTU less 3, clamped to 20..512, 2 bytes big-endian |
+| fidoServiceRevisionBitfield | `F1D0FFF4-DEAA-ECEE-B42F-C9BA7ED623BB` | read, write | read/write, encrypted MITM | 0x20 (FIDO2 only); a write of anything else is refused |
 
 fidoControlPointLength is 20 until the MTU changes. A longer write to
 fidoControlPoint is refused with `GATT_INVALID_ATTRIBUTE_LENGTH`.
