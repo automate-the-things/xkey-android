@@ -62,12 +62,25 @@ class PolicyImportActivityTest {
         val applied = mutableListOf<Pair<Long, PolicySourceKind>>()
         val refused = mutableListOf<Pair<RefusalReason, PolicySourceKind>>()
 
+        /** The retired key id of each refusal, in the order of [refused]. */
+        val refusedKeyIds = mutableListOf<String?>()
+
         override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String, origin: String?) {
             applied += serial to source
         }
 
-        override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?) {
+        override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?) =
+            refused(reason, source, serial, origin, keyId = null)
+
+        override fun refused(
+            reason: RefusalReason,
+            source: PolicySourceKind,
+            serial: Long?,
+            origin: String?,
+            keyId: String?,
+        ) {
             refused += reason to source
+            refusedKeyIds += keyId
         }
 
         override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) = Unit
@@ -208,6 +221,27 @@ class PolicyImportActivityTest {
         assertNull(activity.confirmDialog)
         assertEquals(3L, appliedSerial())
         assertEquals(listOf(RefusalReason.BAD_SIGNATURE to PolicySourceKind.USER_IMPORT), sink.refused)
+    }
+
+    @Test
+    fun `a policy that changes to a retired key shows its own text and no dialog`() {
+        pinSerial3()
+        runBlocking {
+            val rotation = sign(payload(4, next = spki(otherKey)), soKey)
+            val result = store.applyPolicy(rotation, PolicySourceKind.MANAGED_CONFIGURATION, null)
+            assertTrue("applied: $result", result is ApplyResult.Applied)
+        }
+        val activity = launch(sharedText(sign(payload(5, next = spki(soKey)), otherKey)))
+        activity.awaitStatus()
+        val expected = activity.getString(
+            R.string.policy_import_refused,
+            activity.getString(R.string.policy_refused_retired_key),
+        )
+        assertEquals(expected, activity.statusView.text.toString())
+        assertNull(activity.confirmDialog)
+        assertEquals(4L, appliedSerial())
+        assertEquals(listOf(RefusalReason.RETIRED_KEY to PolicySourceKind.USER_IMPORT), sink.refused)
+        assertEquals(listOf<String?>(PolicySignature.keyId(spki(soKey))), sink.refusedKeyIds)
     }
 
     @Test

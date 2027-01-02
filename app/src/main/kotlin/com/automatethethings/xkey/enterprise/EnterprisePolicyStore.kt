@@ -5,6 +5,7 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
+import com.automatethethings.xkey.policy.JsonString
 import com.automatethethings.xkey.policy.PolicyPayload
 import java.io.ByteArrayOutputStream
 import java.io.DataOutputStream
@@ -27,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.bouncycastle.util.encoders.Hex
 
 /** Where the store reports each apply, refusal and key rotation. */
 interface PolicyAuditSink {
@@ -45,6 +47,21 @@ interface PolicyAuditSink {
         serial: Long?,
         origin: String? = null,
     )
+
+    /**
+     * As the other [refused], with [keyId], the retired key of a
+     * [RefusalReason.RETIRED_KEY], null for every other reason. The store and
+     * [PolicyIntake] report a refusal by the store here, once. [Default]
+     * writes the id to the audit log; a sink with no use for it may leave this
+     * body in place.
+     */
+    fun refused(
+        reason: RefusalReason,
+        source: PolicySourceKind,
+        serial: Long?,
+        origin: String?,
+        keyId: String?,
+    ) = refused(reason, source, serial, origin)
 
     fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long)
 
@@ -70,7 +87,15 @@ interface PolicyAuditSink {
             source: PolicySourceKind,
             serial: Long?,
             origin: String?,
-        ) = AuditLogger.logPolicyRefused(reason.name, source.name, serial, origin)
+        ) = refused(reason, source, serial, origin, keyId = null)
+
+        override fun refused(
+            reason: RefusalReason,
+            source: PolicySourceKind,
+            serial: Long?,
+            origin: String?,
+            keyId: String?,
+        ) = AuditLogger.logPolicyRefused(reason.name, source.name, serial, origin, keyId)
 
         override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) =
             AuditLogger.logPolicyKeyRotated(fromKeyId, toKeyId, serial)
@@ -94,7 +119,8 @@ sealed interface ApplyResult {
 
 /**
  * The security officer policy in force, with its signing key pin and its
- * anti-rollback serial, kept in one app-private file.
+ * anti-rollback serial and the ids of the keys the pin has moved away from,
+ * kept in one app-private file.
  *
  * The file is sealed with AES-256-GCM under an Android Keystore key of its
  * own, a new one for each write ([KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX]
@@ -138,8 +164,18 @@ class EnterprisePolicyStore internal constructor(
         audit: PolicyAuditSink = PolicyAuditSink.Default,
     ) : this(File(context.filesDir, FILE_NAME), clock, audit)
 
-    /** What the sealed record holds. */
-    private class Record(val pin: PinnedKey, val serial: Long, val envelope: ByteArray, val policy: PolicyPayload)
+    /**
+     * What the sealed record holds. [retiredKeyIds] are the
+     * [PinnedKey.keyId]s of every key the pin has moved away from, never the
+     * pinned key's own. No entry is ever dropped.
+     */
+    private class Record(
+        val pin: PinnedKey,
+        val serial: Long,
+        val envelope: ByteArray,
+        val policy: PolicyPayload,
+        val retiredKeyIds: Set<String>,
+    )
 
     private sealed interface Loaded {
         data object Empty : Loaded
@@ -191,7 +227,12 @@ class EnterprisePolicyStore internal constructor(
      * Verifies [bytes] against the stored pin and serial at the clock's now
      * ([PolicyEnvelopeVerifier.verify]) and, when accepted, stores the new pin
      * (the policy's next key if it names one, else its signing key), its
-     * serial and [bytes] in one atomic write.
+     * serial, [bytes] and the ids of every retired key in one atomic write.
+     *
+     * A key is retired when the pin moves from it, by a policy's next key or
+     * by a managed pin that names another key, and does not come back: a
+     * policy signed by it, or naming it as the next key, is refused
+     * [RefusalReason.RETIRED_KEY] and the record stays as it is.
      *
      * A [managedPin], when present, is authoritative and replaces a stored pin
      * that differs from it; without one, [offeredKey] counts only on first
@@ -223,14 +264,19 @@ class EnterprisePolicyStore internal constructor(
         if (current != null && current.envelope.contentEquals(bytes)) return ApplyResult.Unchanged
 
         val verified = PolicyEnvelopeVerifier.verify(
-            bytes, current?.pin, managedPin, offeredKey, current?.serial, clock.instant()
+            bytes, current?.pin, managedPin, offeredKey, current?.serial, clock.instant(),
+            current?.retiredKeyIds.orEmpty(),
         )
         val accepted = when (verified) {
-            is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin)
+            is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin, verified.keyId)
             is VerifyResult.Accepted -> verified
         }
         val policy = accepted.policy
-        val record = Record(accepted.rotatedTo ?: accepted.key, policy.policySerial, bytes.copyOf(), policy)
+        val retired = current?.retiredKeyIds.orEmpty() + listOfNotNull(
+            accepted.replacedPin?.keyId,
+            accepted.key.keyId.takeIf { accepted.rotatedTo != null },
+        )
+        val record = Record(accepted.rotatedTo ?: accepted.key, policy.policySerial, bytes.copyOf(), policy, retired)
         try {
             write(record)
         } catch (e: Exception) {
@@ -263,14 +309,24 @@ class EnterprisePolicyStore internal constructor(
         if (current != null && current.envelope.contentEquals(bytes)) {
             return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
         }
-        when (val verified = PolicyEnvelopeVerifier.verify(bytes, current?.pin, null, offeredKey, current?.serial, clock.instant())) {
-            is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial)
+        val verified = PolicyEnvelopeVerifier.verify(
+            bytes, current?.pin, null, offeredKey, current?.serial, clock.instant(),
+            current?.retiredKeyIds.orEmpty(),
+        )
+        when (verified) {
+            is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial, verified.keyId)
             is VerifyResult.Accepted -> PolicyPreview.Accepted(verified.policy, verified.key.keyId, firstPin = current == null)
         }
     }
 
-    private fun refuse(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?): ApplyResult {
-        audit.refused(reason, source, serial, origin)
+    private fun refuse(
+        reason: RefusalReason,
+        source: PolicySourceKind,
+        serial: Long?,
+        origin: String?,
+        keyId: String? = null,
+    ): ApplyResult {
+        audit.refused(reason, source, serial, origin, keyId)
         return ApplyResult.Refused(reason)
     }
 
@@ -439,7 +495,15 @@ class EnterprisePolicyStore internal constructor(
         /** Starts every record and is the AAD of its seal: format version 1. */
         private val MAGIC = "XEP1".toByteArray(Charsets.US_ASCII)
 
-        /** `MAGIC | serial (8) | pin length (4) | pin | envelope length (4) | envelope`, big-endian. */
+        /** The form of a [PinnedKey.keyId], and of a stored policy's `kid`. */
+        private val KEY_ID = Regex("[0-9a-f]{64}")
+        private const val KEY_ID_BYTES = 32
+
+        /**
+         * `MAGIC | serial (8) | pin length (4) | pin | envelope length (4) |
+         * envelope | retired key ids (32 each)`, big-endian. The ids run to the
+         * end of the record; a record that ends after the envelope lists none.
+         */
         private fun encode(record: Record): ByteArray {
             val out = ByteArrayOutputStream()
             DataOutputStream(out).use { data ->
@@ -449,6 +513,7 @@ class EnterprisePolicyStore internal constructor(
                 data.write(record.pin.spkiDer)
                 data.writeInt(record.envelope.size)
                 data.write(record.envelope)
+                record.retiredKeyIds.forEach { data.write(Hex.decode(it)) }
             }
             return out.toByteArray()
         }
@@ -462,26 +527,53 @@ class EnterprisePolicyStore internal constructor(
             val serial = buf.long
             val pin = readBlock(buf, MAX_PIN_BYTES) ?: return null
             val envelope = readBlock(buf, MAX_ENVELOPE_BYTES) ?: return null
-            if (buf.hasRemaining() || serial <= 0) return null
-            val policy = try {
-                PolicyPayload.from(storedEnvelopePayload(envelope) ?: return null)
+            if (serial <= 0) return null
+            val pinned = PinnedKey(pin)
+            val listed = readRetiredKeyIds(buf, pinned) ?: return null
+            val stored = try {
+                storedEnvelope(envelope) ?: return null
             } catch (e: Exception) {
                 return null
             }
-            if (policy.policySerial != serial) return null
-            return Record(PinnedKey(pin), serial, envelope, policy)
+            if (stored.policy.policySerial != serial) return null
+            // A policy whose signer is not the pinned key moved the pin from
+            // it, also in a record written before the ids were listed.
+            val retired = if (stored.keyId == pinned.keyId) listed else listed + stored.keyId
+            return Record(pinned, serial, envelope, stored.policy, retired)
         }
 
         /**
-         * The `payload` of a stored policy file: [stored] is one strict JSON
-         * object, in which `-0` is 0 ([CanonicalJson.parseStoredRecord]), whose
-         * `payload` member is an object, else this is null or throws. It reads
-         * only bytes from the store's own sealed record, whose signature was
-         * checked when it was accepted, and checks no signature; it is no way
-         * in for a delivered file.
+         * The retired key ids in the rest of [buf], or null unless they are
+         * whole, each there once and none of them the id of [pin].
          */
-        private fun storedEnvelopePayload(stored: ByteArray): JsonObject? =
-            (CanonicalJson.parseStoredRecord(stored) as? JsonObject)?.members?.get("payload") as? JsonObject
+        private fun readRetiredKeyIds(buf: ByteBuffer, pin: PinnedKey): Set<String>? {
+            if (buf.remaining() % KEY_ID_BYTES != 0) return null
+            val ids = LinkedHashSet<String>()
+            while (buf.hasRemaining()) {
+                val id = Hex.toHexString(ByteArray(KEY_ID_BYTES).also { buf.get(it) })
+                if (id == pin.keyId || !ids.add(id)) return null
+            }
+            return ids
+        }
+
+        /** What the store reads of a stored policy file: its [policy] and the [keyId] of its signer. */
+        private class StoredEnvelope(val policy: PolicyPayload, val keyId: String)
+
+        /**
+         * The `payload` and `kid` of a stored policy file: [stored] is one
+         * strict JSON object, in which `-0` is 0
+         * ([CanonicalJson.parseStoredRecord]), whose `payload` member is an
+         * object and whose `kid` member is a key id, else this is null or
+         * throws. It reads only bytes from the store's own sealed record, whose
+         * signature was checked when it was accepted, and checks no signature;
+         * it is no way in for a delivered file.
+         */
+        private fun storedEnvelope(stored: ByteArray): StoredEnvelope? {
+            val members = (CanonicalJson.parseStoredRecord(stored) as? JsonObject)?.members ?: return null
+            val payload = members["payload"] as? JsonObject ?: return null
+            val keyId = (members["kid"] as? JsonString)?.value?.takeIf(KEY_ID::matches) ?: return null
+            return StoredEnvelope(PolicyPayload.from(payload), keyId)
+        }
 
         private fun readBlock(buf: ByteBuffer, max: Int): ByteArray? {
             if (buf.remaining() < Int.SIZE_BYTES) return null

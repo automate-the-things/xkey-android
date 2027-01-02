@@ -42,7 +42,9 @@ class PolicyIntake(
             return PolicyPreview.Refused(RefusalReason.BAD_FORMAT)
         }
         val preview = storePreview(bytes, trustAnchor.anchorFor(kind))
-        if (preview is PolicyPreview.Refused) audit.refused(preview.reason, kind, preview.serial)
+        if (preview is PolicyPreview.Refused) {
+            audit.refused(preview.reason, kind, preview.serial, origin = null, keyId = preview.keyId)
+        }
         return preview
     }
 

@@ -199,6 +199,7 @@ class PolicyImportActivity : AppCompatActivity() {
             RefusalReason.NOT_YET_VALID -> R.string.policy_refused_not_yet_valid
             RefusalReason.EXPIRED -> R.string.policy_refused_expired
             RefusalReason.PIN_MISMATCH -> R.string.policy_refused_pin_mismatch
+            RefusalReason.RETIRED_KEY -> R.string.policy_refused_retired_key
             RefusalReason.STORE_UNREADABLE -> R.string.policy_refused_store_unreadable
             RefusalReason.STORE_WRITE_FAILED -> R.string.policy_refused_store_write_failed
         }

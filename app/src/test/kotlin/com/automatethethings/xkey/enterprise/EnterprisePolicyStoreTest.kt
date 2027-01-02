@@ -18,6 +18,7 @@ import java.io.OutputStream
 import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
 import java.security.Key
+import java.security.KeyPair
 import java.security.KeyStoreSpi
 import java.security.Provider
 import java.security.ProviderException
@@ -27,6 +28,7 @@ import java.util.Date
 import java.util.Enumeration
 import javax.crypto.Cipher
 import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -80,8 +82,16 @@ class EnterprisePolicyStoreTest {
             source: PolicySourceKind,
             serial: Long?,
             origin: String?,
+        ) = refused(reason, source, serial, origin, keyId = null)
+
+        override fun refused(
+            reason: RefusalReason,
+            source: PolicySourceKind,
+            serial: Long?,
+            origin: String?,
+            keyId: String?,
         ) {
-            events += "refused reason=$reason source=$source serial=$serial"
+            events += "refused reason=$reason source=$source serial=$serial" + keyId?.let { " key=$it" }.orEmpty()
         }
 
         override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) {
@@ -120,7 +130,7 @@ class EnterprisePolicyStoreTest {
     private fun EnterprisePolicyStore.serialInForce(): Long? =
         (effectivePolicy.value as? EffectivePolicy.Applied)?.policy?.policySerial
 
-    private fun keyId(key: java.security.KeyPair) = PolicySignature.keyId(spki(key))
+    private fun keyId(key: KeyPair) = PolicySignature.keyId(spki(key))
 
     private fun alias(generation: Long) = KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX + generation
 
@@ -679,6 +689,278 @@ class EnterprisePolicyStoreTest {
                 broken.applyNow(sign(payload(5), soKey))
             )
         }
+    }
+
+    /** A managed configuration that names [key] and brings it, with the policy [bytes]. */
+    private fun EnterprisePolicyStore.applyManaged(bytes: ByteArray, key: KeyPair): ApplyResult =
+        applyNow(bytes, PolicySourceKind.MANAGED_CONFIGURATION, managedPin = pinOf(key), offeredKey = spki(key))
+
+    /** A store whose policy of serial 2, signed by [soKey], moved the pin to [nextKey]. */
+    private fun rotatedStore(): EnterprisePolicyStore = store().also {
+        it.applyNow(sign(payload(1), soKey))
+        it.applyNow(rotation, offeredKey = null)
+        sink.events.clear()
+    }
+
+    private val rotation = sign(payload(2, next = spki(nextKey)), soKey)
+
+    /** The retired key ids at the end of the record on disk, in their order. */
+    private fun retiredOnDisk(): List<String> {
+        val key = FakeAndroidKeyStore.keys.getValue(storeKeys().single()) as SecretKey
+        val onDisk = file.readBytes()
+        val headerBytes = 2 * Long.SIZE_BYTES
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, onDisk, headerBytes, 12))
+        cipher.updateAAD(MAGIC + onDisk.copyOf(headerBytes))
+        val plain = ByteBuffer.wrap(cipher.doFinal(onDisk, headerBytes + 12, onDisk.size - headerBytes - 12))
+        plain.position(MAGIC.size + Long.SIZE_BYTES)
+        repeat(2) {
+            val size = plain.int
+            plain.position(plain.position() + size)
+        }
+        assertEquals("whole ids", 0, plain.remaining() % 32)
+        return List(plain.remaining() / 32) {
+            ByteArray(32).also { id -> plain.get(id) }.joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    /** Puts [plain], a record of [serial], in the place of the record on disk. */
+    private fun writeRecord(serial: Long, plain: ByteArray) {
+        if (!file.exists()) store().applyNow(sign(payload(1), soKey))
+        val alias = storeKeys().single()
+        val generation = alias.removePrefix(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX).toLong()
+        file.writeBytes(sealed(FakeAndroidKeyStore.keys.getValue(alias) as SecretKey, generation, serial, plain))
+        sink.events.clear()
+    }
+
+    @Test
+    fun `a managed key the phone has rotated away from is refused as retired`() {
+        val store = rotatedStore()
+        // Once with the policy that moved the pin in force, once with a later one.
+        for (inForce in 2L..3L) {
+            if (inForce == 3L) store.applyNow(sign(payload(3), nextKey))
+            val before = file.readBytes()
+
+            val result = store.applyManaged(sign(payload(9), soKey), soKey)
+
+            assertEquals(ApplyResult.Refused(RefusalReason.RETIRED_KEY), result)
+            assertEquals(inForce, store.serialInForce())
+            assertArrayEquals(before, file.readBytes())
+            assertEquals(inForce, store().serialInForce())
+        }
+        // The pin has not moved either.
+        assertEquals(ApplyResult.Applied::class, store.applyNow(sign(payload(4), nextKey))::class)
+    }
+
+    @Test
+    fun `the refused return to a retired key writes one audit entry with the key id`() {
+        rotatedStore().applyManaged(sign(payload(3), soKey), soKey)
+
+        assertEquals(
+            listOf("refused reason=RETIRED_KEY source=MANAGED_CONFIGURATION serial=null key=${keyId(soKey)}"),
+            sink.events
+        )
+    }
+
+    @Test
+    fun `a key replaced by the managed configuration is retired too`() {
+        val store = store()
+        store.applyNow(sign(payload(1), soKey))
+        assertEquals(emptyList<String>(), retiredOnDisk())
+
+        assertEquals(ApplyResult.Applied::class, store.applyManaged(sign(payload(2), otherKey), otherKey)::class)
+
+        assertEquals(listOf(keyId(soKey)), retiredOnDisk())
+        assertEquals(
+            ApplyResult.Refused(RefusalReason.RETIRED_KEY),
+            store.applyManaged(sign(payload(3), soKey), soKey)
+        )
+        assertEquals(2L, store().serialInForce())
+    }
+
+    @Test
+    fun `a managed configuration that names a new key replaces the key after a rotation`() {
+        val store = rotatedStore()
+
+        assertEquals(ApplyResult.Applied::class, store.applyManaged(sign(payload(3), otherKey), otherKey)::class)
+
+        assertEquals(
+            listOf(
+                "applied serial=3 org=example.org source=MANAGED_CONFIGURATION key=${keyId(otherKey)}",
+                "pin replaced from=${keyId(nextKey)} to=${keyId(otherKey)} serial=3 source=MANAGED_CONFIGURATION",
+            ),
+            sink.events
+        )
+        assertEquals(listOf(keyId(soKey), keyId(nextKey)), retiredOnDisk())
+        assertEquals(ApplyResult.Applied::class, store.applyNow(sign(payload(4), otherKey))::class)
+    }
+
+    @Test
+    fun `a rotation that names a retired key is refused`() {
+        val store = rotatedStore()
+        val before = file.readBytes()
+
+        val result = store.applyNow(sign(payload(3, next = spki(soKey)), nextKey))
+
+        assertEquals(ApplyResult.Refused(RefusalReason.RETIRED_KEY), result)
+        assertEquals(
+            listOf("refused reason=RETIRED_KEY source=USER_IMPORT serial=3 key=${keyId(soKey)}"),
+            sink.events
+        )
+        assertEquals(2L, store.serialInForce())
+        assertArrayEquals(before, file.readBytes())
+        // A new key undoes the rotation.
+        assertEquals(
+            ApplyResult.Applied::class,
+            store.applyNow(sign(payload(3, next = spki(otherKey)), nextKey))::class
+        )
+    }
+
+    @Test
+    fun `the list of retired keys survives a restart and every later policy`() {
+        rotatedStore()
+        for (serial in 3L..5L) {
+            assertEquals(ApplyResult.Applied::class, store().applyNow(sign(payload(serial), nextKey))::class)
+            assertEquals(listOf(keyId(soKey)), retiredOnDisk())
+        }
+        store().applyNow(sign(payload(6, next = spki(otherKey)), nextKey))
+        store().applyNow(sign(payload(7), otherKey))
+
+        assertEquals(listOf(keyId(soKey), keyId(nextKey)), retiredOnDisk())
+        for (left in listOf(soKey, nextKey)) {
+            assertEquals(
+                ApplyResult.Refused(RefusalReason.RETIRED_KEY),
+                store().applyManaged(sign(payload(8), left), left)
+            )
+        }
+        assertEquals(7L, store().serialInForce())
+    }
+
+    @Test
+    fun `a record without retired keys is read`() {
+        writeRecord(3, record(3, spki(soKey), sign(payload(3), soKey)))
+
+        val store = store()
+
+        assertEquals(3L, store.serialInForce())
+        assertEquals(ApplyResult.Applied::class, store.applyNow(sign(payload(4), soKey))::class)
+        assertEquals(emptyList<String>(), retiredOnDisk())
+    }
+
+    @Test
+    fun `a record from before the list refuses the key its rotation left`() {
+        writeRecord(2, record(2, spki(nextKey), rotation))
+        val before = file.readBytes()
+        val store = store()
+        assertEquals(2L, store.serialInForce())
+
+        val back = store.applyManaged(sign(payload(3), soKey), soKey)
+
+        assertEquals(ApplyResult.Refused(RefusalReason.RETIRED_KEY), back)
+        assertEquals(
+            listOf("refused reason=RETIRED_KEY source=MANAGED_CONFIGURATION serial=null key=${keyId(soKey)}"),
+            sink.events
+        )
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(emptyList<String>(), retiredOnDisk())
+
+        assertEquals(ApplyResult.Applied::class, store.applyNow(sign(payload(3), nextKey))::class)
+        assertEquals(listOf(keyId(soKey)), retiredOnDisk())
+    }
+
+    @Test
+    fun `a managed replacement whose policy names the replaced key is refused`() {
+        val store = rotatedStore()
+        val before = file.readBytes()
+
+        val result = store.applyManaged(sign(payload(3, next = spki(nextKey)), otherKey), otherKey)
+
+        assertEquals(ApplyResult.Refused(RefusalReason.RETIRED_KEY), result)
+        assertEquals(
+            listOf("refused reason=RETIRED_KEY source=MANAGED_CONFIGURATION serial=3 key=${keyId(nextKey)}"),
+            sink.events
+        )
+        assertEquals(2L, store.serialInForce())
+        assertArrayEquals(before, file.readBytes())
+        assertEquals(listOf(keyId(soKey)), retiredOnDisk())
+        // The pinned key still signs: it was not retired by the refused delivery.
+        assertEquals(ApplyResult.Applied::class, store().applyNow(sign(payload(3), nextKey))::class)
+    }
+
+    @Test
+    fun `a managed replacement and a rotation in one delivery retire both keys`() {
+        val store = store()
+        store.applyNow(sign(payload(1), soKey))
+
+        val result = store.applyManaged(sign(payload(2, next = spki(nextKey)), otherKey), otherKey)
+
+        assertTrue((result as ApplyResult.Applied).rotated)
+        assertEquals("one write", setOf(alias(2)), storeKeys())
+        assertEquals(listOf(keyId(soKey), keyId(otherKey)), retiredOnDisk())
+        for (left in listOf(soKey, otherKey)) {
+            assertEquals(
+                ApplyResult.Refused(RefusalReason.RETIRED_KEY),
+                store().applyManaged(sign(payload(3), left), left)
+            )
+        }
+        assertEquals(ApplyResult.Applied::class, store().applyNow(sign(payload(3), nextKey))::class)
+    }
+
+    @Test
+    fun `a record with a cut, repeated or pinned key id is unreadable`() {
+        val envelope = sign(payload(3), soKey)
+        val one = pinOf(nextKey)
+        val two = pinOf(otherKey)
+        fun put(tail: ByteArray) = writeRecord(3, record(3, spki(soKey), envelope, tail))
+
+        put(one + two)
+        assertEquals("two whole ids", 3L, store().serialInForce())
+
+        val badTails = mapOf(
+            "a cut id" to one.copyOf(31),
+            "a cut second id" to one + two.copyOf(5),
+            "a byte too many" to one + two + byteArrayOf(0),
+            "an id twice" to one + one,
+            "an id twice, apart" to one + two + one,
+            "the pinned key's id" to pinOf(soKey),
+            "the pinned key's id after another" to one + pinOf(soKey),
+        )
+        for ((case, tail) in badTails) {
+            put(tail)
+            val before = file.readBytes()
+            val broken = store()
+            assertEquals(case, EffectivePolicy.Unreadable, broken.effectivePolicy.value)
+            assertEquals(
+                case,
+                ApplyResult.Refused(RefusalReason.STORE_UNREADABLE),
+                broken.applyNow(sign(payload(4), soKey))
+            )
+            assertArrayEquals(case, before, file.readBytes())
+        }
+    }
+
+    @Test
+    fun `the bytes in force are unchanged although their signer is retired`() {
+        rotatedStore()
+        val before = file.readBytes()
+
+        assertEquals(ApplyResult.Unchanged, store().applyManaged(rotation, soKey))
+
+        assertEquals(emptyList<String>(), sink.events)
+        assertArrayEquals(before, file.readBytes())
+    }
+
+    @Test
+    fun `a preview refuses a retired key as an apply does`() {
+        val store = rotatedStore()
+        val bytes = sign(payload(3, next = spki(soKey)), nextKey)
+
+        assertEquals(
+            PolicyPreview.Refused(RefusalReason.RETIRED_KEY, serial = 3, keyId = keyId(soKey)),
+            runBlocking { store.previewPolicy(bytes, null) }
+        )
+        assertEquals(emptyList<String>(), sink.events)
+        assertEquals(ApplyResult.Refused(RefusalReason.RETIRED_KEY), store.applyNow(bytes))
     }
 
     /** `MAGIC | serial | pin length | pin | envelope length | envelope | tail`, as the store encodes a record. */
