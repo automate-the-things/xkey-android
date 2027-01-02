@@ -192,6 +192,17 @@
             </intent-filter>
         </activity>
 
+        <!-- Licences: the parts built into the app, with their notices and texts -->
+        <activity
+            android:name=".ui.LicencesActivity"
+            android:exported="false"
+            android:label="@string/licences_title"
+            android:parentActivityName=".ui.SettingsActivity">
+            <meta-data
+                android:name="android.support.PARENT_ACTIVITY"
+                android:value=".ui.SettingsActivity" />
+        </activity>
+
         <!-- Trust Store activity for managing trusted CA certificates -->
         <activity
             android:name=".ui.TrustStoreActivity"

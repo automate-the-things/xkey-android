@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<resources>
+    <!-- The list of the parts built into the app -->
+    <string name="licences_title">Licences</string>
+    <string name="licences_subtitle">Parts built into this app. Tap one for its notices and licence text</string>
+    <string name="licences_loading">Reading the notices…</string>
+    <string name="licences_unreadable">The notices in this app cannot be read. Each release publishes them as a file too.</string>
+
+    <!-- For the screen reader -->
+    <string name="licences_state_shown">Text shown</string>
+    <string name="licences_state_hidden">Text hidden</string>
+    <string name="licences_action_show">show its text</string>
+    <string name="licences_action_hide">hide its text</string>
+
+    <!-- Settings section -->
+    <string name="licences_section_desc">The open-source parts built into this app, with their notices and licence texts</string>
+    <string name="licences_open_button">Show licences</string>
+
+    <item name="licences_list" type="id" />
+</resources>
