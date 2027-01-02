@@ -458,7 +458,7 @@ class GattServerTrustedComputingTest {
     }
 
     @Test
-    fun aDesktopWhosePcrBankThePolicyDoesNotAllowIsAskedForNoQuoteAndIssuedNothing() = runBlocking<Unit> {
+    fun aDesktopWhosePcrBankThePolicyDoesNotAllowIsAskedForNoActivationOrQuoteAndIssuedNothing()= runBlocking<Unit> {
         coEvery { tcSettings.getSettings() } returns TrustedComputingSettingsData(
             enabled = true,
             caSource = CertificateAuthoritySource.THIS_DEVICE
@@ -476,13 +476,13 @@ class GattServerTrustedComputingTest {
             }
         }
         val asked = answerUpToTheQuote(
-            desktop, { reassemble(fragments) }, last = MethodNames.REMOTE_ACTIVATE_CREDENTIAL
+            desktop, { reassemble(fragments) }, last = MethodNames.REMOTE_GET_TCG_CSR_IDEVID
         )
 
         val refused = EnrollmentRefusal.QuoteInvalid("quote bank sha256 is not allowed by the policy (allowed: sha384)")
         val failure = enrollment.await().exceptionOrNull()
         assertEquals("$failure", refused, (failure as? EnrollmentRefusedException)?.refusal)
-        assertEquals("no quote is asked for", asked, reassemble(fragments).size)
+        assertEquals("neither the activation nor a quote is asked for", asked, reassemble(fragments).size)
         verify(exactly = 1) { enrolled.recordRefusal(match { it.deviceId == keyHex && it.refusal == refused }) }
         verify(exactly = 0) { enrolled.enroll(any()) }
         coVerify(exactly = 0) { ca.issueForPublicKey(any(), any(), any(), any()) }
