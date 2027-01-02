@@ -170,14 +170,22 @@ class PivCurve25519KeystoreTest {
     fun theSlotIsEmptyAgainAfterTheTestRemovedItsOwnKey() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val own = RunPivSlot(slot)
-        own.manager(context, dao).generateKey(slot, PivAlgorithm.ES256)
-        assertTrue("the key of the request is not noted as the test's", own.holdsOwnKey())
-
-        own.remove(dao)
+        val foldersBefore = foldersOfManagers(context)
+        try {
+            own.manager(context, dao).generateKey(slot, PivAlgorithm.ES256)
+            assertTrue("the key of the request is not noted as the test's", own.holdsOwnKey())
+            assertEquals("the manager has no folder", foldersBefore.size + 1, foldersOfManagers(context).size)
+        } finally {
+            own.remove(dao)
+        }
 
         assertFalse("the key of the test is still there", own.holdsAKey())
         assertNull(dao.getBySlotId(slot.hexId))
+        assertEquals("the folder of the manager is still there", foldersBefore, foldersOfManagers(context))
     }
+
+    private fun foldersOfManagers(context: Context): Set<String> =
+        context.cacheDir.list().orEmpty().filter { it.startsWith(RunPivSlot.FOLDER_PREFIX) }.toSet()
 
     @Test
     fun theRealManagerRefusesCurve25519ForItsVersionOnlyOnAnOlderDevice() = runBlocking {
@@ -222,6 +230,9 @@ internal class RunPivSlot(private val slot: PivSlot) {
     /** The public key of the key the test made last. */
     private var own: ByteArray? = null
 
+    /** What [manager] made in the cache of the app. */
+    private val folders = mutableListOf<File>()
+
     /** Fails when the slot holds a key or the app has a row for it. Call it before any change. */
     suspend fun claim(context: Context) {
         assertFalse(
@@ -236,18 +247,25 @@ internal class RunPivSlot(private val slot: PivSlot) {
     }
 
     /**
-     * A manager over [dao] whose requests can neither replace nor delete a key
-     * that got into the slot after [claim]. It makes the key itself, as the app
-     * does for the EC algorithms, and refuses while the slot is in use. The manager
-     * asks it under the lock of the slot, so no other caller can come in between.
-     * The key it makes is the test's, without a call of [made].
+     * A manager over [dao] that makes no key over one that got into the slot after
+     * [claim]. It makes the key itself, as the app does for the EC algorithms, and
+     * refuses while the slot is in use. The manager asks it under the lock of the
+     * slot, so no other caller can come in between. The key it makes is the test's,
+     * without a call of [made].
+     *
+     * That guards the key only when [dao] has its row: after a refusal
+     * [PivKeyManager] empties a slot whose key is not the one the row describes, so
+     * a key without a row in [dao] is deleted. The row of a key that is not the
+     * test's stays in either case.
      *
      * The software ML-DSA keys of the app are out of its reach, so a slot that
-     * holds one is listed as empty.
+     * holds one is listed as empty. The folder it has in their place goes with [remove].
      */
     fun manager(context: Context, dao: PivSlotDao): PivKeyManager {
+        val files = File(context.cacheDir, "$FOLDER_PREFIX${UUID.randomUUID()}")
+        folders += files
+        check(files.mkdirs()) { "could not make $files" }
         val ofTheRun = object : ContextWrapper(context) {
-            private val files = File(context.cacheDir, "xkey-test-piv-${UUID.randomUUID()}")
             override fun getFilesDir(): File = files
             override fun getApplicationContext(): Context = this
         }
@@ -298,9 +316,17 @@ internal class RunPivSlot(private val slot: PivSlot) {
 
     private fun isOwn(key: ByteArray?): Boolean = key != null && own.contentEquals(key)
 
-    /** Deletes the key of the slot when it is still the one the test made. */
+    /**
+     * Deletes the key of the slot when it is still the one the test made, and the
+     * folders of the managers that [manager] made.
+     */
     fun remove() {
-        if (holdsOwnKey()) keyStore.deleteEntry(slot.keystoreAlias)
+        try {
+            if (holdsOwnKey()) keyStore.deleteEntry(slot.keystoreAlias)
+        } finally {
+            val left = folders.filterNot { it.deleteRecursively() }
+            check(left.isEmpty()) { "could not delete $left" }
+        }
     }
 
     /**
@@ -315,4 +341,9 @@ internal class RunPivSlot(private val slot: PivSlot) {
     }
 
     private fun publicKey(): ByteArray? = keyStore.getCertificate(slot.keystoreAlias)?.publicKey?.encoded
+
+    companion object {
+        /** How the name of a folder starts that [manager] makes in the cache of the app. */
+        const val FOLDER_PREFIX = "xkey-test-piv-"
+    }
 }
