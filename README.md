@@ -158,18 +158,19 @@ Release builds need signing credentials; see [docs/release-signing](docs/release
 
 The release workflow (`.github/workflows/release.yml`) builds a signed APK
 and a signed App Bundle for a `v*-alpha*` tag and publishes them as a GitHub
-pre-release with five files:
+pre-release with six files:
 
 | File | Content |
 |---|---|
 | `xkey-android-<tag>.apk` | the signed release APK |
 | `xkey-android-<tag>.aab` | the signed App Bundle, for Google Play; it cannot be installed with adb |
 | `xkey-android-<tag>.cdx.json` | the SBOM: every library in the app, with its version and licence, as CycloneDX JSON |
-| `SHA256SUMS` | SHA-256 checksums of the other four files |
+| `third-party-notices-<tag>.md` | the third-party notices: the copyright lines, notices and licence texts of the parts in the app, which it also shows under Settings, Licences |
+| `SHA256SUMS` | SHA-256 checksums of the other five files |
 | `signer-cert-sha256.txt` | SHA-256 digest of the certificate that signed the APK and the App Bundle |
 
-Download all five into one directory, then check
-them before installing, with `<tag>` replaced by the release's tag:
+Download all six into one directory, then check them before installing, with
+`<tag>` replaced by the release's tag:
 
 ```bash
 sha256sum -c SHA256SUMS
@@ -181,11 +182,10 @@ cat signer-cert-sha256.txt
 `apksigner` needs a JDK and the `build-tools;36.0.0` SDK package. `adb` comes from
 the `platform-tools` package. The setup in [From source](#from-source) installs both.
 
-`sha256sum` must report `OK` for all four files, and the certificate SHA-256 digest
-that `apksigner` prints must equal the one in
-`signer-cert-sha256.txt`. If you did not download the `.aab` or the
-`.cdx.json`, the check fails unless you add `--ignore-missing`. The five files come from the same place, so these
-checks catch a damaged or mismatched download, not a replaced release. For an
+`sha256sum` must report `OK` for all five files, and the certificate SHA-256 digest
+that `apksigner` prints must equal the one in `signer-cert-sha256.txt`. If you did
+not download the `.aab`, the `.cdx.json` or the notices, the check fails unless you
+add `--ignore-missing`. The six files come from the same place, so these checks catch a damaged or mismatched download, not a replaced release. For an
 update, use `adb install -r`; Android refuses an APK signed with a different
 certificate from the installed app's. The release app and the debug app have
 different package names, so both can be installed at once.

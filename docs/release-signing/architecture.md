@@ -37,7 +37,7 @@ with a keystore and passwords from repository secrets.
 | `release-bundle-verify-test` target | `Makefile`, `scripts/release-bundle-verify-test.sh` | Tests `scripts/release-bundle-verify.sh`, the check of the App Bundle's signature, signer and versionCode |
 | Release workflow | `.github/workflows/release.yml` | Builds, signs, verifies and publishes the alpha APK and App Bundle for a `v*-alpha*` tag, with the SBOM and the third-party notices of the tagged commit |
 | `sbom` target | `Makefile`, `scripts/sbom-check.sh` | Writes the release APK's CycloneDX SBOM and checks its shape; `SBOM_VERSION_NAME` and `SBOM_VERSION_CODE` give it the release version |
-| `licence-check` target | `Makefile`, `scripts/licence-check.sh` | Makes the SBOM, then fails on a part whose licence `docs/licence-allowlist` does not cover, or that has no entry with its licence text in `app/src/main/res/raw/third_party_notices.md` |
+| `licence-check` target | `Makefile`, `scripts/licence-check.sh` | Makes the SBOM, then fails on a part whose licence `docs/licence-allowlist` does not cover, or that has no entry with its whole licence text in `app/src/main/res/raw/third_party_notices.md` |
 | `notices` target | `Makefile`, `scripts/notices.sh` | Writes that file from the SBOM and the files of each part. The app shows it under Settings, Licences, and a release publishes it |
 | Release on push workflow | `.github/workflows/release-on-push.yml` | After each green CI push run on `main`, dispatches `release.yml` again for alpha tags still to be published, then tags the green commits of `main` that have no tag and dispatches `release.yml` on each new tag |
 
