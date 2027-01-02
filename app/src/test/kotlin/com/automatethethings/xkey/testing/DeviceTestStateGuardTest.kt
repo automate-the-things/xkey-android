@@ -231,6 +231,61 @@ class DeviceTestStateGuardTest {
     }
 
     @Test
+    fun `a PIV slot of the app is changed only through the claim`() {
+        refuses(
+            Rule.APP_PIV_SLOTS,
+            "fun a() { XKeyDatabase.getInstance(context).pivSlotDao().upsert(row) }",
+            "val db = XKeyDatabase.getInstance(context)\nfun a() { db.pivSlotDao().deleteBySlotId(\"9C\") }",
+            "val dao = XKeyDatabase.getInstance(ApplicationProvider.getApplicationContext()).pivSlotDao()\n" +
+                "fun a() { dao.upsert(row) }",
+            "lateinit var dao: PivSlotDao\nfun setUp() { dao = XKeyDatabase.getInstance(context).pivSlotDao() }\n" +
+                "fun tearDown() { slots.forEach { dao.deleteBySlotId(it.hexId) } }",
+            "val dao by lazy { XKeyDatabase.getInstance(context).pivSlotDao() }\nfun a() { this.dao.insert(row) }",
+            "val dao get() = XKeyDatabase.getInstance(context).pivSlotDao()\nfun a() { dao.update(row) }",
+            "fun dao() = XKeyDatabase.getInstance(context)\n    .pivSlotDao()\nfun a() { dao().recordUsage(id) }",
+            "val dao = XKeyDatabase.getInstance(context).pivSlotDao()\nfun a() { ids.forEach(dao::deleteBySlotId) }",
+            "val own = Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).build()\n" +
+                "val dao = XKeyDatabase.getInstance(context).pivSlotDao()\nfun a() { dao.upsert(row) }",
+            "fun a() { seed(XKeyDatabase.getInstance(context).pivSlotDao()) }\n" +
+                "fun seed(slots: PivSlotDao) { slots.upsert(row) }",
+            "fun a() { PivKeyManager(XKeyDatabase.getInstance(context).pivSlotDao()).deleteKey(slot) }",
+            "val db = XKeyDatabase.getInstance(context)\nval keys = PivKeyManager(db.pivSlotDao(), sdkInt = api(1))\n" +
+                "fun a() { keys.deleteKey(slot) }",
+            "lateinit var keys: PivKeyManager\nval dao = XKeyDatabase.getInstance(context).pivSlotDao()\n" +
+                "fun a() { keys = PivKeyManager(\n  pivSlotDao = dao,\n )\n keys.generateKey(slot, algorithm) }",
+        )
+        refuses(
+            Rule.APP_DATABASE_CLEARED,
+            "fun a() { XKeyDatabase.getInstance(context).pivSlotDao().deleteAll() }",
+        )
+        allows(
+            "val db = Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).build()\n" +
+                "val dao = db.pivSlotDao()\nval app = XKeyDatabase.getInstance(context)\n" +
+                "fun a() { dao.upsert(row)\n PivKeyManager(dao).deleteKey(slot) }",
+            "val db = Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).build()\n" +
+                "val app = XKeyDatabase.getInstance(context).pivSlotDao()\nfun a() { seed(db.pivSlotDao()) }\n" +
+                "fun b() = app.getAll()\nval dao = db.pivSlotDao()\nfun seed(dao: PivSlotDao) { dao.upsert(row) }",
+            "val dao = XKeyDatabase.getInstance(context).pivSlotDao()\nfun a() = dao.getBySlotId(\"9C\")",
+            "val dao = XKeyDatabase.getInstance(context).pivSlotDao()\n" +
+                "fun a() = PivKeyManager(dao).availableAlgorithms()",
+            "val db = XKeyDatabase.getInstance(context)\nfun a() { db.keyDao().insert(own)\n keys.deleteKey(own) }",
+            "val rows = RunPivRows(context, slot)\nval dao = XKeyDatabase.getInstance(context).pivSlotDao()\n" +
+                "fun a() { rows.claim()\n rows.write(row)\n rows.manager(slot).generateKey(slot, algorithm)\n rows.remove() }",
+            "val slot = RunPivSlot(PivSlot.RETIRED_1)\nfun a() { slot.remove(XKeyDatabase.getInstance(context).pivSlotDao()) }",
+            "class RunPivRows(context: Context) {\n val dao = XKeyDatabase.getInstance(context).pivSlotDao()\n" +
+                " fun write() { dao.upsert(row) }\n}",
+        )
+        assertEquals(
+            "only the body of a helper may do it",
+            listOf(5),
+            findings(
+                "class RunPivSlot {\n fun dao() = XKeyDatabase.getInstance(context).pivSlotDao()\n" +
+                    " fun remove() { dao().deleteBySlotId(id) }\n}\nfun a() { dao().deleteBySlotId(id) }"
+            ).map { it.line }
+        )
+    }
+
+    @Test
     fun `comments and strings are not code`() {
         allows(
             "// AuditLogger.clearAuditLog(context)\nfun a() = Unit",
@@ -273,6 +328,10 @@ class DeviceTestStateGuardTest {
             "deletes keys by a prefix the app uses",
             "Delete the aliases this test made, by their full names"
         ),
+        APP_PIV_SLOTS(
+            "changes a PIV slot of the app, which may hold a person's key",
+            "Claim the slot first and change it through RunPivRows or RunPivSlot"
+        ),
     }
 
     /** One place in a source; [line] counts from 1. */
@@ -311,6 +370,7 @@ class DeviceTestStateGuardTest {
             Rule.APP_DATABASE_CLEARED to databaseClears(),
             Rule.APP_SETTINGS_CLEARED to settingsClears(),
             Rule.APP_KEYS_BY_PREFIX to prefixDeletions(),
+            Rule.APP_PIV_SLOTS to pivSlotChanges(),
         ).flatMap { (rule, calls) -> calls.distinctBy { it.offset }.map { Finding(it.line + 1, rule) } }
             .sortedBy { it.line }
 
@@ -388,6 +448,48 @@ class DeviceTestStateGuardTest {
                     .filter { it.offset !in function.offset..function.body.last }
                     .filter { use -> deletions.any { it.line in use.line..use.line + 2 } }
             }
+        }
+
+        /**
+         * Changes of PIV rows in the app's database, and of the keys a manager over it
+         * has. The bodies of the two helpers that claim a slot first may do it.
+         */
+        private fun pivSlotChanges(): List<GateScopeScanner.Call> {
+            val dao = appPivDao()
+            val manager = keptOr("""\bPivKeyManager\s*\(\s*(?:\w+\s*=\s*)?$dao\s*(?:,$IN_BRACKETS)?\)""", "PivKeyManager")
+            val helpers = PIV_HELPER.findAll(code).map { it.range.first..closing(it.range.last) }.toList()
+            return (calls("""$dao$MEMBER(?:$PIV_ROW_CHANGES)\b""") + calls("""$manager$MEMBER(?:$PIV_KEY_CHANGES)\b"""))
+                .filter { call -> helpers.none { call.offset in it } }
+        }
+
+        /** A pattern for the PIV rows of the app's database, as this source writes them. */
+        private fun appPivDao(): String {
+            val database = keptOr("""\bXKeyDatabase\s*\.\s*getInstance\s*\($IN_BRACKETS\)""")
+            return keptOr("""$database\s*\.\s*pivSlotDao\s*\(\s*\)""", "PivSlotDao")
+        }
+
+        /**
+         * [expression], or a name it is kept under. Where the source has the expression,
+         * a name that is only declared with [type], such as a parameter, counts too.
+         */
+        private fun keptOr(expression: String, type: String? = null): String {
+            val names = Regex("""$NAME_BEFORE(?:$expression)(?!\s*[?!]*\s*\.)""").findAll(code)
+                .map { it.groupValues[1] }.toMutableSet()
+            if (type != null && Regex(expression).containsMatchIn(code)) {
+                names += Regex("""\b(\w+)\s*:\s*$type\b(?!\s*\??\s*[.=])""").findAll(code).map { it.groupValues[1] }
+                    .filterNot { Regex("""\b$it\b(?:\s*:\s*$type\??)?\s*(?:=(?!=)|by\b)""").containsMatchIn(code) }
+            }
+            return (listOf(expression) + names.map { """\b$it\b(?:\s*\(\s*\))?""" }).joinToString("|", "(?:", ")")
+        }
+
+        /** The offset of the `}` that closes the `{` at [open]. */
+        private fun closing(open: Int): Int {
+            var depth = 0
+            for (i in open until code.length) {
+                if (code[i] == '{') depth++
+                if (code[i] == '}' && --depth == 0) return i
+            }
+            return code.length - 1
         }
 
         /** Whether the call is the condition of an `if` that throws, which chooses no key to delete. */
@@ -474,6 +576,22 @@ class DeviceTestStateGuardTest {
 
         /** A `startsWith` that ends the condition of an `if` with a `throw` as its first statement. */
         val THROWS_NEXT = Regex("""^\.\s*startsWith\s*\([^()]*\)\s*\)\s*\{?\s*throw\b""")
+
+        /** What may stand between the brackets of a call, with up to two more pairs in it. */
+        const val IN_BRACKETS = """[^()]*(?:\([^()]*(?:\([^()]*\)[^()]*)*\)[^()]*)*"""
+
+        /** What stands between an object and the name of what is called on it. */
+        const val MEMBER = """\s*[?!]*\s*(?:\.|::)\s*"""
+
+        /** A name and what joins it to what it stands for: a value, a `lazy` one, a getter or a short function. */
+        const val NAME_BEFORE =
+            """(\w+)(?:\s*\(\s*\))?(?:\s*:\s*[\w<>?.]+)?\s*(?:(?:get\s*\(\s*\)\s*)?=|\bby\s+lazy\s*\{)\s*"""
+
+        const val PIV_ROW_CHANGES = "upsert|insert|update|deleteBySlotId|recordUsage"
+        const val PIV_KEY_CHANGES = "deleteKey|generateKey|importCertificate"
+
+        /** The start of a class that claims a PIV slot before it changes it. */
+        val PIV_HELPER = Regex("""\bclass\s+(?:RunPivSlot|RunPivRows)\b[^{]*\{""")
 
         /** A name and the first two words of what is kept under it. */
         val KEPT_FROM = Regex("""(\w+)(?:\s*:\s*[\w<>?.]+)?\s*=\s*(\w+\.\w+)""")
