@@ -1,6 +1,7 @@
 package com.automatethethings.xkey.enterprise
 
 import android.content.Context
+import android.os.SystemClock
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.policy.CanonicalJson
@@ -25,6 +26,7 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -117,12 +119,16 @@ sealed interface ApplyResult {
  *   The app has one, [KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX]; a
  *   test on a device gives another, so it neither reads nor deletes the app's
  *   keys. Neither of two prefixes in use may begin with the other.
+ * @param elapsedRealtime Milliseconds since boot, which limit how often an
+ *   unreadable record is read again. Unlike [clock], no change of the phone's
+ *   time moves it.
  */
 class EnterprisePolicyStore internal constructor(
     private val file: File,
     private val clock: Clock,
     private val audit: PolicyAuditSink,
     private val aliasPrefix: String,
+    private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
 ) {
     /** The store kept in [file], under the app's own key names. */
     constructor(
@@ -149,14 +155,20 @@ class EnterprisePolicyStore internal constructor(
 
     /** Shared by every store on this file, so one apply at a time reads and writes it. */
     private val mutex = lockOf(file)
+
+    /** The Keystore [keyStore] opened; used only under [mutex]. */
     private var openedKeyStore: KeyStore? = null
+
+    /** When the last [load] started, by [elapsedRealtime]; used only under [mutex]. */
+    private var lastLoadAt = 0L
 
     /** Opened on first use, inside [load], so a Keystore that fails reads as unreadable. */
     private val keyStore: KeyStore
         get() = openedKeyStore
             ?: KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }.also { openedKeyStore = it }
 
-    private var loaded: Loaded = load()
+    /** Read under the lock: another store on this file may be writing the record. */
+    private var loaded: Loaded = runBlocking { mutex.withLock { load() } }
 
     private val state = MutableStateFlow(effectiveOf(loaded))
 
@@ -170,16 +182,17 @@ class EnterprisePolicyStore internal constructor(
 
     /**
      * Reads the record again, with the Keystore opened anew, if the last read
-     * failed: a Keystore that failed once must not leave the policy unreadable
-     * for the life of the process. A damaged record fails again and stays
-     * [EffectivePolicy.Unreadable]. Does nothing while an apply holds the
-     * lock, since an apply reads the record itself.
+     * failed and started at least [READ_AGAIN_AFTER_MS] ago: a Keystore that
+     * failed once must not leave the policy unreadable for the life of the
+     * process, and a damaged record, which fails again and stays
+     * [EffectivePolicy.Unreadable], must not be read at every use. Never
+     * waits: it does nothing while another thread reads the record or an
+     * apply, which reads the record itself, holds the lock.
      */
     internal fun readAgainIfUnreadable() {
-        if (!mutex.tryLock()) return
+        if (state.value != EffectivePolicy.Unreadable || !mutex.tryLock()) return
         try {
-            if (loaded != Loaded.Broken) return
-            openedKeyStore = null
+            if (loaded != Loaded.Broken || elapsedRealtime() - lastLoadAt < READ_AGAIN_AFTER_MS) return
             loaded = load()
             state.value = effectiveOf(loaded)
         } finally {
@@ -281,6 +294,15 @@ class EnterprisePolicyStore internal constructor(
     }
 
     /**
+     * Reads the record and notes when. A failed read drops the opened
+     * Keystore, so the next one, an apply's too, opens it anew.
+     */
+    private fun load(): Loaded {
+        lastLoadAt = elapsedRealtime()
+        return readRecord().also { if (it == Loaded.Broken) openedKeyStore = null }
+    }
+
+    /**
      * Reads the record. The stored envelope's signature is not checked again:
      * after a rotation the pin is the next key, not the one that signed it,
      * and the GCM seal already covers the record's integrity.
@@ -293,7 +315,7 @@ class EnterprisePolicyStore internal constructor(
      * into place. Older generation keys, left by a write that stopped after its
      * rename, are deleted once the newest opens.
      */
-    private fun load(): Loaded {
+    private fun readRecord(): Loaded {
         return try {
             val generations = generations()
             val newest = generations.maxOrNull()
@@ -408,6 +430,9 @@ class EnterprisePolicyStore internal constructor(
     companion object {
         /** The record's name in the app's files directory. */
         const val FILE_NAME = "enterprise_policy.bin"
+
+        /** How long after a failed read [readAgainIfUnreadable] reads the record again. */
+        internal const val READ_AGAIN_AFTER_MS = 5_000L
 
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val AES_GCM = "AES/GCM/NoPadding"

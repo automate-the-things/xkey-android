@@ -17,11 +17,16 @@ package com.automatethethings.xkey.enterprise
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.yield
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -29,14 +34,20 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
 import java.security.Provider
 import java.security.Security
+import java.time.Duration
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * [EnterprisePolicyStoreHolder]: a Keystore that fails when the app first
- * reads the policy leaves it unreadable only until the next use, and a record
- * that is damaged stays unreadable.
+ * reads the policy leaves it unreadable only until the first use five seconds
+ * later, and a record that is damaged stays unreadable. Robolectric's
+ * `SystemClock` moves only when a test moves it.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -75,6 +86,9 @@ class EnterprisePolicyStoreHolderTest {
         "a Keystore that opens and fails" to EnterprisePolicyStoreTest.ThrowingKeystoreProvider(failOnLoad = false)
     )
 
+    /** Moves the time since boot past the limit on reading an unreadable policy again. */
+    private fun limitPasses() = ShadowSystemClock.advanceBy(Duration.ofSeconds(5))
+
     private fun inForce() = EnterprisePolicyStoreHolder.get(app).effectivePolicy.value
 
     private fun serialInForce() = (inForce() as? EffectivePolicy.Applied)?.policy?.policySerial
@@ -97,8 +111,11 @@ class EnterprisePolicyStoreHolderTest {
             val store = EnterprisePolicyStoreHolder.get(app)
             assertEquals("$what: fails closed", EffectivePolicy.Unreadable, store.effectivePolicy.value)
             assertEquals("$what: and stays closed", EffectivePolicy.Unreadable, inForce())
+            limitPasses()
+            assertEquals("$what: also when read again", EffectivePolicy.Unreadable, inForce())
 
             keystoreWorks()
+            limitPasses()
 
             assertEquals("$what: read again", EffectivePolicy.None, inForce())
             assertSame("$what: one store in the process", store, EnterprisePolicyStoreHolder.get(app))
@@ -117,6 +134,7 @@ class EnterprisePolicyStoreHolderTest {
             assertEquals("$what: fails closed", EffectivePolicy.Unreadable, inForce())
 
             keystoreWorks()
+            limitPasses()
 
             assertEquals("$what: read again", 3L, serialInForce())
             assertArrayEquals("$what: the record is untouched", record, file.readBytes())
@@ -130,6 +148,7 @@ class EnterprisePolicyStoreHolderTest {
         assertEquals(EffectivePolicy.Unreadable, runBlocking { flow.first() })
 
         keystoreWorks()
+        limitPasses()
 
         assertEquals(EffectivePolicy.None, runBlocking { flow.first() })
     }
@@ -141,13 +160,95 @@ class EnterprisePolicyStoreHolderTest {
         file.writeBytes(damaged)
         EnterprisePolicyStoreHolder.resetForTest()
 
-        repeat(3) { assertEquals("damaged, read $it", EffectivePolicy.Unreadable, inForce()) }
+        repeat(3) {
+            assertEquals("damaged, read $it", EffectivePolicy.Unreadable, inForce())
+            limitPasses()
+        }
         assertEquals(ApplyResult.Refused(RefusalReason.STORE_UNREADABLE), apply(serial = 4))
         assertEquals("after a refused policy", EffectivePolicy.Unreadable, inForce())
         assertArrayEquals("the record is untouched", damaged, file.readBytes())
 
         assertTrue(file.delete())
-        repeat(3) { assertEquals("removed, read $it", EffectivePolicy.Unreadable, inForce()) }
+        repeat(3) {
+            limitPasses()
+            assertEquals("removed, read $it", EffectivePolicy.Unreadable, inForce())
+        }
+    }
+
+    @Test
+    fun `an unreadable policy is read again at most once in five seconds`() {
+        var opened = 0
+        keystoreFails(EnterprisePolicyStoreTest.ThrowingKeystoreProvider(failOnLoad = true) { opened++ })
+        val store = EnterprisePolicyStoreHolder.get(app)
+        assertEquals("the first read", 1, opened)
+
+        for (reads in 1..3) {
+            repeat(5) { assertSame(store, EnterprisePolicyStoreHolder.get(app)) }
+            ShadowSystemClock.advanceBy(Duration.ofMillis(4_999))
+            assertEquals(EffectivePolicy.Unreadable, inForce())
+            assertEquals("inside the five seconds", reads, opened)
+
+            ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+            assertEquals(EffectivePolicy.Unreadable, inForce())
+            assertEquals("after the five seconds", reads + 1, opened)
+        }
+    }
+
+    @Test
+    fun `a policy that can be read again counts after five seconds for who already collects it`() {
+        assertTrue(apply(serial = 3) is ApplyResult.Applied)
+        EnterprisePolicyStoreHolder.resetForTest()
+        keystoreFails(null)
+        val seen = mutableListOf<EffectivePolicy>()
+
+        runBlocking {
+            val collecting = launch(start = CoroutineStart.UNDISPATCHED) { enterprisePolicyFlow(app).collect { seen += it } }
+            keystoreWorks()
+            assertEquals("inside the five seconds", EffectivePolicy.Unreadable, inForce())
+            yield()
+            assertEquals(listOf<EffectivePolicy>(EffectivePolicy.Unreadable), seen)
+
+            limitPasses()
+            assertEquals("after the five seconds", 3L, serialInForce())
+            yield()
+            collecting.cancelAndJoin()
+        }
+
+        assertEquals(listOf(null, 3L), seen.map { (it as? EffectivePolicy.Applied)?.policy?.policySerial })
+    }
+
+    @Test
+    fun `a call does not wait for the read another thread makes`() {
+        val reading = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        var block = false
+        keystoreFails(
+            EnterprisePolicyStoreTest.ThrowingKeystoreProvider(failOnLoad = true) {
+                if (block) {
+                    reading.countDown()
+                    finish.await()
+                }
+            }
+        )
+        val store = EnterprisePolicyStoreHolder.get(app)
+        block = true
+        limitPasses()
+        val threads = Executors.newFixedThreadPool(2)
+        try {
+            val reader = threads.submit<EnterprisePolicyStore> { EnterprisePolicyStoreHolder.get(app) }
+            assertTrue("the other thread reads", reading.await(30, TimeUnit.SECONDS))
+
+            val other = threads.submit<EnterprisePolicyStore> { EnterprisePolicyStoreHolder.get(app) }
+            assertSame("returns at once", store, other.get(10, TimeUnit.SECONDS))
+            assertEquals(EffectivePolicy.Unreadable, store.effectivePolicy.value)
+            assertFalse("the other thread still reads", reader.isDone)
+
+            finish.countDown()
+            assertSame(store, reader.get(30, TimeUnit.SECONDS))
+        } finally {
+            finish.countDown()
+            threads.shutdown()
+        }
     }
 
     @Test

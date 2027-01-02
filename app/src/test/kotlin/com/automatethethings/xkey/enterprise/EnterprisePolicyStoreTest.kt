@@ -29,7 +29,12 @@ import javax.crypto.Cipher
 import javax.crypto.SecretKey
 import java.time.Clock
 import java.time.Instant
+import java.time.ZoneId
 import java.time.ZoneOffset
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -38,6 +43,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -628,6 +634,86 @@ class EnterprisePolicyStoreTest {
     }
 
     @Test
+    fun `an unreadable record is read again five seconds after the last read, whatever the phone's time`() {
+        store().applyNow(sign(payload(3), soKey))
+        var phoneTime = Instant.parse("2026-06-01T00:00:00Z")
+        val phoneClock = object : Clock() {
+            override fun getZone() = ZoneOffset.UTC
+            override fun withZone(zone: ZoneId?) = this
+            override fun instant() = phoneTime
+        }
+        var sinceBoot = 1_000L
+        var opened = 0
+        withKeystore(ThrowingKeystoreProvider(failOnLoad = true) { opened++ }) {
+            val store = EnterprisePolicyStore(
+                file, phoneClock, sink, KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX, elapsedRealtime = { sinceBoot }
+            )
+            assertEquals("the first read", 1, opened)
+
+            for (time in listOf("2030-01-01T00:00:00Z", "2020-01-01T00:00:00Z")) {
+                phoneTime = Instant.parse(time)
+                repeat(3) { store.readAgainIfUnreadable() }
+            }
+            sinceBoot += 4_999
+            store.readAgainIfUnreadable()
+            assertEquals("inside the five seconds", 1, opened)
+
+            sinceBoot += 1
+            repeat(3) { store.readAgainIfUnreadable() }
+            assertEquals("after the five seconds", 2, opened)
+
+            sinceBoot += 4_999
+            store.readAgainIfUnreadable()
+            assertEquals("the second read starts five seconds more", 2, opened)
+            assertEquals(EffectivePolicy.Unreadable, store.effectivePolicy.value)
+        }
+    }
+
+    @Test
+    fun `an apply reads an unreadable record itself inside the five seconds`() {
+        val delivered = sign(payload(3), soKey)
+        store().applyNow(delivered)
+        for (failOnLoad in listOf(true, false)) {
+            lateinit var store: EnterprisePolicyStore
+            withKeystore(ThrowingKeystoreProvider(failOnLoad)) { store = store() }
+            store.readAgainIfUnreadable()
+            assertEquals(EffectivePolicy.Unreadable, store.effectivePolicy.value)
+
+            // The policy in force, delivered again: only a store that read the record knows it.
+            assertEquals(ApplyResult.Unchanged, store.applyNow(delivered))
+            assertEquals(3L, store.serialInForce())
+        }
+    }
+
+    @Test
+    fun `a new store waits for an apply of another store on the file`() {
+        val applying = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val slowAudit = object : PolicyAuditSink by sink {
+            override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String, origin: String?) {
+                applying.countDown()
+                finish.await()
+            }
+        }
+        val first = EnterprisePolicyStore(file, clock, slowAudit)
+        val threads = Executors.newFixedThreadPool(2)
+        try {
+            val apply = threads.submit<ApplyResult> { first.applyNow(sign(payload(3), soKey)) }
+            assertTrue(applying.await(30, TimeUnit.SECONDS))
+
+            val second = threads.submit<EnterprisePolicyStore> { store() }
+            assertThrows(TimeoutException::class.java) { second.get(500, TimeUnit.MILLISECONDS) }
+
+            finish.countDown()
+            assertEquals(3L, second.get(30, TimeUnit.SECONDS).serialInForce())
+            assertTrue(apply.get(30, TimeUnit.SECONDS) is ApplyResult.Applied)
+        } finally {
+            finish.countDown()
+            threads.shutdown()
+        }
+    }
+
+    @Test
     fun `a failed write refuses the policy and keeps the record`() {
         val store = store()
         store.applyNow(sign(payload(3), soKey))
@@ -717,13 +803,22 @@ class EnterprisePolicyStoreTest {
         }
     }
 
-    /** An AndroidKeyStore whose every call, or only its load when [failOnLoad], throws a [ProviderException]. */
-    internal class ThrowingKeystoreProvider(failOnLoad: Boolean) : Provider("AndroidKeyStore", 1.0, "throws") {
+    /**
+     * An AndroidKeyStore whose every call, or only its load when [failOnLoad], throws a [ProviderException].
+     * [onOpen] runs each time it is opened, on the thread that opens it.
+     */
+    internal class ThrowingKeystoreProvider(
+        failOnLoad: Boolean,
+        onOpen: () -> Unit = {},
+    ) : Provider("AndroidKeyStore", 1.0, "throws") {
         init {
             val provider = this
             putService(
                 object : Service(provider, "KeyStore", "AndroidKeyStore", ThrowingStore::class.java.name, null, null) {
-                    override fun newInstance(constructorParameter: Any?): Any = ThrowingStore(failOnLoad)
+                    override fun newInstance(constructorParameter: Any?): Any {
+                        onOpen()
+                        return ThrowingStore(failOnLoad)
+                    }
                 }
             )
         }
