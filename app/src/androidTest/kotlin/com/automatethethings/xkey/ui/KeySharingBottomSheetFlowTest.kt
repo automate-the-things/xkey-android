@@ -468,16 +468,18 @@ class KeySharingBottomSheetFlowTest {
         var attached = false
         withActivity(scenario) { activity ->
             val manager = activity.supportFragmentManager
-            manager.registerFragmentLifecycleCallbacks(
-                object : FragmentManager.FragmentLifecycleCallbacks() {
-                    override fun onFragmentAttached(fm: FragmentManager, f: Fragment, context: Context) {
-                        if (f is KeySharingBottomSheet) attached = true
-                    }
-                },
-                false
-            )
-            KeySharingBottomSheet.show(manager, "sharing-missing-$runId")
-            manager.executePendingTransactions()
+            val attachments = object : FragmentManager.FragmentLifecycleCallbacks() {
+                override fun onFragmentAttached(fm: FragmentManager, f: Fragment, context: Context) {
+                    if (f is KeySharingBottomSheet) attached = true
+                }
+            }
+            manager.registerFragmentLifecycleCallbacks(attachments, false)
+            try {
+                KeySharingBottomSheet.show(manager, "sharing-missing-$runId")
+                manager.executePendingTransactions()
+            } finally {
+                manager.unregisterFragmentLifecycleCallbacks(attachments)
+            }
         }
         assertTrue("Precondition: the sheet attached", attached)
 

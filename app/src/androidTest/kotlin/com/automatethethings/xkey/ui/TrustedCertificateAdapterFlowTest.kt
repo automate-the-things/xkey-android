@@ -207,14 +207,13 @@ class TrustedCertificateAdapterFlowTest {
     /**
      * Opens the trust store and waits until its list holds what was seeded.
      *
-     * The list comes from a coroutine, and [assertShownTextInList] only counts
-     * the rows it finds: an empty list would be scanned once and given up.
+     * The list comes from a coroutine, and [assertShownTextInList] only looks at
+     * the rows it finds: an empty list would be scanned once and given up. The
+     * store may hold other certificates, so each seeded row is waited for by its name.
      */
     private fun launchWithListLoaded(): ActivityScenario<TrustStoreActivity> {
         val scenario = ActivityScenario.launch(TrustStoreActivity::class.java)
-        awaitCondition("The list should hold the seeded certificates", TRUST_STORE_LIST_TIMEOUT_MS) {
-            recyclerItemCount(scenario) >= fingerprints.size
-        }
+        fingerprints.keys.forEach { awaitText(scenario, it, TRUST_STORE_LIST_TIMEOUT_MS) }
         return scenario
     }
 

@@ -18,9 +18,14 @@ package com.automatethethings.xkey.lock
 
 import android.app.Application
 import android.content.Context
+import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.crypto.KeystoreAeadCipher
+import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import java.io.File
+import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -150,5 +155,146 @@ class RunAppSealTest {
         seal().markOwn()
 
         assertFalse(mark.exists())
+    }
+
+    @Test
+    fun `a keyring the test makes is its own`() {
+        // No application runs here that moves the stores, so each is noted as moved.
+        val seal = RunAppSeal(app, "this run", createAtLaunch = { own ->
+            listOf(
+                KeystoreAeadCipher.SEAL_STORE_ALIAS,
+                KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS,
+                KeystoreAeadCipher.PQC_WRAP_ALIAS_PREFIX,
+                KeystoreAeadCipher.PASSWORD_ALIAS,
+                KeystoreAeadCipher.OATH_SECRET_ALIAS,
+            ).forEach(KeystoreAeadCipher::markMigrated)
+            AppSeal.createAtLaunch(own)
+        }) { rows }
+        FakeAndroidKeyStore.install()
+        try {
+            seal.create()
+
+            assertTrue(seal.isOwn())
+            assertTrue(seal.remove())
+            assertFalse(keyring.exists())
+            assertFalse(mark.exists())
+        } finally {
+            AppSealKeyring.uninstallForTest()
+            KeystoreAeadCipher.clearMigratedForTest()
+            AppSeal.resetForTest()
+            FakeAndroidKeyStore.clear()
+        }
+    }
+
+    @Test
+    fun `a keyring somebody else makes while the test makes its own stays theirs`() {
+        val seal = RunAppSeal(app, "this run", createAtLaunch = { own ->
+            makeKeyring("of the app")
+            AppSeal.createAtLaunch(own)
+        }) { rows }
+
+        val message = assertThrows(IllegalStateException::class.java) { seal.create() }.message!!
+
+        assertTrue(message, "the app has another keyring; a keyring was left in $keyring" in message)
+        assertFalse(mark.exists())
+        assertFalse(seal.isOwn())
+        assertFalse(seal.remove())
+        assertEquals("of the app", File(keyring, "credential.bin").readText())
+    }
+
+    @Test
+    fun `a keyring that a failed call left stays without a mark and is named`() {
+        val cause = IOException("the second copy")
+        val seal = RunAppSeal(app, "this run", createAtLaunch = {
+            makeKeyring()
+            throw cause
+        }) { rows }
+
+        val failure = assertThrows(IllegalStateException::class.java) { seal.create() }
+
+        assertTrue(failure.message, "could not be made; a keyring was left in $keyring" in failure.message!!)
+        assertSame(cause, failure.cause)
+        assertFalse(mark.exists())
+        assertFalse(seal.remove())
+        assertTrue(keyring.exists())
+    }
+
+    @Test
+    fun `a call that failed before it wrote a keyring claims none`() {
+        val seal = RunAppSeal(app, "this run", createAtLaunch = { throw IOException("no key") }) { rows }
+
+        val failure = assertThrows(IllegalStateException::class.java) { seal.create() }
+
+        assertEquals("the keyring could not be made", failure.message)
+        assertFalse(mark.exists())
+    }
+
+    /** What [RunAppSeal.putBack] says when it keeps both the keyring and the lock. */
+    private fun lockKept(seal: RunAppSeal = seal()): IllegalStateException {
+        var cleared = false
+        val failure = assertThrows(IllegalStateException::class.java) { seal.putBack { cleared = true } }
+        assertFalse("the lock went although a keyring is on disk", cleared)
+        assertTrue(keyring.exists())
+        assertTrue(failure.message, "PIN of the test stays, because the keyring in $keyring stays" in failure.message!!)
+        return failure
+    }
+
+    @Test
+    fun `the lock goes after the keyring of the test, and also when there is none`() {
+        makeKeyring()
+        seal().markOwn()
+        val keyringAtClear = mutableListOf<Boolean>()
+
+        seal().putBack { keyringAtClear += keyring.exists() }
+        seal().putBack { keyringAtClear += keyring.exists() }
+
+        assertEquals(listOf(false, false), keyringAtClear)
+    }
+
+    @Test
+    fun `the lock stays with a keyring that is not the test's`() {
+        makeKeyring()
+
+        val message = lockKept().message!!
+
+        assertTrue(message, "does not have the mark of this run" in message)
+    }
+
+    @Test
+    fun `the lock stays with a part of a keyring`() {
+        keyring.mkdirs()
+        File(keyring, "resume.bin").writeText("resume copy")
+
+        lockKept()
+    }
+
+    @Test
+    fun `the lock stays with a keyring that holds records`() {
+        makeKeyring()
+        seal().markOwn()
+        rows = mapOf("passwords" to 1)
+
+        val message = lockKept().message!!
+
+        assertTrue(message, "the app now holds 1 passwords" in message)
+    }
+
+    @Test
+    fun `the lock stays when the keyring could not be deleted`() {
+        makeKeyring()
+        seal().markOwn()
+        val cause = IOException("the database does not open")
+
+        val failure = lockKept(RunAppSeal(app, "this run") { throw cause })
+
+        assertTrue(failure.message, "the database does not open" in failure.message!!)
+        assertSame(cause, failure.cause)
+    }
+
+    @Test
+    fun `a lock that cannot be taken away fails the call`() {
+        val cause = IllegalStateException("locksettings")
+
+        assertSame(cause, assertThrows(IllegalStateException::class.java) { seal().putBack { throw cause } })
     }
 }
