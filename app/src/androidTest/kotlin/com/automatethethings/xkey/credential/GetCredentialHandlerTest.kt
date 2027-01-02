@@ -26,9 +26,11 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.NoAuditEntries
 import com.automatethethings.xkey.credential.handler.GetCredentialHandler
 import com.automatethethings.xkey.crypto.BiometricHelper
 import com.automatethethings.xkey.crypto.KeystoreManager
+import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
 import com.automatethethings.xkey.storage.dao.KeyDao
@@ -51,7 +53,9 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.Description
 import org.junit.runner.RunWith
+import org.junit.runners.model.Statement
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.Signature
@@ -685,6 +689,7 @@ class GetCredentialHandlerTest {
         val rpId = nextRpId()
         val credential = seedCredential(rpId, biometricRequired = false)
 
+        openTheAppLockUnlogged()
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
             var helper: BiometricHelper? = null
             scenario.onActivity { activity -> helper = BiometricHelper(activity) }
@@ -810,6 +815,20 @@ class GetCredentialHandlerTest {
 
     private fun storedSignCount(credentialId: String): Long =
         runBlocking { credentialDao.getByCredentialId(credentialId) }!!.signCount
+
+    /**
+     * Opens the lock of the app, as the test runner does for every screen. That
+     * writes an audit row which names nothing of this run and so could not be
+     * removed. Done here, on the thread of the test, it is never written.
+     */
+    private fun openTheAppLockUnlogged() {
+        val unlock = object : Statement() {
+            override fun evaluate() {
+                AppLock.machine.unlocked()
+            }
+        }
+        NoAuditEntries().apply(unlock, Description.EMPTY).evaluate()
+    }
 
     /** A relying party unique to this run. */
     private fun nextRpId(): String = "get-$RUN_ID-${rpCounter++}.xkey.test"
