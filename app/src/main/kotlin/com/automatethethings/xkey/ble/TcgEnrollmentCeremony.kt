@@ -105,6 +105,9 @@ class XkmsServerConfiguredException : IllegalStateException(
  * an enrolled record, if one was written) is removed, and a failure that is
  * not already a refusal is audited and recorded as one.
  *
+ * [pairing] is the pairing whose approval started the ceremony: what it proves
+ * belongs to this pairing and to no later one.
+ *
  * A failure acts only on the pairing the ceremony ran in: when the desktop was
  * unpaired and paired again meanwhile, a refusal is audited but not recorded,
  * and the later pairing and an enrolled record of it stay; the record this
@@ -115,6 +118,7 @@ class TcgEnrollmentCeremony(
     private val ca: AndroidCA,
     private val enrolledRepo: EnrolledDeviceRepository,
     private val pairedRepo: PairedDeviceRepository?,
+    private val pairing: Long,
     private val idevidVerifier: IDevIDVerifier?,
     private val isCurrent: () -> Boolean,
     private val xkmsServerConfigured: suspend () -> Boolean,
@@ -122,10 +126,7 @@ class TcgEnrollmentCeremony(
     private val allowedPcrBanks: suspend () -> Set<String>,
     private val onboardingRequired: Boolean = false
 ) {
-    /** The pairing [run] started in, or null while it is not known. */
-    private var pairingAtStart: Long? = null
-
-    /** Set by the first [run]: [pairingAtStart] is that run's and no other's. */
+    /** Set by the first [run]. */
     private val started = AtomicBoolean(false)
 
     private fun ByteArray.toHexString(): String = joinToString("") { "%02x".format(it) }
@@ -236,11 +237,6 @@ class TcgEnrollmentCeremony(
         check(started.compareAndSet(false, true)) { "an enrollment ceremony runs only once" }
         var enrolled = false
         try {
-            // The pairing this ceremony runs in, read before anything is asked:
-            // what it proves belongs to this pairing and to no later one.
-            val pairing = pairedRepo?.pairingGeneration(publicKeyHex)
-            pairingAtStart = pairing
-
             // Step 1: the enrollment package. Both public keys and the EK
             // certificate arrive here, which is why the ceremony needs no
             // separate key-fetch round trips.
@@ -560,7 +556,7 @@ class TcgEnrollmentCeremony(
                 // pairing, so the store keeps it, and no refusal is stored.
                 val pairedAgain = isPairedAgain(publicKeyHex)
                 try {
-                    if (enrolled) enrolledRepo.removeRecordOfPairing(publicKeyHex, pairingAtStart)
+                    if (enrolled) enrolledRepo.removeRecordOfPairing(publicKeyHex, pairing)
                 } catch (storeFailure: Exception) {
                     Log.e(TAG, "The enrolled record of $deviceName could not be removed", storeFailure)
                 }
@@ -583,35 +579,30 @@ class TcgEnrollmentCeremony(
     }
 
     /**
-     * Whether the desktop is paired under another number now than when [run]
-     * started. False when either number is not known: a failure is then handled
-     * as one of the current pairing, so it never leaves a desktop paired.
+     * Whether the desktop is paired under another number now than [pairing].
+     * False when the current number is not known: the refusal is then stored
+     * as one of this pairing. What is unpaired is the store's decision.
      */
     private fun isPairedAgain(publicKeyHex: String): Boolean {
-        val start = pairingAtStart ?: return false
         val current = try {
             pairedRepo?.pairingGeneration(publicKeyHex)
         } catch (e: Exception) {
             Log.e(TAG, "The current pairing could not be read", e)
             null
         }
-        return current != null && current != start
+        return current != null && current != pairing
     }
 
     /**
      * Removes the paired record of a desktop that trusted computing refuses
      * because its ceremony did not complete, which also ends its live session.
      * A later pairing of the desktop stays; the store decides that in the same
-     * step as the removal. A pairing not known at the start is removed by key.
-     * A failure is logged and attached to [cause], which the caller rethrows.
+     * step as the removal. A failure is logged and attached to [cause], which the caller rethrows.
      */
     private fun unpairRefused(publicKeyHex: String, deviceName: String, cause: Exception) {
         Log.w(TAG, "Trusted computing requires a completed enrollment; unpairing $deviceName")
         try {
-            val pairing = pairingAtStart
-            if (pairing == null) {
-                pairedRepo?.removeDevice(publicKeyHex)
-            } else if (pairedRepo?.removeDevice(publicKeyHex, pairing) == false) {
+            if (pairedRepo?.removeDevice(publicKeyHex, pairing) == false) {
                 Log.w(TAG, "$deviceName was paired again during its enrollment; the later pairing stays")
             }
         } catch (unpairFailure: Exception) {

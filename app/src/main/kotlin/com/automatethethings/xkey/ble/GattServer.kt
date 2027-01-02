@@ -188,6 +188,10 @@ class GattServer(
         // handled, as StreamPairingSession's drain, before it ends the
         // connection anyway (#63).
         private const val DRAIN_DEADLINE_MS = 5_000L
+
+        // The pairing of a desktop that has none: the store numbers no
+        // pairing below 0, so this names no record.
+        private const val NO_PAIRING = -1L
     }
 
     /** Allocates IDs for outbound enrollment requests. */
@@ -298,12 +302,36 @@ class GattServer(
      * frame is encrypted for a peer once its removal has been seen. The
      * removal listener takes only this monitor: it can run on a thread that
      * is already inside [noiseMutex], when the removal lands mid-handshake.
+     *
+     * A pairing approval takes effect under it as one step ([approvePairing]),
+     * and every place that ends or replaces [noiseSession] changes the session
+     * and what belongs to it under it too, so neither falls into the other.
+     *
+     * Lock order: [stateMutex], [sendMutex], [noiseMutex], this monitor, the
+     * paired-device store's own lock. The mutexes are not reentrant and none
+     * is taken by a thread that holds a later one. This monitor is reentrant:
+     * the store tells its removal listeners outside its lock, on the thread
+     * that changed it, which can be inside the approval, when its record
+     * replaces another desktop's. The approval thus calls the stream
+     * transports' listeners, and those never call back here while they hold
+     * a lock of their own. An approval that is undone removes its record
+     * after it has let go of this monitor.
      */
     private val revocationLock = Any()
 
     /** The session a removal revoked: nothing more is decrypted, encrypted or confirmed on it. */
     @Volatile
     private var revokedSession: NoiseSession? = null
+
+    /**
+     * How often each key a session knows for its peer had been removed when
+     * the session learned it ([PairedDeviceRepository.removalCount]). The
+     * store refuses an approval on the session once the key was removed
+     * again. It belongs to the session, not to the connection, so a
+     * disconnect does not clear it. Weak, as [connectionIds]. Guarded by
+     * [revocationLock].
+     */
+    private val removalsSeen = java.util.WeakHashMap<NoiseSession, MutableMap<String, Long>>()
 
     /** The session abandoned after a frame it encrypted could not be delivered. */
     @Volatile
@@ -510,15 +538,18 @@ class GattServer(
         connectedDevice?.let { device ->
             try { gattServer?.cancelConnection(device) } catch (_: Exception) {}
         }
-        val ended = noiseSession
-        connectedDevice = null
-        noiseSession = null
+        val ended = synchronized(revocationLock) {
+            val session = noiseSession
+            connectedDevice = null
+            noiseSession = null
+            pairingConfirmed = false
+            identityExchangeComplete = false
+            remotePublicKeyHex = null
+            authenticatedPeerKeyHex = null
+            session
+        }
         // Ended first, so no lookup caches a sender for it after this.
         ended?.let { senders.retire(it, scope) }
-        pairingConfirmed = false
-        identityExchangeComplete = false
-        remotePublicKeyHex = null
-        authenticatedPeerKeyHex = null
         messageRouter?.cancelAllPending()
 
         // The stack throws once Bluetooth is off or the permission is gone;
@@ -912,6 +943,14 @@ class GattServer(
         /** The MTU the stack last reported, null until it reports one. */
         @Volatile
         var mtu: Int? = null
+
+        /**
+         * Collects the fragments of a message that arrives while the link has
+         * no session: one that was dropped as the link stayed up hands over
+         * what it had. Null while a session's own collects them.
+         */
+        @Volatile
+        var idleBuffer: FragmentReassembler? = null
     }
 
     /**
@@ -1164,10 +1203,14 @@ class GattServer(
         fragmentBuffer[device.address] = FragmentReassembler()
         // The CCCD writes the link recorded before this, and from here on.
         synchronized(eventQueuesLock) { publish(device, link) }
-        pairingConfirmed = false
-        identityExchangeComplete = false
-        remotePublicKeyHex = null
-        authenticatedPeerKeyHex = null
+        // Without an authenticated peer a session still here approves nobody
+        // from now on, so the new one starts unconfirmed.
+        synchronized(revocationLock) {
+            pairingConfirmed = false
+            identityExchangeComplete = false
+            remotePublicKeyHex = null
+            authenticatedPeerKeyHex = null
+        }
 
         // Create new Noise session
         Log.i(TAG, "Creating Noise session...")
@@ -1181,10 +1224,12 @@ class GattServer(
             session.loadStaticKey(context)
             Log.i(TAG, "Static key loaded")
 
-            sessionQueue = currentCoroutineContext()[EventQueue]
+            val queue = currentCoroutineContext()[EventQueue]
             connectionIds[session] = "ble:${UUID.randomUUID()}"
-            val replaced = noiseSession
-            noiseSession = session
+            val replaced = synchronized(revocationLock) {
+                sessionQueue = queue
+                noiseSession.also { noiseSession = session }
+            }
             // The same device reconnected over its old session: that one has ended.
             replaced?.let { senders.retire(it, scope) }
         } catch (e: Exception) {
@@ -1217,27 +1262,30 @@ class GattServer(
         messageRouter?.cancelAllPending()
 
         // Cleared under the Noise lock, so a handshake completing on another
-        // coroutine either publishes before this or sees its session gone.
+        // coroutine either publishes before this or sees its session gone;
+        // and under the monitor an approval takes effect in, for the same.
         val ended = noiseMutex.withLock {
-            val session = noiseSession
-            // Clear connected device public key from request handler
-            requestHandler.setConnectedDevicePublicKeyHex(null)
+            synchronized(revocationLock) {
+                val session = noiseSession
+                // Clear connected device public key from request handler
+                requestHandler.setConnectedDevicePublicKeyHex(null)
 
-            connectedDevice = null
-            noiseSession = null
-            sessionQueue = null
-            establishedSession = null
-            deviceMtu.remove(device.address)
-            fragmentBuffer.remove(device.address)
-            notificationEnabled.remove(device.address)
-            notificationReady.remove(device.address)?.cancel()
-            pairingConfirmed = false
-            identityExchangeComplete = false
-            remotePublicKeyHex = null
-            authenticatedPeerKeyHex = null
+                connectedDevice = null
+                noiseSession = null
+                sessionQueue = null
+                establishedSession = null
+                deviceMtu.remove(device.address)
+                fragmentBuffer.remove(device.address)
+                notificationEnabled.remove(device.address)
+                notificationReady.remove(device.address)?.cancel()
+                pairingConfirmed = false
+                identityExchangeComplete = false
+                remotePublicKeyHex = null
+                authenticatedPeerKeyHex = null
 
-            _connectionState.value = ConnectionState.Disconnected
-            session
+                _connectionState.value = ConnectionState.Disconnected
+                session
+            }
         }
 
         // A request the peer left waiting -- on a prompt nobody will answer --
@@ -1257,6 +1305,10 @@ class GattServer(
      * handshake, so it takes only [revocationLock]: the session is marked
      * revoked and unconfirmed there, its request coroutines are cancelled,
      * and the rest of the teardown runs off this thread.
+     *
+     * It removes no record: however late the removal is told here, the store
+     * refuses an approval it came before and has taken out the record of one
+     * it came after ([PairedDeviceRepository.approveDevice]).
      */
     private fun revoke(publicKeyHex: String) {
         val session = synchronized(revocationLock) {
@@ -1271,6 +1323,63 @@ class GattServer(
         Log.i(TAG, "Paired device removed; revoking its live session")
         requestJobs.forEach { (job, owner) -> if (owner === session) job.cancel() }
         scope.launchCleanup { tearDown(session) }
+    }
+
+    /**
+     * How often [publicKeyHex] had been removed when [session] learned the
+     * key ([removalsSeen]): the first call for the two reads it. Call under
+     * [revocationLock], and before the key is looked up in the store.
+     */
+    private fun removalsSeen(repo: PairedDeviceRepository, session: NoiseSession, publicKeyHex: String): Long =
+        removalsSeen.getOrPut(session) { HashMap() }
+            .getOrPut(publicKeyHex.lowercase()) { repo.removalCount(publicKeyHex) }
+
+    /**
+     * The one place where a pairing approval takes effect: the record of
+     * [peerKeyHex], the session's confirmation and the request handler's
+     * peer key, in one step under [revocationLock]. [session] ends and is
+     * replaced under the same monitor, so an approval of a session that has
+     * ended or was replaced writes nothing and touches neither the records
+     * nor the state of the session after it. Should the step end without a
+     * confirmed session after the record was written, exactly that record is
+     * removed again.
+     *
+     * @param removals how often the key had been removed when [session]
+     *   learned it: removed again since, it is not written
+     * @return the pairing generation of the record it wrote, or null when
+     *   nothing is confirmed: [session] is no longer live, or the desktop
+     *   was unpaired before the step or from inside it
+     */
+    private fun approvePairing(
+        repo: PairedDeviceRepository,
+        session: NoiseSession,
+        peerKeyHex: String,
+        deviceName: String,
+        removals: Long
+    ): Long? {
+        var written: Long? = null
+        var approved = false
+        try {
+            synchronized(revocationLock) {
+                if (!isCurrent(session) || !peerKeyHex.equals(authenticatedPeerKeyHex, ignoreCase = true)) return null
+                // Always upsert device: the store removes stale entries matching by key
+                // or BLE address, so a re-pairing over the same radio replaces its entry.
+                // The address is that of the session's own connection.
+                val address = (sessionQueue?.device ?: connectedDevice)?.address
+                written = repo.approveDevice(peerKeyHex, deviceName, address, removals) ?: return null
+                // The store tells the listeners of the record it replaced, on this
+                // thread: one that unpairs this desktop has revoked the session.
+                if (!isCurrent(session)) return null
+                pairingConfirmed = true
+                // Notify the request handler of the connected device's public key
+                // so PAIRED_DEVICES_SKIP attestation policy can check device trust
+                requestHandler.setConnectedDevicePublicKeyHex(peerKeyHex)
+                approved = true
+            }
+            return written
+        } finally {
+            if (!approved) written?.let { repo.removeDevice(peerKeyHex, it) }
+        }
     }
 
     /**
@@ -1329,7 +1438,14 @@ class GattServer(
      */
     private suspend fun processIncomingData(device: BluetoothDevice, data: ByteArray) {
         val reassembler = fragmentBuffer[device.address] ?: run {
-            Log.w(TAG, "No fragment buffer for device ${device.address}")
+            // The session was dropped and the link stayed up: the next
+            // program on it opens with its identity message.
+            val link = currentCoroutineContext()[EventQueue]?.link ?: return
+            val buffer = link.idleBuffer ?: FragmentReassembler().also { link.idleBuffer = it }
+            val message = buffer.addFragment(data) ?: return
+            if (!startAgainForIdentity(device, null, message)) {
+                Log.w(TAG, "Dropping a message from ${device.address}: its link has no session")
+            }
             return
         }
 
@@ -1338,10 +1454,14 @@ class GattServer(
 
         Log.d(TAG, "Complete message received: ${completeMessage.size} bytes")
 
-        // Check if we are in handshake phase
-        val session = noiseSession
+        // Check if we are in handshake phase. Read in one step: a session that
+        // is dropped takes its identity exchange with it.
+        val (session, identified) = synchronized(revocationLock) { noiseSession to identityExchangeComplete }
         if (session == null) {
-            Log.w(TAG, "No Noise session for device ${device.address}")
+            // Dropped while this message was being collected, or never made.
+            if (!startAgainForIdentity(device, null, completeMessage)) {
+                Log.w(TAG, "No Noise session for device ${device.address}")
+            }
             return
         }
 
@@ -1350,14 +1470,22 @@ class GattServer(
         val ended = draining()
 
         // Handle pre-handshake identity exchange
-        if (!identityExchangeComplete) {
+        if (!identified) {
             if (!ended) handleIdentityExchange(device, completeMessage)
             return
         }
 
         if (!session.isHandshakeComplete()) {
+            // A desktop program that ended before it finished the handshake is
+            // followed by the next one's identity message. Its size tells it
+            // from every handshake message a desktop sends: in Noise_XX the
+            // first is the 32-byte ephemeral key alone, and the last is at
+            // least 64 bytes (a 32-byte static key and its 16-byte tag, then
+            // the payload's 16-byte tag). NoiseSession refuses any other
+            // size, so 33 bytes are never a valid handshake message.
+            if (ended || startAgainForIdentity(device, session, completeMessage)) return
             // Process handshake message
-            if (!ended) handleHandshakeMessage(device, completeMessage)
+            handleHandshakeMessage(device, completeMessage)
         } else {
             // Process encrypted application message
             handleApplicationMessage(device, completeMessage)
@@ -1401,12 +1529,15 @@ class GattServer(
         // Extract public key
         val publicKey = message.sliceArray(1 until message.size)
         val publicKeyHex = publicKey.toHexString()
-        remotePublicKeyHex = publicKeyHex
+        val session = synchronized(revocationLock) {
+            remotePublicKeyHex = publicKeyHex
+            val repo = pairedDeviceRepository
+            noiseSession?.also { if (repo != null) removalsSeen(repo, it, publicKeyHex) }
+        }
         Log.i(TAG, "Identity exchange: received public key ${publicKeyHex.take(16)}...")
 
         // Look up device in paired device repository
         val pairedDevice = pairedDeviceRepository?.getDevice(publicKeyHex)
-        val session = noiseSession
 
         if (pairedDevice != null && session != null) {
             // Known device - send fingerprint and set prologue
@@ -1490,7 +1621,10 @@ class GattServer(
                 val current = synchronized(revocationLock) {
                     isCurrent(session).also { current ->
                         if (current && complete) {
-                            authenticatedPeerKeyHex = session.getRemoteStaticKey()?.toHexString()
+                            val peerKeyHex = session.getRemoteStaticKey()?.toHexString()
+                            authenticatedPeerKeyHex = peerKeyHex
+                            val repo = pairedDeviceRepository
+                            if (repo != null && peerKeyHex != null) removalsSeen(repo, session, peerKeyHex)
                             establishedSession = session
                             // A reconnecting desktop that is already paired is
                             // confirmed here, under the lock a removal takes,
@@ -1535,7 +1669,10 @@ class GattServer(
         Log.i(TAG, "handleApplicationMessage: received ${encryptedMessage.size} bytes from ${device.address}")
 
         val session = noiseSession ?: run {
-            Log.e(TAG, "handleApplicationMessage: noiseSession is null!")
+            // Dropped since the caller read it.
+            if (!startAgainForIdentity(device, null, encryptedMessage)) {
+                Log.e(TAG, "handleApplicationMessage: noiseSession is null!")
+            }
             return
         }
 
@@ -1545,16 +1682,21 @@ class GattServer(
         // keeping the session alive leaves a connection that can never recover.
         val plaintext = try {
             noiseMutex.withLock {
-                // A frame for a revoked or replaced session is dropped unread.
-                if (!isCurrent(session)) return
-                session.decrypt(encryptedMessage)
+                if (isCurrent(session)) session.decrypt(encryptedMessage) else null
             }
         } catch (e: Exception) {
+            if (startAgainForIdentity(device, session, encryptedMessage)) return
             Log.e(TAG, "Decryption failed; tearing down the session", e)
             if (noiseSession === session) {
                 handleDeviceDisconnected(device)
                 try { gattServer?.cancelConnection(device) } catch (_: Exception) {}
             }
+            return
+        }
+        if (plaintext == null) {
+            // A frame for a revoked or replaced session is dropped unread; an
+            // identity message whose session was just dropped is answered.
+            startAgainForIdentity(device, session, encryptedMessage)
             return
         }
 
@@ -1580,6 +1722,67 @@ class GattServer(
     }
 
     /**
+     * Starts a new session on [device]'s link for [message], if it has the
+     * form of an identity message: a frame [session] could not decrypt, one
+     * that is no message of its unfinished handshake, or, with [session]
+     * null, one on a link whose session was dropped before the link ended,
+     * as after a refused pairing.
+     *
+     * A desktop program that ends without disconnecting can leave the link
+     * up: its system keeps it, and no disconnect is seen. The next program
+     * then opens with its identity message on a link whose session is the old
+     * program's. The old session ends as at a disconnect, and the new one
+     * starts unconfirmed and answers. The link's MTU and notification state
+     * were reported once, for the link, and stay. A link that lost its place
+     * to another device's meanwhile is closed, as at a connect.
+     *
+     * [session] may have been dropped since the caller read it: the message
+     * is then answered all the same, as long as nothing has replaced it.
+     *
+     * @return false when [message] is no identity message, the link has ended,
+     *   or [session] was revoked or replaced: nothing was done
+     */
+    private suspend fun startAgainForIdentity(
+        device: BluetoothDevice,
+        session: NoiseSession?,
+        message: ByteArray
+    ): Boolean {
+        if (message.size != IDENTITY_MSG_SIZE || message[0] != IDENTITY_MSG_VERSION) return false
+        val queue = currentCoroutineContext()[EventQueue] ?: return false
+        stateMutex.withLock {
+            val link = queue.link
+            if (link == null || queue.inputEnded) return false
+            val live = noiseSession
+            if (live != null) {
+                // Only the message's own session gives way to it. Another
+                // device's is left to handleDeviceConnected below.
+                val replaced = if (session != null) live !== session else connectedDevice?.address == device.address
+                if (replaced || (session != null && !isCurrent(session))) return false
+            }
+            Log.i(TAG, "Identity message on a link that was in use; starting a new session")
+            if (live != null && session != null) handleDeviceDisconnected(device)
+            link.idleBuffer = null
+            synchronized(eventQueuesLock) {
+                // Ending the session cancelled a readiness nothing had
+                // completed yet; the link goes on, so it gets a new one.
+                if (link.ready.isCancelled && !queue.inputEnded) {
+                    link.ready = CompletableDeferred()
+                    if (link.notifications == true) link.ready.complete(Unit)
+                }
+            }
+            handleDeviceConnected(device, link)
+            // Refused: another device is connected.
+            if (connectedDevice?.address != device.address) return true
+            link.mtu?.let { deviceMtu[device.address] = it }
+        }
+        // A frame of the old session that is being sent stops first, so none
+        // of its fragments falls between those of the answer.
+        sendMutex.withLock { }
+        if (!draining()) handleIdentityExchange(device, message)
+        return true
+    }
+
+    /**
      * Whether [plaintext] is the peer's response to a phone-initiated request,
      * by the rule [BidirectionalMessageRouter.processMessage] routes it with:
      * a result or an error, and no method. Without a router nothing is.
@@ -1599,13 +1802,23 @@ class GattServer(
 
     /**
      * Routes the decrypted [plaintext] that arrived on [session] and sends
-     * its answer, unless the peer disconnected meanwhile.
+     * its answer, unless the peer disconnected meanwhile. When the answer
+     * refuses a pairing, [session] is dropped once the attempt to send it has
+     * ended, whether it was sent, failed or was cancelled.
      */
-    private suspend fun answerMessage(device: BluetoothDevice, session: NoiseSession, plaintext: ByteArray) =
-        // The request and its reply share one reply scope: a handler whose
-        // reply discloses what a key's sharing permission gates takes the
-        // key's baseline from it, and admission checks it.
-        SharePermissionLedger.withReplyScope { reply -> answerMessage(device, session, plaintext, reply) }
+    private suspend fun answerMessage(device: BluetoothDevice, session: NoiseSession, plaintext: ByteArray) {
+        val refusal = PairingRefusal()
+        try {
+            withContext(refusal) {
+                // The request and its reply share one reply scope: a handler
+                // whose reply discloses what a key's sharing permission gates
+                // takes the key's baseline from it, and admission checks it.
+                SharePermissionLedger.withReplyScope { reply -> answerMessage(device, session, plaintext, reply) }
+            }
+        } finally {
+            if (refusal.decided) dropRefused(session)
+        }
+    }
 
     private suspend fun answerMessage(
         device: BluetoothDevice,
@@ -1729,7 +1942,13 @@ class GattServer(
         // could sign, list keys, or export shared material unapproved.
         // A server without a paired-device store cannot approve anyone, so it
         // is gated like any other: nothing it serves runs unpaired.
-        if (!pairingConfirmed) {
+        val confirmed = synchronized(revocationLock) {
+            // Read with the session: the confirmation of one that replaced
+            // this meanwhile is not this one's.
+            if (!isCurrent(session)) return null
+            pairingConfirmed
+        }
+        if (!confirmed) {
             handlePairingConfirmIfNeeded(plaintext, session)?.let { return it }
             if (!isCurrent(session)) return null
             return rejectUnpaired(plaintext)
@@ -1887,17 +2106,25 @@ class GattServer(
         // Identity comes from the Noise transcript, never from the request
         // body. A peer that completes the handshake with its own key cannot
         // claim to be a device the user already trusts.
-        val peerKeyHex = authenticatedPeerKeyHex
+        // Both keys and the count are those of one session, taken in one step.
+        val (peerKeyHex, namedKeyHex, removals) = synchronized(revocationLock) {
+            val key = authenticatedPeerKeyHex
+            val seen = if (key != null && session != null) removalsSeen(repo, session, key) else 0L
+            Triple(key, remotePublicKeyHex, seen)
+        }
         if (peerKeyHex == null) {
             Log.e(TAG, "No authenticated peer key; refusing pairing")
             return ProtocolResponse.error(
                 id, ErrorCodes.PAIRING_REJECTED, "No authenticated peer identity", generation = generation
             ).toJson()
         }
-        if (!pairingParams.publicKeyHex.equals(peerKeyHex, ignoreCase = true)) {
+        // A desktop names the key it authenticates with in its identity message
+        // too; one that opened with a handshake message has named none.
+        val named = namedKeyHex == null || namedKeyHex.equals(peerKeyHex, ignoreCase = true)
+        if (!named || !pairingParams.publicKeyHex.equals(peerKeyHex, ignoreCase = true)) {
             Log.e(
                 TAG,
-                "pairing.confirm claimed a different key than the one authenticated " +
+                "The desktop claimed a different key than the one authenticated " +
                     "by the handshake; refusing"
             )
             AuditLogger.logPairingDenied(
@@ -1918,18 +2145,13 @@ class GattServer(
         // refused before the prompt, so nothing is stored and no enrollment
         // starts. The gate writes the one audit row of this refusal.
         if (!known && newDeviceGate?.refuses(peerKeyHex, pairingParams.deviceName) == true) {
-            scope.launch {
-                kotlinx.coroutines.delay(500) // Give time for response to be sent
-                stateMutex.withLock {
-                    val device = connectedDevice
-                    if (device != null && noiseSession === session) handleDeviceDisconnected(device)
-                }
-            }
+            markRefused(session)
             return ProtocolResponse.error(
                 id, ErrorCodes.PAIRING_REJECTED, "This phone does not pair with new devices", generation = generation
             ).toJson()
         }
 
+        var unasked = false
         val confirmed = if (known) {
             Log.i(TAG, "Device is known, auto-accepting pairing")
             true
@@ -1943,12 +2165,18 @@ class GattServer(
                 Log.e(TAG, "No completed Noise session to derive the SAS; refusing pairing")
                 false
             } else {
-                // No approval UI available means nothing can grant trust.
-                callback?.onPairingConfirmationRequired(
-                    pairingParams.deviceName,
-                    peerKeyHex.take(16),
-                    sas
-                ) ?: false
+                // No approval UI available means nothing can grant trust, and
+                // nobody was asked.
+                try {
+                    (callback ?: throw PairingPromptUnavailableException()).onPairingConfirmationRequired(
+                        pairingParams.deviceName,
+                        peerKeyHex.take(16),
+                        sas
+                    )
+                } catch (_: PairingPromptUnavailableException) {
+                    unasked = true
+                    false
+                }
             }
         }
 
@@ -1968,16 +2196,10 @@ class GattServer(
         }
 
         if (confirmed) {
-            // Always upsert device: addDevice removes stale entries matching by key
-            // or BLE address, so a re-pairing over the same radio replaces its entry
-            repo.addDevice(peerKeyHex, pairingParams.deviceName, connectedDevice?.address)
-            val accepted = synchronized(revocationLock) {
-                isCurrent(session).also { if (it) pairingConfirmed = true }
-            }
-            if (!accepted) {
-                // Revoked between the check above and the record landing:
-                // the removal wins, so the record it raced is taken back.
-                if (session === revokedSession) repo.removeDevice(peerKeyHex)
+            // The session may have ended since the check above.
+            val pairing = approvePairing(repo, session, peerKeyHex, pairingParams.deviceName, removals)
+            if (pairing == null) {
+                Log.w(TAG, "pairing.confirm approved for a session that is no longer live; ignoring")
                 return null
             }
 
@@ -1988,10 +2210,6 @@ class GattServer(
                 fingerprint = peerKeyHex.take(16)
             )
 
-            // Notify the request handler of the connected device's public key
-            // so PAIRED_DEVICES_SKIP attestation policy can check device trust
-            requestHandler.setConnectedDevicePublicKeyHex(peerKeyHex)
-
             val result = PairingConfirmResult(confirmed = true, deviceName = phoneModelName())
             val response = ProtocolResponse.success(id, result.toJson(), generation = generation)
             val responseBytes = response.toJson()
@@ -2001,7 +2219,7 @@ class GattServer(
             scope.launch {
                 try {
                     runForSession(session) {
-                        performPostPairingEnrollment(peerKeyHex, pairingParams.deviceName, session)
+                        performPostPairingEnrollment(peerKeyHex, pairingParams.deviceName, session, pairing)
                     }
                 } catch (e: Exception) {
                     Log.e(TAG, "Post-pairing enrollment failed", e)
@@ -2014,31 +2232,74 @@ class GattServer(
             return responseBytes
         } else {
             // Rejected - send error and schedule disconnect
-            Log.w(TAG, "User rejected pairing from \"${pairingParams.deviceName}\"")
+            if (unasked) {
+                Log.w(TAG, "No screen to ask about pairing from \"${pairingParams.deviceName}\"; refusing")
+            } else {
+                Log.w(TAG, "User rejected pairing from \"${pairingParams.deviceName}\"")
+            }
 
             // Log pairing denial
             AuditLogger.logPairingDenied(
                 deviceId = peerKeyHex,
                 deviceName = pairingParams.deviceName,
-                reason = "user_rejected"
+                reason = if (unasked) "no_screen" else "user_rejected"
             )
 
             val response = ProtocolResponse.error(
-                id, ErrorCodes.PAIRING_REJECTED, "Pairing rejected by user", generation = generation
+                id,
+                ErrorCodes.PAIRING_REJECTED,
+                if (unasked) PairingPromptUnavailableException.MESSAGE else "Pairing rejected by user",
+                generation = generation
             )
             val responseBytes = response.toJson()
 
-            // Schedule disconnect after sending the rejection response. Only
-            // the rejected session is dropped, never one that replaced it.
-            scope.launch {
-                kotlinx.coroutines.delay(500) // Give time for response to be sent
-                stateMutex.withLock {
-                    val device = connectedDevice
-                    if (device != null && noiseSession === session) handleDeviceDisconnected(device)
-                }
-            }
+            markRefused(session)
 
             return responseBytes
+        }
+    }
+
+    /**
+     * Whether the request a coroutine answers was a pairing that is refused.
+     * [answerMessage] puts it in the request's context and reads it when the
+     * attempt to send the refusal has ended.
+     */
+    private class PairingRefusal : AbstractCoroutineContextElement(PairingRefusal) {
+        companion object Key : CoroutineContext.Key<PairingRefusal>
+
+        @Volatile
+        var decided = false
+    }
+
+    /**
+     * Notes that the pairing of [session] is refused, so [answerMessage] drops
+     * the session after the refusal. Without a request that sends the answer
+     * there is nothing to wait for.
+     */
+    private suspend fun markRefused(session: NoiseSession?) {
+        val refusal = currentCoroutineContext()[PairingRefusal]
+        if (refusal != null) refusal.decided = true else dropRefused(session)
+    }
+
+    /**
+     * Drops [session], whose pairing was refused; the attempt to send the
+     * refusal has ended. Only the refused session is dropped, never one that
+     * replaced it. The link is left to the desktop: an identity message that
+     * comes on it, before this or after, starts a new session
+     * ([startAgainForIdentity]).
+     */
+    private fun dropRefused(session: NoiseSession?) {
+        scope.launch {
+            // Another frame that is being sent goes out first.
+            sendMutex.withLock { }
+            stateMutex.withLock {
+                val device = connectedDevice
+                if (device != null && noiseSession === session) {
+                    // The fragments of a retry that has begun are kept.
+                    sessionQueue?.link?.idleBuffer = fragmentBuffer[device.address]
+                    handleDeviceDisconnected(device)
+                }
+            }
         }
     }
 
@@ -2078,11 +2339,14 @@ class GattServer(
      * @param deviceName The desktop's device name
      * @param session The session the desktop was paired on; nothing is issued or
      *   recorded once it is revoked or replaced
+     * @param pairing The pairing the approval wrote; a refusal ends this one
+     *   and no later one
      */
     private suspend fun performPostPairingEnrollment(
         publicKeyHex: String,
         deviceName: String,
-        session: NoiseSession
+        session: NoiseSession,
+        pairing: Long
     ) {
         val settingsRepo = trustedComputingSettingsRepository ?: return
         val settings = settingsRepo.getSettings()
@@ -2106,7 +2370,7 @@ class GattServer(
             )
             if (onboardingRequired) {
                 refuseUnonboardable(
-                    publicKeyHex, deviceName, settings,
+                    publicKeyHex, pairing, deviceName, settings,
                     "the certificate authority is ${settings.caSource}, so this phone cannot enroll it"
                 )
             }
@@ -2120,7 +2384,7 @@ class GattServer(
             Log.w(TAG, "AndroidCA or EnrolledDeviceRepository not configured, skipping enrollment")
             if (onboardingRequired) {
                 refuseUnonboardable(
-                    publicKeyHex, deviceName, settings,
+                    publicKeyHex, pairing, deviceName, settings,
                     "this phone's certificate authority is not configured"
                 )
             }
@@ -2134,6 +2398,7 @@ class GattServer(
             ca = ca,
             enrolledRepo = enrolledRepo,
             pairedRepo = pairedDeviceRepository,
+            pairing = pairing,
             idevidVerifier = idevidVerifier,
             isCurrent = { isCurrent(session) },
             // Read anew at each call: the settings can change while the
@@ -2148,13 +2413,30 @@ class GattServer(
     }
 
     /**
+     * The enrollment for the pairing the desktop has now, for a caller that
+     * approved nothing itself. A desktop that is not paired has none, and
+     * nothing is removed for it.
+     */
+    @Suppress("unused") // Called by name.
+    private suspend fun performPostPairingEnrollment(
+        publicKeyHex: String,
+        deviceName: String,
+        session: NoiseSession
+    ) = performPostPairingEnrollment(
+        publicKeyHex, deviceName, session,
+        pairedDeviceRepository?.pairingGeneration(publicKeyHex) ?: NO_PAIRING
+    )
+
+    /**
      * Refuses a desktop that trusted computing requires to be onboarded when
      * the enrollment ceremony cannot run for it ([why]): one refusal is
      * audited and recorded, and its paired record is removed, which also ends
-     * its session. Throws [EnrollmentRefusedException].
+     * its session. Only the record of [pairing] is removed. Throws
+     * [EnrollmentRefusedException].
      */
     private fun refuseUnonboardable(
         publicKeyHex: String,
+        pairing: Long,
         deviceName: String,
         settings: TrustedComputingSettingsData,
         why: String
@@ -2166,8 +2448,16 @@ class GattServer(
                 enrolledDeviceRepository, publicKeyHex, deviceName,
                 EnrollmentRefusal.ActivationUnsupported("$setting: $why")
             )
-        } finally {
-            pairedDeviceRepository?.removeDevice(publicKeyHex)
+        } catch (e: Exception) {
+            // The refusal, or an audit log that could not take it: the
+            // desktop is unpaired either way.
+            try {
+                pairedDeviceRepository?.removeDevice(publicKeyHex, pairing)
+            } catch (unpairFailure: Exception) {
+                Log.e(TAG, "$deviceName could not be unpaired", unpairFailure)
+                e.addSuppressed(unpairFailure)
+            }
+            throw e
         }
     }
 

@@ -22,6 +22,7 @@ import android.os.Looper
 import androidx.appcompat.app.AlertDialog
 import androidx.fragment.app.FragmentActivity
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.ble.PairingPromptUnavailableException
 import com.automatethethings.xkey.ble.XKeyGattService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -35,6 +36,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -210,15 +212,37 @@ class PromptActivityTrackerTest {
         assertFalse("the prompt must not outlive its host", dialog.isShowing)
     }
 
+    /** The screen stops after it was picked and before the dialog is up: nobody was asked. */
+    @Test
+    fun aPairingWhoseHostStopsBeforeTheDialogWasNotAsked() {
+        assertNotAsked { it.pause().stop() }
+    }
+
+    /** The same for a screen that finishes in that moment. */
+    @Test
+    fun aPairingWhoseHostFinishesBeforeTheDialogWasNotAsked() {
+        assertNotAsked { it.get().finish() }
+    }
+
+    /** The same for a screen that is destroyed in that moment. */
+    @Test
+    fun aPairingWhoseHostIsDestroyedBeforeTheDialogWasNotAsked() {
+        assertNotAsked { it.pause().stop().destroy() }
+    }
+
     @Test
     fun withNoResumedActivityThePairingIsRefused() {
         val main = launch(HostActivity::class.java)
         main.pause().stop()
 
         val service = Robolectric.buildService(XKeyGattService::class.java).get()
-        val approved = runBlocking { service.onPairingConfirmationRequired("Headless Laptop", "abcd1234") }
 
-        assertFalse("nothing may be approved while there is no one to ask", approved)
+        assertThrows(
+            "nothing may be approved while there is no one to ask",
+            PairingPromptUnavailableException::class.java
+        ) {
+            runBlocking { service.onPairingConfirmationRequired("Headless Laptop", "abcd1234") }
+        }
         assertNull("no dialog may be raised without a resumed activity", ShadowDialog.getLatestDialog())
     }
 
@@ -280,16 +304,40 @@ class PromptActivityTrackerTest {
     private fun <T : FragmentActivity> launch(type: Class<T>): ActivityController<T> =
         Robolectric.buildActivity(type).setup().also { controllers += it }
 
+    private fun askToPair(): Deferred<Boolean> = startAsking().also { idle() }
+
+    /** The question with its host picked and its dialog not yet up. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    private fun askToPair(): Deferred<Boolean> {
+    private fun startAsking(): Deferred<Boolean> {
         val service = Robolectric.buildService(XKeyGattService::class.java).get()
         // Unconfined runs the call on this thread up to its switch to the main
         // dispatcher; idling the main looper then raises the dialog.
-        val answer = CoroutineScope(Dispatchers.Unconfined).async {
+        return CoroutineScope(Dispatchers.Unconfined).async {
             service.onPairingConfirmationRequired("Test Laptop", "abcd1234")
         }
+    }
+
+    /** [leave] takes the host away before the dialog is up: the caller learns that nobody was asked. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun assertNotAsked(leave: (ActivityController<HostActivity>) -> Unit) {
+        val host = launch(HostActivity::class.java)
+
+        // The looper is paused, so a lifecycle step that idles it could raise
+        // the dialog first; runPaused keeps the order.
+        lateinit var answer: Deferred<Boolean>
+        shadowOf(Looper.getMainLooper()).runPaused {
+            answer = startAsking()
+            assertFalse("the question waits for the main thread", answer.isCompleted)
+            leave(host)
+        }
         idle()
-        return answer
+
+        assertTrue("the caller never heard of it", answer.isCompleted)
+        assertTrue(
+            "nobody was asked, which is no refusal by the user",
+            answer.getCompletionExceptionOrNull() is PairingPromptUnavailableException
+        )
+        assertNull("no dialog may be raised on a host that went away", ShadowDialog.getLatestDialog())
     }
 
     private fun shownDialog(): AlertDialog {

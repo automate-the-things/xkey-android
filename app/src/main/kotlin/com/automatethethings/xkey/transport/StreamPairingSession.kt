@@ -21,6 +21,7 @@ import com.automatethethings.xkey.lock.appSealed
 import com.automatethethings.xkey.ble.EnrollmentRequester
 import com.automatethethings.xkey.ble.NoiseSession
 import com.automatethethings.xkey.ble.PairingConfirmationCallback
+import com.automatethethings.xkey.ble.PairingPromptUnavailableException
 import com.automatethethings.xkey.ble.copyOf
 import com.automatethethings.xkey.ble.sessionBinding
 import com.automatethethings.xkey.protocol.AttestTranscript
@@ -227,6 +228,15 @@ class StreamPairingSession(
     @Volatile private var activeConnection: Connection? = null
 
     /**
+     * Excludes a change of [activeConnection] against [approvePairing]. Taken
+     * before a connection's [Connection.state], never while holding it; the
+     * paired-device store's own lock comes last. The store tells its removal
+     * listeners outside that lock, and they take [Connection.state] and the
+     * other transports' locks, so no record is removed under this one.
+     */
+    private val activeLock = Any()
+
+    /**
      * The peer the current connection confirmed, or null while none is
      * current and confirmed. Read under the connection's lock, so a
      * revocation either lands first or after.
@@ -283,6 +293,9 @@ class StreamPairingSession(
         @Volatile var revoked = false
         @Volatile var ended = false
 
+        /** How often the peer's key had been unpaired when this connection learned it; see [approvePairing]. */
+        @Volatile var removalsSeen = 0L
+
         /** The handshake did not complete by the deadline, which ended the connection. */
         @Volatile var handshakeExpired = false
 
@@ -334,12 +347,19 @@ class StreamPairingSession(
 
         /** Publishes the completed handshake, unless a revocation got there first. */
         fun install() {
-            synchronized(state) {
-                ensureLive()
-                peerKeyHex = noise.getRemoteStaticKey()?.toHex()
-                binding = noise.sessionBinding()
-                established = true
-                activeConnection = this
+            synchronized(activeLock) {
+                synchronized(state) {
+                    ensureLive()
+                    val key = noise.getRemoteStaticKey()?.toHex()
+                    peerKeyHex = key
+                    // Learned only now; for the claimed key it was read when the peer named it.
+                    if (key != null && !key.equals(claimedPeerKeyHex, ignoreCase = true)) {
+                        removalsSeen = pairedDeviceRepository?.removalCount(key) ?: 0L
+                    }
+                    binding = noise.sessionBinding()
+                    established = true
+                    activeConnection = this
+                }
             }
         }
 
@@ -378,6 +398,12 @@ class StreamPairingSession(
             return if (isCurrent && confirmed && !peer.isNullOrEmpty()) ConfirmedConnection(peer, this) else null
         }
 
+        /**
+         * Ends the connection when the key its peer named or authenticated
+         * with is unpaired. No record is removed here: an approval that the
+         * removal overtook writes none, and a record written since is a later
+         * pairing, or one of another key; see [approvePairing].
+         */
         override fun onDeviceRemoved(publicKeyHex: String) {
             synchronized(state) {
                 val matches = publicKeyHex.equals(peerKeyHex, ignoreCase = true) ||
@@ -561,8 +587,10 @@ class StreamPairingSession(
                 connection.end()
                 // Ended first, so no lookup caches a sender for it after this.
                 senders.retire(connection)
-                if (activeConnection === connection) {
-                    activeConnection = null
+                val wasActive = synchronized(activeLock) {
+                    (activeConnection === connection).also { if (it) activeConnection = null }
+                }
+                if (wasActive) {
                     messageRouter?.cancelAllPending()
                     // Only if this connection still owns the identity: a
                     // replacement session (a USB reattach, #134) may have set
@@ -608,6 +636,7 @@ class StreamPairingSession(
         val publicKeyHex = publicKey.toHex()
         // Named before the lookup, so a removal from here on revokes the handshake.
         connection.claimedPeerKeyHex = publicKeyHex
+        connection.removalsSeen = pairedDeviceRepository?.removalCount(publicKeyHex) ?: 0L
         val paired = pairedDeviceRepository?.getDevice(publicKeyHex)
         // The phone's OWN attested-key SPKI fingerprint, captured at pairing
         // (#93). The desktop byte-compares it and mixes it into the prologue.
@@ -1131,6 +1160,37 @@ class StreamPairingSession(
     }
 
     /**
+     * The one place where the user's approval of [connection] takes effect:
+     * the record is stored and the connection confirmed in one step, which
+     * the end of the connection and its replacement by another come before
+     * or after. If either came first, or the peer was unpaired since the
+     * connection learned its key, the approval stores nothing that stays and
+     * confirms nothing. The store itself knows of the removal, also when this
+     * connection has not heard of it yet.
+     */
+    private fun approvePairing(
+        repo: PairedDeviceRepository,
+        connection: Connection,
+        peerKeyHex: String,
+        deviceName: String
+    ): Boolean {
+        val pairing: Long
+        val approved = synchronized(activeLock) {
+            synchronized(connection.state) {
+                if (!connection.isCurrent) return false
+                // Upserts, removing a stale entry under the same key.
+                pairing = repo.approveDevice(peerKeyHex, deviceName, bleAddress = null, connection.removalsSeen)
+                    ?: return false
+                confirm(connection, peerKeyHex)
+            }
+        }
+        // Not confirmed after all: exactly the record written here goes, and
+        // not under the locks, because the store tells its listeners.
+        if (!approved) repo.removeDevice(peerKeyHex, pairing)
+        return approved
+    }
+
+    /**
      * Tells every [transportMethods] family the confirmed peer's 32-byte
      * Noise static key, once per connection. The key is the one the
      * handshake authenticated ([Connection.peerKeyHex]); each family gets
@@ -1258,6 +1318,7 @@ class StreamPairingSession(
             ).toJson()
         }
 
+        var unasked = false
         val confirmed = if (repo.isDeviceKnown(peerKeyHex)) {
             true
         } else {
@@ -1269,12 +1330,18 @@ class StreamPairingSession(
                 Log.e(TAG, "[$transportLabel] no completed Noise session to derive the SAS; refusing pairing")
                 false
             } else {
-                // No approval UI available means nothing can grant trust.
-                callback?.onPairingConfirmationRequired(
-                    pairingParams.deviceName,
-                    peerKeyHex.take(16),
-                    sas,
-                ) ?: false
+                // No approval UI available means nothing can grant trust, and
+                // nobody was asked.
+                try {
+                    (callback ?: throw PairingPromptUnavailableException()).onPairingConfirmationRequired(
+                        pairingParams.deviceName,
+                        peerKeyHex.take(16),
+                        sas,
+                    )
+                } catch (_: PairingPromptUnavailableException) {
+                    unasked = true
+                    false
+                }
             }
         }
 
@@ -1295,20 +1362,24 @@ class StreamPairingSession(
         }
 
         return if (confirmed) {
-            // addDevice upserts, removing a stale entry under the same key.
-            repo.addDevice(peerKeyHex, pairingParams.deviceName)
-            if (connection.revoked) {
-                // A removal landed between the check and the add: it wins.
-                repo.removeDevice(peerKeyHex)
+            // The connection may have ended since the check above.
+            if (!approvePairing(repo, connection, peerKeyHex, pairingParams.deviceName)) {
+                Log.w(TAG, "[$transportLabel] pairing.confirm approved for a connection that is over; ignoring")
                 return null
             }
-            if (!confirm(connection, peerKeyHex)) return null
             val result = PairingConfirmResult(confirmed = true, deviceName = phoneModelName())
             ProtocolResponse.success(id, result.toJson(), generation = generation).toJson()
         } else {
-            Log.w(TAG, "[$transportLabel] user rejected pairing from \"${pairingParams.deviceName}\"")
+            if (unasked) {
+                Log.w(TAG, "[$transportLabel] no screen to ask about pairing from \"${pairingParams.deviceName}\"; refusing")
+            } else {
+                Log.w(TAG, "[$transportLabel] user rejected pairing from \"${pairingParams.deviceName}\"")
+            }
             ProtocolResponse.error(
-                id, ErrorCodes.PAIRING_REJECTED, "Pairing rejected by user", generation = generation
+                id,
+                ErrorCodes.PAIRING_REJECTED,
+                if (unasked) PairingPromptUnavailableException.MESSAGE else "Pairing rejected by user",
+                generation = generation
             ).toJson()
         }
     }
