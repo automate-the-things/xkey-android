@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build a release APK and App Bundle with a throwaway key and verify their single signer, the bundle with bundletool. Exit 0 ok, 1 failed (or guard refused under RELEASE_CHECK_OMIT), 2 guard broken.
 set -euo pipefail
 

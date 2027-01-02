@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 package com.automatethethings.xkey.protocol
 
 import android.app.KeyguardManager

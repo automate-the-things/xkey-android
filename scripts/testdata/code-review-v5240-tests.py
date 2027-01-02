@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5240-tests.py -- the regression tests for code-review.yml
 v5.24.0 and code-review-claude.yml v1.3.9: a scoped round needs the base the
 earlier verdict was reviewed against, a P0 blocks wherever it is, a file the

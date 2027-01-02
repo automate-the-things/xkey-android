@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5142-tests.py -- the regression tests for code-review.yml
 v5.14.2: every reader of review attempts knows the
 folded job, and the merge queue job reads re-reviews and carried approvals as

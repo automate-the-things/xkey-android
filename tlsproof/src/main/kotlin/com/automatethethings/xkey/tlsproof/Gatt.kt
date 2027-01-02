@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // The calls before API 33 are used on every version: they still work there.
 @file:Suppress("DEPRECATION")
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # release-version.sh <tag>: print the Android versionName and versionCode of a
 # release tag, as versionName=<name> and versionCode=<code> lines. Exit 0 ok,
 # 1 for a tag outside the mapping (nothing is printed on stdout then).

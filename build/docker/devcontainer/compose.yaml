@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # One service per devcontainer image; the Makefile sets TOOLCHAIN_IMAGE, IT_IMAGE and the user.
 x-limits: &limits
   ulimits:

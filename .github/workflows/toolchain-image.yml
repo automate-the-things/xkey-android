@@ -1,4 +1,5 @@
 # toolchain-image: v2.2 -- a push to main that changes documentation only
+# SPDX-License-Identifier: AGPL-3.0-only
 # starts no run: it changes no image input.
 # v2.1: the image's final stage carries no npm unless a job step runs npm.
 # npm bundles its own node-tar, whose fixed HIGH findings fail the trivy scan

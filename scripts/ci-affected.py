@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """ci-affected.py v1 (ci-template v1.86.0): affected-package selection for a
 pull request's Go jobs, and its nightly audit.
 

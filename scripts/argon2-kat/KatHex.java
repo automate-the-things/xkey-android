@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 /**
  * Strict hex decoding for the Argon2 known-answer fixtures. A fixture field
  * must be whole bytes of ASCII hex digits: an odd trailing digit, a sign or

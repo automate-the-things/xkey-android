@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # When main's full tier goes red because of a merge, opens a revert PR, puts the change back up as a draft and reopens its issues.
 # It reverts only a deterministic-stage failure on a merge whose parent was green; runs from the base definition and runs no PR code.
 

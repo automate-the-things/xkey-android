@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests the Gradle files and the package index sums in image tags and scripts/apt-index-sum.sh against a stub docker. `make image-tag-test`.
 set -euo pipefail
 

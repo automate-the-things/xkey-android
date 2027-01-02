@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5147-tests.py -- the regression tests for code-review.yml
 v5.14.7: a config-only change needs no Codex
 round, and removing `needs-owner` restarts the review.

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review.yml v5.23.0: CODEX_REVIEW=off makes no `codex` job.
 
   P  the probe step's own script: `off` reads absent with no API call; unset

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5211-tests.py -- the regression tests for code-review.yml
 v5.21.1: continuation passes repeat.
 

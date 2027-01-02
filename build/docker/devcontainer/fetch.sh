@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
 # fetch <url> <file> <sha256>: download with retries, falling back to the GitHub release API asset; the SHA-256 is the only trust anchor (tested by scripts/fetch-test.sh).
 set -eu
 retry() { curl --proto '=https' --tlsv1.2 --retry 5 --retry-delay 10 --retry-all-errors --connect-timeout 30 "$@"; }

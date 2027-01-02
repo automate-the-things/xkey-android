@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Checks the shape of a CycloneDX JSON SBOM: one valid JSON document, bomFormat
 # CycloneDX, at least one component, and a version and a licence on every
 # component, those nested inside another included. It does not judge the

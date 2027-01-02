@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 /* Prints the raw Argon2id v1.3 tag in hex for hex-encoded inputs, through
  * argon2_ctx() of the PHC reference code (ref.c, the same files the Signal
  * Android build compiles).

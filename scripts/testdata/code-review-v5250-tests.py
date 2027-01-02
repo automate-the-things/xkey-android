@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5250-tests.py -- the regression tests for code-review.yml
 v5.25.0: a hosted gate does not end red while a review is only outstanding.
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Remove this repo's stale CI compose stacks, containers, leases and idle images on a long-lived runner host, under the daemon image lock. Usage: scripts/reap-stale-ci-stacks.sh <prefix> [min-age-seconds]
 # REAP_DRY_RUN=1 prints what would go; a failed removal never fails the job.
 # v6: every docker call runs under REAP_CMD_TIMEOUT seconds (default 30), and no new item starts and the image-lock wait stops once REAP_BUDGET seconds (default 300) have passed, since a docker inspect can block for as long as another job's docker cp holds the container; a container not inspected in time is kept, what the budget leaves is the next job's reap, and either is a warning: the reaper exits 0. An image whose tag time is not read in time, or is empty, is kept.

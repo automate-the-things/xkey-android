@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Scheduled scans on main (deps-check, trivy fs and image); a finding opens or updates one issue and fails the run, a clean run closes it.
 # v1.1.2 (2026-12-31): the images take the Android SDK, Gradle and the
 # dependency cache from the published toolchain image, pulled by digest

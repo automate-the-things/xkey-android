@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests build/docker/devcontainer/fetch.sh offline against a stub curl. `make fetch-test`.
 set -euo pipefail
 

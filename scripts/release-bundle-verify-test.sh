@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Offline test of scripts/release-bundle-verify.sh with stubbed java
 # (bundletool), jarsigner and keytool: it prints versionCode and signer only
 # for a valid bundle whose every entry one signer signed, and refuses

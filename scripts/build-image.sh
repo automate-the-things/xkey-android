@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Build under a unique name, then point <tag> at the built ID, so concurrent builds of one tag succeed. Usage: scripts/build-image.sh [--keep-name] <tag> <iidfile|-> <docker build command...>
 set -euo pipefail
 

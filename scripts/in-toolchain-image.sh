@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Run a command in the toolchain image against a copy of the checkout, hardened, with cache volumes and the job's CPU bound. Usage: scripts/in-toolchain-image.sh <image> <command...>
 # CI_CGROUP_PARENT (default ci.slice) is the cgroup parent of every container this starts: on the runner host
 # ci.slice bounds all CI containers together, and a container outside it is not bounded at all. Set it empty

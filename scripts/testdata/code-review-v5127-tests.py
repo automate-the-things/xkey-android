@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5127-tests.py -- the regression tests for code-review.yml
 v5.12.7 (Codex's P1 on go-xkms #2327: v5.12.6's twin handoff left the head
 red when the run that failed at once was the newer check suite).

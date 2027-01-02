@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests scripts/deps-check.sh's evaluation against fixture reports and a
 # fixture repository on disk (file:// URLs, release dates set as file mtimes),
 # so it runs offline and without Gradle. `make deps-check-test`.

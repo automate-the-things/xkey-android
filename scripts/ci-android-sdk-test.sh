@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests scripts/ci-android-sdk.sh against a stub docker, make, sdkmanager, curl and unzip: no daemon, no network. `make ci-android-sdk-test`.
 set -euo pipefail
 

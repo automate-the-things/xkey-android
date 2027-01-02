@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests scripts/release-version.sh: the versionName and versionCode of each
 # release tag, a code that rises in semver order across a release sequence,
 # and the refusal of every tag outside the mapping (bash, offline).

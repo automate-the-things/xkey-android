@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # The (f) checks match shell source text, so their strings stay unexpanded.
 # shellcheck disable=SC2016
 # Tests scripts/e2eprobe-args.sh, the desktop probe's arguments, offline against

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for code-review-template v5.12.18: the workflow concurrency group. On GitHub a `synchronize`,
 `opened`, `reopened` or `ready_for_review` run is in one group per PR,
 `code-review-pr-<n>`, with cancel-in-progress, so a newer head cancels the
