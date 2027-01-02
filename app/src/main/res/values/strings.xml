@@ -596,7 +596,7 @@
     <string name="bootstrap_name_lookup_tls_desc">The server of a CA download is looked up over an encrypted connection. The DNS server named in the phone\'s Private DNS setting is asked. If none is named there, the DNS servers below are asked, or Google Public DNS when none are set.</string>
     <string name="bootstrap_name_lookup_plain_desc">The DNS servers below are asked without encryption, or Google Public DNS when none are set. The network sees the name of the server. The phone\'s Private DNS setting is not used. DANE does not run with this choice.</string>
     <string name="bootstrap_name_lookup_phone_desc">The phone decides which DNS server is asked and whether that is encrypted. DANE does not run with this choice.</string>
-    <string name="bootstrap_name_lookup_proxy_desc">Behind a proxy only the proxy is looked up this way, and the proxy learns the name of the server.</string>
+    <string name="bootstrap_name_lookup_proxy_desc">Behind a proxy an HTTPS download looks only the proxy up, and the proxy learns the name of the server. DANE still asks the DNS server for the server\'s own records, so the DNS server learns the name too.</string>
     <string name="bootstrap_dns_servers_label">DNS servers</string>
     <string name="bootstrap_dns_servers_desc">Up to four servers, separated by commas or line breaks and asked in this order. All must belong to one operator. Each is an IP address, which can be followed by :port and by # and the name in the server\'s certificate.</string>
     <string name="bootstrap_dns_servers_hint">192.0.2.53:853#dns.example.com</string>
