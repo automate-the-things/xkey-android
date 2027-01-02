@@ -33,6 +33,8 @@ import androidx.room.Room
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
+import com.automatethethings.xkey.testing.runEach
 import java.io.File
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -73,9 +75,15 @@ class FormatChangeNoticeTest {
 
     @After
     fun tearDown() {
-        controllers.forEach { runCatching { it.pause().stop().destroy() } }
-        XKeyDatabase.closeAndClear()
-        FakeAndroidKeyStore.clear()
+        runEach(
+            buildList<() -> Unit> {
+                controllers.forEach { screen -> add { screen.pause().stop().destroy() } }
+                // Settings stores its bootstrap timeout once it has loaded.
+                controllers.forEach { screen -> add { ScreenWork.awaitEnd(screen.get()) } }
+                add { XKeyDatabase.closeAndClear() }
+                add { FakeAndroidKeyStore.clear() }
+            }
+        )
     }
 
     // --- the texts -----------------------------------------------------------

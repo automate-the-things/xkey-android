@@ -25,7 +25,6 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.crypto.DecryptResult
 import com.automatethethings.xkey.crypto.HmacResult
-import com.automatethethings.xkey.crypto.KeystoreCapabilities
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKey
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
@@ -140,11 +139,6 @@ class HmacEcdhAuditTest {
         }
         mockkObject(XKeyDatabase.Companion)
         every { XKeyDatabase.getInstance(any()) } returns database
-
-        // local.ecdh runs only from API 31 (#206); Build.VERSION.SDK_INT
-        // reads as 0 on the JVM, so stand in a device that has it.
-        mockkObject(KeystoreCapabilities)
-        every { KeystoreCapabilities.supportsEcdh(any()) } returns true
 
         Dispatchers.setMain(UnconfinedTestDispatcher())
 

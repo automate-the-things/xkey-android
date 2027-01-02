@@ -20,12 +20,14 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.automatethethings.xkey.audit.NoAuditEntries
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -36,34 +38,31 @@ import org.junit.runner.RunWith
  * and a real `Context`, so none of this is reachable from a JVM unit test --
  * `BiometricSettingsDataTest` covers the data class, this covers persistence.
  *
- * The store is process-wide and shared with the running app, so the suite
- * snapshots whatever settings the device already had, works from a cleared
- * store, and restores the snapshot in teardown. Every assertion reads the value
- * back through [BiometricSettingsRepository.getSettings] rather than trusting
- * the write.
+ * Each test has a settings file of its own ([RunPreferences]), so it starts
+ * empty and the settings of the app stay as they are. Every assertion reads the
+ * value back through [BiometricSettingsRepository.getSettings] rather than
+ * trusting the write.
  */
 @RunWith(AndroidJUnit4::class)
 class BiometricSettingsRepositoryTest {
 
+    /** The changes are made in the store of the test, so the log of the app says nothing of them. */
+    @get:Rule
+    val noAuditEntries = NoAuditEntries()
+
     private lateinit var repository: BiometricSettingsRepository
-    private lateinit var snapshot: BiometricSettingsData
+    private lateinit var preferences: RunPreferences
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = BiometricSettingsRepository(context)
-        runBlocking {
-            snapshot = repository.getSettings()
-            repository.clearSettings()
-        }
+        preferences = RunPreferences(context.cacheDir, "BiometricSettingsRepositoryTest")
+        repository = BiometricSettingsRepository(preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            repository.clearSettings()
-            repository.updateSettings(snapshot)
-        }
+        preferences.close()
     }
 
     @Test

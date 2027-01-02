@@ -1,6 +1,8 @@
 # Release signing architecture
 
-> **Status: REFERENCE** · Scope: signing of release builds, the APK and the App Bundle, and the release version · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: signing of release builds, the APK and the App Bundle, and the release version · Last verified: 2027-01-02
+> Conflicts with this document are defects. Fix them here first.
+>
 > As-built description of how `assembleRelease` and `bundleRelease` are signed from credentials kept outside version control, and how the release workflow supplies them.
 
 ## Summary
@@ -33,8 +35,10 @@ with a keystore and passwords from repository secrets.
 | `release-check` target | `Makefile`, `scripts/release-check.sh` | Builds `assembleRelease bundleRelease` with a throwaway keystore under `build/release-check/`; checks the APK's one signer with `apksigner`, the bundle with `bundletool validate`, its versionCode and its one signer with `jarsigner`/`keytool` |
 | `release-version-test` target | `Makefile`, `scripts/release-version-test.sh` | Tests the tag to versionName/versionCode mapping |
 | `release-bundle-verify-test` target | `Makefile`, `scripts/release-bundle-verify-test.sh` | Tests `scripts/release-bundle-verify.sh`, the check of the App Bundle's signature, signer and versionCode |
-| Release workflow | `.github/workflows/release.yml` | Builds, signs, verifies and publishes the alpha APK and App Bundle for a `v*-alpha*` tag, with the SBOM of the tagged commit |
+| Release workflow | `.github/workflows/release.yml` | Builds, signs, verifies and publishes the alpha APK and App Bundle for a `v*-alpha*` tag, with the SBOM and the third-party notices of the tagged commit |
 | `sbom` target | `Makefile`, `scripts/sbom-check.sh` | Writes the release APK's CycloneDX SBOM and checks its shape; `SBOM_VERSION_NAME` and `SBOM_VERSION_CODE` give it the release version |
+| `licence-check` target | `Makefile`, `scripts/licence-check.sh` | Makes the SBOM, then fails on a part whose licence `docs/licence-allowlist` does not cover, or that has no entry with its whole licence text in `app/src/main/res/raw/third_party_notices.md` |
+| `notices` target | `Makefile`, `scripts/notices.sh` | Writes that file from the SBOM and the files of each part. The app shows it under Settings, Licences, and a release publishes it |
 | Release on push workflow | `.github/workflows/release-on-push.yml` | After each green CI push run on `main`, dispatches `release.yml` again for alpha tags still to be published, then tags the green commits of `main` that have no tag and dispatches `release.yml` on each new tag |
 
 ## Android entry points served
@@ -130,21 +134,23 @@ signed.
    `signer=`.
 7. The bundle's `versionCode` must be the tag's. The bundle's signer must be the
    certificate that signed the APK, which is the upload certificate.
-8. A step of its own then runs `make sbom` with the tag's `versionName` and
-   `versionCode` in the same toolchain image. This container has the network,
+8. A step of its own then runs `make licence-check`, which makes the SBOM first,
+   with the tag's `versionName` and `versionCode` in the same toolchain image. This container has the network,
    because the licences come from each dependency's POM. It gets a copy of the
    tagged commit's files and nothing else: no signing secret, no keystore, no
    output of the signing step and no directory of the runner, so it cannot change
    the signed files. Only the SBOM file is copied back. The step runs
    `scripts/sbom-check.sh` on it and requires that its version is the tag's
-   `versionName`, then adds it to the release files and to `SHA256SUMS`.
+   `versionName`. It takes the third-party notices from the files of the tagged
+   commit, so they are the ones the app shows. It adds both files to the release
+   files and to `SHA256SUMS`.
 9. The publish job checks the checksums and the tag, then creates a GitHub
-   pre-release with five files: `xkey-android-<tag>.apk`,
+   pre-release with six files: `xkey-android-<tag>.apk`,
    `xkey-android-<tag>.aab`, `xkey-android-<tag>.cdx.json` (the SBOM),
-   `SHA256SUMS` and `signer-cert-sha256.txt`. The release notes carry the
-   SHA-256 of the APK, of the bundle, of the SBOM and of the signer
-   certificate. The required files are `SHA256SUMS` and every file
-   it lists. When the tag already has a published release with every required
+   `third-party-notices-<tag>.md`, `SHA256SUMS` and `signer-cert-sha256.txt`.
+   The release notes carry the SHA-256 of the APK, of the bundle, of the SBOM,
+   of the notices and of the signer certificate. The required files are
+   `SHA256SUMS` and every file it lists. When the tag already has a published release with every required
    file, the job leaves it as it is. A draft, or a release that lacks a file,
    gets every file of the new build, is checked again and is then published.
 
@@ -155,8 +161,9 @@ run reconciles all of `main`:
 
 1. It dispatches `release.yml` again for an alpha tag when no published release
    holds the APK, `SHA256SUMS` and `signer-cert-sha256.txt` fully uploaded, and
-   also `xkey-android-<tag>.aab` and `xkey-android-<tag>.cdx.json`, each when the
-   `release.yml` of that tag publishes one, the tagged commit is at most 14 days old and has a successful CI run on `main`,
+   also `xkey-android-<tag>.aab`, `xkey-android-<tag>.cdx.json` and
+   `third-party-notices-<tag>.md`, each when the `release.yml` of that tag
+   publishes one, the tagged commit is at most 14 days old and has a successful CI run on `main`,
    no release run for the tag is queued or running, and the tag has had fewer
    than 3 release runs. The documentation rule of step 2 does not apply to a tag
    that exists.
@@ -231,6 +238,8 @@ sequenceDiagram
 | Release workflow: the bundle's `versionCode` is not the tag's | The build step fails and names both codes; nothing is published |
 | Release workflow: the bundle's signer is not the APK's | The build step fails and names both digests; nothing is published |
 | Release workflow: the SBOM cannot be made, is not a regular file or fails `scripts/sbom-check.sh` | The SBOM step fails and names the reason; nothing is published |
+| Release workflow: a part's licence is not on the allowlist, or the part has no entry with its licence text in the notices | The SBOM step fails and names the part; nothing is published |
+| Release workflow: the tagged commit's notices are missing or not a regular file | The SBOM step fails with "The third-party notices of <tag> are not a regular file"; nothing is published |
 | Release workflow: the SBOM's version is not the tag's `versionName` | The SBOM step fails and names both versions; nothing is published |
 | Release workflow: the tagged commit has no successful CI run on `main` | The version step fails with "No successful CI run (a push or workflow_dispatch on main) for <sha>; release <tag> refused"; nothing is built |
 | Release workflow: the CI runs cannot be listed | The version step fails with "Could not list the CI runs of <sha>; release <tag> refused"; nothing is built |
@@ -279,7 +288,8 @@ is kept in `build/release-check/gradle.log`.
 `make release-workflow-test` (`scripts/tests/release-workflow-test.py`) tests
 the steps of `release.yml` and `release-on-push.yml` offline with stubbed
 tools, including the refusal of a missing secret or an undecodable keystore,
-what the container that makes the SBOM is given, and the refusal of a bad SBOM.
+what the container that makes the SBOM is given, and the refusal of a bad SBOM
+or of missing notices.
 It also tests the version variables of `make sbom`.
 `ci.yml` runs it.
 

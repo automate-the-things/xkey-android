@@ -16,12 +16,17 @@ package com.automatethethings.xkey
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
 import android.os.Bundle
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import android.view.WindowManager
 import androidx.test.runner.AndroidJUnitRunner
 import com.automatethethings.xkey.lock.AppLock
+import com.automatethethings.xkey.settings.AppLockSettingsRepository
+import com.automatethethings.xkey.settings.RunSettings
+import com.automatethethings.xkey.settings.RunSettingsContext
+import com.automatethethings.xkey.settings.SettingsOwner
 
 /**
  * The instrumentation runner for the whole androidTest suite.
@@ -51,10 +56,55 @@ import com.automatethethings.xkey.lock.AppLock
  * or a run killed before [finish] (a crashed test
  * process, a pulled cable) is repaired by the next run instead of having its
  * zeroed values taken as the device's own.
+ *
+ * The app's settings are not written back, because a run does not touch them: it
+ * keeps settings in files of its own ([RunSettings]), which start with the app's
+ * defaults and are deleted at the end, or at the next start after a run that was
+ * killed. The instrumentation argument `settings=app` turns that off, for a helper
+ * that sets a setting of the app itself. The app's database, Keystore entries and
+ * other files are the app's own in every run.
  */
 class XKeyTestRunner : AndroidJUnitRunner() {
 
     private var restored = false
+
+    private lateinit var app: Application
+    private lateinit var appContext: RunSettingsContext
+    private var runSettings: RunSettings? = null
+
+    /**
+     * Makes the app over a context that can redirect its start-up settings. The
+     * arguments of the run are not known yet, so [onCreate] decides.
+     */
+    override fun newApplication(cl: ClassLoader?, className: String?, context: Context?): Application {
+        appContext = RunSettingsContext(requireNotNull(context))
+        return super.newApplication(cl, className, appContext).also { app = it }
+    }
+
+    /** Runs before the app's own onCreate, which already reads settings. */
+    override fun onCreate(arguments: Bundle?) {
+        val owner = SettingsOwner.of(arguments?.getString(SettingsOwner.ARGUMENT))
+        if (!RunSettings.removeLeftovers(app)) Log.w(TAG, "could not delete all settings of earlier runs")
+        when (owner) {
+            SettingsOwner.APP -> appContext.useApp()
+            SettingsOwner.RUN -> {
+                val run = RunSettings().also { runSettings = it }
+                // First the start-up copy: the repository of the app lock opens it.
+                appContext.useRun(run)
+                run.bind(app)
+            }
+        }
+        super.onCreate(arguments)
+    }
+
+    /**
+     * In its onCreate the app decides about its seal, by the settings it had before
+     * the run. After that the settings of the run are in force.
+     */
+    override fun callApplicationOnCreate(app: Application) {
+        super.callApplicationOnCreate(app)
+        appContext.started(AppLockSettingsRepository(app))
+    }
 
     override fun onStart() {
         runCatching { prepareDevice() }
@@ -67,11 +117,13 @@ class XKeyTestRunner : AndroidJUnitRunner() {
 
     override fun finish(resultCode: Int, results: Bundle?) {
         restoreDevice()
+        removeRunSettings()
         super.finish(resultCode, results)
     }
 
     override fun onDestroy() {
         restoreDevice()
+        removeRunSettings()
         super.onDestroy()
     }
 
@@ -92,6 +144,13 @@ class XKeyTestRunner : AndroidJUnitRunner() {
         if (restored) return
         restored = true
         guard.restore()
+    }
+
+    @Synchronized
+    private fun removeRunSettings() {
+        val run = runSettings ?: return
+        runSettings = null
+        if (!run.remove(app)) Log.w(TAG, "could not delete all settings of this run; the next run does")
     }
 
     /** Runs [command] as the shell user and returns its standard output. */
@@ -130,8 +189,8 @@ class XKeyTestRunner : AndroidJUnitRunner() {
 
     /**
      * Opens the app's lock before each activity of the app process is created
-     * and again when it starts (the only hook below API 29, and after an idle
-     * check that may have locked), while [keepAppUnlocked] is set. Test side
+     * and again when it starts (after an idle check that
+     * may have locked), while [keepAppUnlocked] is set. Test side
      * only: the app has no switch that skips its lock.
      */
     private object KeepAppUnlocked : Application.ActivityLifecycleCallbacks {

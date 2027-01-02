@@ -17,6 +17,7 @@ package com.automatethethings.xkey.crypto
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -59,7 +60,7 @@ class TpmSignatureTest {
         }.sign()
 
     private fun quoteBy(iak: TpmPublicArea): ByteArray =
-        TpmTestStructures.quoteAttest(qualifiedSigner = iak.name(), extraData = nonce)
+        TpmTestStructures.quoteAttest(qualifiedSigner = TpmTestStructures.qualifiedName(iak), extraData = nonce)
 
     private fun eccArea(keys: KeyPair, attributes: Int = TpmTestStructures.IAK_ATTRIBUTES): TpmPublicArea =
         TpmPublicArea.parse(TpmTestStructures.eccPublicArea(keys.public as ECPublicKey, attributes))
@@ -90,7 +91,7 @@ class TpmSignatureTest {
         val attesterKeys = TpmTestStructures.generateRsaKeyPair()
         val attester = rsaArea(attesterKeys, TpmAlg.RSASSA)
         val subject = eccArea(TpmTestStructures.generateEcKeyPair())
-        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
         val signature = TpmTestStructures.tpmtRsaSignature(
             TpmAlg.RSASSA, TpmAlg.SHA256, sign("SHA256withRSA", attesterKeys.private, info)
         )
@@ -105,7 +106,7 @@ class TpmSignatureTest {
         val attesterKeys = TpmTestStructures.generateEcKeyPair()
         val attester = eccArea(attesterKeys)
         val subject = eccArea(TpmTestStructures.generateEcKeyPair())
-        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
         val signature = TpmTestStructures.tpmtEcdsaSignature(
             TpmAlg.SHA256, sign("SHA256withECDSA", attesterKeys.private, info), coordinateSize = 32
         )
@@ -259,6 +260,64 @@ class TpmSignatureTest {
     }
 
     @Test
+    fun `a bare signature of either RSA scheme verifies for an IDevID with no scheme of its own`() {
+        // The bare form declares no scheme, and neither does this key.
+        val keys = TpmTestStructures.generateRsaKeyPair()
+
+        pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it, 32) }.verifySelfSignature()
+        pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it, maxSalt(keys)) }.verifySelfSignature()
+        pssCsr(keys, scheme = TpmAlg.NULL) { sign("SHA256withRSA", keys.private, it) }.verifySelfSignature()
+    }
+
+    @Test
+    fun `a bare signature of another RSA scheme than the IDevID's own is refused`() {
+        val keys = TpmTestStructures.generateRsaKeyPair()
+
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.RSASSA) { pss(keys, it, 32) })
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.RSAPSS) { sign("SHA256withRSA", keys.private, it) })
+    }
+
+    @Test
+    fun `a bare signature by another key or over other bytes is refused for an IDevID with no scheme`() {
+        val keys = TpmTestStructures.generateRsaKeyPair()
+        val other = TpmTestStructures.generateRsaKeyPair()
+
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { pss(other, it, 32) })
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { sign("SHA256withRSA", other.private, it) })
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it + 0, 32) })
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it, 32 + 1) })
+        assertDoesNotVerify(pssCsr(keys, scheme = TpmAlg.NULL) { ByteArray(256) })
+    }
+
+    @Test
+    fun `an RSA-PSS signature declared as RSASSA is refused for an IDevID with no scheme of its own`() {
+        val keys = TpmTestStructures.generateRsaKeyPair()
+
+        for (salt in listOf(32, maxSalt(keys))) {
+            // One request and one signature over it, sent in three forms: only
+            // what the signature declares differs between them.
+            val bare = pssCsr(keys, scheme = TpmAlg.NULL) { pss(keys, it, salt) }
+            fun declaredAs(sigAlg: Int): TcgCsrIDevID = TcgCsrIDevID.parse(
+                TpmTestStructures.packCsr(
+                    bare.contents, TpmTestStructures.tpmtRsaSignature(sigAlg, bare.hashAlgId, bare.signature)
+                )
+            )
+
+            bare.verifySelfSignature()
+            declaredAs(TpmAlg.RSAPSS).verifySelfSignature()
+
+            val declaredRsassa = declaredAs(TpmAlg.RSASSA)
+            val error = assertThrows(TcgCsrException::class.java) { declaredRsassa.verifySelfSignature() }
+            assertEquals("CSR signature does not verify under the IDevID public key", error.message)
+        }
+    }
+
+    private fun assertDoesNotVerify(csr: TcgCsrIDevID) {
+        val error = assertThrows(TcgCsrException::class.java) { csr.verifySelfSignature() }
+        assertTrue(error.message!!, error.message!!.contains("does not verify"))
+    }
+
+    @Test
     fun `a CSR TPMT_SIGNATURE declaring another hash than the CSR's is refused`() {
         val keys = TpmTestStructures.generateRsaKeyPair()
         val idevid = TpmTestStructures.rsaPublicArea(
@@ -336,7 +395,7 @@ class TpmSignatureTest {
         val attesterKeys = TpmTestStructures.generateRsaKeyPair()
         val attester = rsaArea(attesterKeys, TpmAlg.RSAPSS)
         val subject = eccArea(TpmTestStructures.generateEcKeyPair())
-        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
         val signature = pss(attesterKeys, info, maxSalt(attesterKeys))
 
         TpmCertifyVerifier.verify(attester, subject, info, signature)
@@ -372,7 +431,7 @@ class TpmSignatureTest {
 
         val attester = rsaArea(keys, TpmAlg.RSAPSS)
         val subject = eccArea(TpmTestStructures.generateEcKeyPair())
-        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
         TpmCertifyVerifier.verify(attester, subject, info, pss(keys, info, 32))
 
         pssCsr(keys) { pss(keys, it, 32) }.verifySelfSignature()
@@ -385,7 +444,7 @@ class TpmSignatureTest {
         val quoted = quoteBy(iak)
         val attester = rsaArea(keys, TpmAlg.RSAPSS)
         val subject = eccArea(TpmTestStructures.generateEcKeyPair())
-        val info = TpmTestStructures.certifyAttest(attester.name(), subject.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(attester), subject.name())
 
         for (salt in otherSalts(keys)) {
             val quoteError = assertThrows("salt $salt", TpmQuoteException::class.java) {

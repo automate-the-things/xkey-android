@@ -116,7 +116,8 @@ class TcgCsrIDevID private constructor(
         // in its bare form (see TpmSignature). A TPMT_SIGNATURE must declare
         // the CSR's hash and the scheme the IDevID signs with; only a key with
         // no scheme of its own (TPM_ALG_NULL, chosen at use time) takes the
-        // RSA scheme it declares.
+        // RSA scheme it declares. The bare form declares nothing, so for such a
+        // key it may be of either RSA scheme, and both are tried below.
         val declared = TpmSignature.readTpmt(idevidPub.publicKey, signature)
         val sigAlg = when {
             idevidPub.type == TpmAlg.ECC -> TpmAlg.ECDSA
@@ -133,6 +134,8 @@ class TcgCsrIDevID private constructor(
         }
 
         val jcaSignature = declared?.jcaSignature ?: signature
+        val eitherRsaScheme =
+            idevidPub.type == TpmAlg.RSA && idevidPub.scheme == TpmAlg.NULL && declared == null
         val verified = if (idevidPub.type == TpmAlg.RSA && sigAlg == TpmAlg.RSAPSS) {
             // Either salt length a TPM signs with (see TpmSignature.verifiesRsaPss).
             TpmSignature.verifiesRsaPss(idevidPub.publicKey, digestName, contents, jcaSignature)
@@ -140,9 +143,9 @@ class TcgCsrIDevID private constructor(
             val verifier = when (idevidPub.type) {
                 TpmAlg.ECC -> Signature.getInstance("${jcaHash}withECDSA")
 
-                // TPMT_RSA_SCHEME of RSASSA, or TPM_ALG_NULL where the signing
-                // scheme is chosen at use time; PKCS#1 v1.5 is the default the
-                // desktop signs with in either case.
+                // PKCS#1 v1.5: the key's scheme is RSASSA, or the signature
+                // declares it, or nothing names a scheme and RSA-PSS, which
+                // the desktop signs with, is tried after it.
                 TpmAlg.RSA -> Signature.getInstance("${jcaHash}withRSA")
 
                 else -> throw TcgCsrException("IDevID key type 0x%04x cannot sign".format(idevidPub.type))
@@ -153,7 +156,10 @@ class TcgCsrIDevID private constructor(
                 verifier.verify(jcaSignature)
             } catch (e: SignatureException) {
                 false
-            }
+            } || (
+                eitherRsaScheme &&
+                    TpmSignature.verifiesRsaPss(idevidPub.publicKey, digestName, contents, jcaSignature)
+                )
         }
         if (!verified) {
             throw TcgCsrException("CSR signature does not verify under the IDevID public key")
@@ -168,6 +174,15 @@ class TcgCsrIDevID private constructor(
         private const val SIZE_FIELD_COUNT = 16
 
         /**
+         * TCG_CSR_IDEVID.structVer of version 1.0 (TCG "TPM 2.0 Keys for
+         * Device Identity and Attestation" Version 1.1, Section 13.1).
+         */
+        private const val CSR_STRUCT_VER = 0x01000100
+
+        /** TCG_IDEVID_CONTENT.structVer of version 1.0 (same section). */
+        private const val CONTENT_STRUCT_VER = 0x00000100
+
+        /**
          * Guards against a size field that would have us allocate the heap. No
          * enrollment field is anywhere near this large; an event log is the
          * biggest and runs to tens of kilobytes.
@@ -177,20 +192,27 @@ class TcgCsrIDevID private constructor(
         /**
          * Parses a packed TCG-CSR-IDEVID.
          *
-         * @throws TcgCsrException if the structure is truncated, or a declared
-         *   size does not fit the bytes that follow it.
+         * Each of the two versions is checked as soon as its own bytes are
+         * there, before the size of the rest and before any other field is
+         * read: another version may be shorter or lay its fields out
+         * differently.
+         *
+         * @throws TcgCsrException if the structure is truncated, either version
+         *   is not the one this parser reads, or a declared size does not fit
+         *   the bytes that follow it.
          */
         fun parse(packed: ByteArray): TcgCsrIDevID {
-            if (packed.size < HEADER_SIZE + SIZE_FIELD_COUNT * 4) {
-                throw TcgCsrException("CSR is ${packed.size} bytes, too short to hold its own header")
-            }
             val buf = ByteBuffer.wrap(packed).order(ByteOrder.BIG_ENDIAN)
-            val structVer = buf.int
+            val structVer = version(buf, 0, CSR_STRUCT_VER, "CSR")
+            val contentsVersion = version(buf, HEADER_SIZE, CONTENT_STRUCT_VER, "CSR content")
+            requireSize(buf, HEADER_SIZE + SIZE_FIELD_COUNT * 4)
+
+            buf.int // structVer, checked above
             buf.int // contents type; unused by the CA
             val sigSize = size(buf.int, "signature")
 
             val contentsStart = buf.position()
-            val contentsVersion = buf.int
+            buf.int // the content's structVer, checked above
             val hashAlgId = buf.int
             buf.int // hash size; the algorithm id already fixes it
 
@@ -254,6 +276,25 @@ class TcgCsrIDevID private constructor(
             } catch (e: Exception) {
                 throw TcgCsrException("certificate does not parse as X.509: ${e.message}", e)
             }
+        }
+
+        /** Refuses a CSR of fewer than [needed] bytes. */
+        private fun requireSize(buf: ByteBuffer, needed: Int) {
+            if (buf.limit() < needed) {
+                throw TcgCsrException("CSR is ${buf.limit()} bytes, too short to hold its own header")
+            }
+        }
+
+        /** The version at [offset], refused unless it is there and is [expected]. */
+        private fun version(buf: ByteBuffer, offset: Int, expected: Int, structure: String): Int {
+            requireSize(buf, offset + Int.SIZE_BYTES)
+            val value = buf.getInt(offset)
+            if (value != expected) {
+                throw TcgCsrException(
+                    "$structure structure version is 0x%08x, expected 0x%08x".format(value, expected)
+                )
+            }
+            return value
         }
 
         private fun size(value: Int, field: String): Int {

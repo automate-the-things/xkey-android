@@ -67,7 +67,7 @@ Each feature has a folder under `docs/` with the detail.
 
 | | |
 |---|---|
-| Minimum | Android 9 (API 28), `minSdk` in `app/build.gradle.kts` |
+| Minimum | Android 12 (API 31), `minSdk` in `app/build.gradle.kts` |
 | Target | Android 16 (API 36), `targetSdk`: Google Play's requirement for new apps ([docs/play-store/versioning.md](docs/play-store/versioning.md#target-api-level)) |
 | Compile | API 37, `compileSdk` |
 | Package | `com.automatethethings.xkey`; debug builds add `.debug` |
@@ -76,13 +76,7 @@ Some features need a newer release than the minimum:
 
 - The passkey provider needs Android 14 (API 34), where Android added the
   credential provider API.
-- `local.ecdh` needs Android 12 (API 31), the first release where Keystore EC
-  keys can do key agreement. Below that the phone refuses the call and
-  `local.getCapabilities` does not list ECDH.
 - Ed25519 keys need Android 13 (API 33). Below that the phone refuses to make one.
-- Keys bound to biometric authentication use `setUserAuthenticationParameters`
-  on Android 11 (API 30) and later, and the older validity-duration call below
-  that.
 
 ## Hardware
 
@@ -107,10 +101,9 @@ Class 3 (`BIOMETRIC_STRONG`) biometrics only. Class 2 face unlock does not
 qualify. The app unlock prompt, the Audit Log and the prompt that creates a passkey
 also accept the device PIN, pattern or password (`DEVICE_CREDENTIAL`), and unsealing
 the app accepts only that. Signing in with a passkey accepts it when the phone has no
-Class 3 biometric enrolled, or when the passkey's key has a time window. On Android 9 and 10 a prompt that accepts the screen lock also
-accepts a Class 2 biometric. A phone with no strong biometric enrolled can still run the
-app with user verification turned off, but it cannot create keys that need a
-Class 3 biometric.
+Class 3 biometric enrolled, or when the passkey's key has a time window. A phone with no
+strong biometric enrolled can still run the app with user verification turned off, but it
+cannot create keys that need a Class 3 biometric.
 
 **USB.** Native USB uses Android Open Accessory: the desktop is the USB host and
 the phone is the accessory. No ADB is involved.
@@ -165,18 +158,19 @@ Release builds need signing credentials; see [docs/release-signing](docs/release
 
 The release workflow (`.github/workflows/release.yml`) builds a signed APK
 and a signed App Bundle for a `v*-alpha*` tag and publishes them as a GitHub
-pre-release with five files:
+pre-release with six files:
 
 | File | Content |
 |---|---|
 | `xkey-android-<tag>.apk` | the signed release APK |
 | `xkey-android-<tag>.aab` | the signed App Bundle, for Google Play; it cannot be installed with adb |
 | `xkey-android-<tag>.cdx.json` | the SBOM: every library in the app, with its version and licence, as CycloneDX JSON |
-| `SHA256SUMS` | SHA-256 checksums of the other four files |
+| `third-party-notices-<tag>.md` | the third-party notices: the copyright lines, notices and licence texts of the parts in the app, which it also shows under Settings, Licences |
+| `SHA256SUMS` | SHA-256 checksums of the other five files |
 | `signer-cert-sha256.txt` | SHA-256 digest of the certificate that signed the APK and the App Bundle |
 
-Download all five into one directory, then check
-them before installing, with `<tag>` replaced by the release's tag:
+Download all six into one directory, then check them before installing, with
+`<tag>` replaced by the release's tag:
 
 ```bash
 sha256sum -c SHA256SUMS
@@ -188,11 +182,10 @@ cat signer-cert-sha256.txt
 `apksigner` needs a JDK and the `build-tools;36.0.0` SDK package. `adb` comes from
 the `platform-tools` package. The setup in [From source](#from-source) installs both.
 
-`sha256sum` must report `OK` for all four files, and the certificate SHA-256 digest
-that `apksigner` prints must equal the one in
-`signer-cert-sha256.txt`. If you did not download the `.aab` or the
-`.cdx.json`, the check fails unless you add `--ignore-missing`. The five files come from the same place, so these
-checks catch a damaged or mismatched download, not a replaced release. For an
+`sha256sum` must report `OK` for all five files, and the certificate SHA-256 digest
+that `apksigner` prints must equal the one in `signer-cert-sha256.txt`. If you did
+not download the `.aab`, the `.cdx.json` or the notices, the check fails unless you
+add `--ignore-missing`. The six files come from the same place, so these checks catch a damaged or mismatched download, not a replaced release. For an
 update, use `adb install -r`; Android refuses an APK signed with a different
 certificate from the installed app's. The release app and the debug app have
 different package names, so both can be installed at once.
@@ -278,8 +271,8 @@ Building and testing the debug app needs only `ANDROID_HOME`, or `sdk.dir` in
 | `ANDROID_SDK_ROOT` | second place to look for `adb` | none | No | none |
 | `ADB` | the `adb` to use | found in the SDK, then `PATH`, then `~/Android/Sdk` | No | none |
 | `BUNDLETOOL` | bundletool jar for `make release-check` | the pinned version, downloaded | No | none |
-| `GOXKMS` | go-xkey checkout for the live probe | `~/sources/go-xkey` | No | none |
-| `GO_XKMS` | go-xkms checkout for the WebAuthn suite | `~/sources/go-xkms` | No | none |
+| `GOXKEY_DIR` | go-xkey checkout for the live probe | `../go-xkey`, next to this repository | No | none |
+| `GOXKMS_DIR` | go-xkms checkout for the WebAuthn suite | `../go-xkms`, next to this repository | No | none |
 | `WEBAUTHN_PORT` | port of the WebAuthn test server; the device test always uses `18443` | `18443` | No | none |
 | `XKEY_KEYSTORE_FILE` | release keystore path | none | For a release build, unless in `keystore.properties` | release workflow |
 | `XKEY_KEYSTORE_BASE64` | release keystore, base64-encoded | none | For the release workflow | release workflow secret |

@@ -1,6 +1,8 @@
 # File operations
 
-> **Status: REFERENCE** · Scope: the share-sheet screen, the `.xkeyenc` and `.xkeysig` formats and their audit events · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: the share-sheet screen, the `.xkeyenc` and `.xkeysig` formats and their audit events · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > Engineering reference for `FileOperationActivity`: the share-sheet entry, the screen, key selection, the `.xkeyenc` and `.xkeysig` formats, and audit events.
 
 The flows themselves, with sequence diagrams, are in

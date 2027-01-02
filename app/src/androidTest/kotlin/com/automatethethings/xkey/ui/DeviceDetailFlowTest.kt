@@ -25,13 +25,15 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.espresso.Espresso.onView
 import androidx.test.espresso.action.ViewActions.click
-import androidx.test.espresso.assertion.ViewAssertions.matches
 import androidx.test.espresso.matcher.RootMatchers.isDialog
-import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
 import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.ca.EnrolledDevice
+import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.crypto.TpmAlg
+import com.automatethethings.xkey.crypto.TpmObjectAttributes
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingPolicy
 import org.junit.After
@@ -43,7 +45,12 @@ import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.ByteArrayInputStream
+import java.math.BigInteger
+import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.interfaces.ECPublicKey
 import java.util.Date
 
 /**
@@ -83,6 +90,7 @@ class DeviceDetailFlowTest {
     @After
     fun tearDown() {
         repository.removeDevice(DEVICE_KEY_HEX)
+        EnrolledDeviceRepository(ApplicationProvider.getApplicationContext<Context>()).removeDevice(DEVICE_KEY_HEX)
     }
 
     // -----------------------------------------------------------------
@@ -323,20 +331,20 @@ class DeviceDetailFlowTest {
     // -----------------------------------------------------------------
 
     /**
-     * With no BLE address stored and no desktop session, re-attestation cannot
-     * proceed on its own, so the screen explains what to do instead. Both
-     * branches of that fallback (service bound or not) raise the same titled
-     * dialog, which is what this asserts.
+     * With no BLE address stored and no desktop session, re-attestation of an
+     * enrolled desktop cannot proceed on its own, so the screen explains what
+     * to do instead. Both branches of that fallback (service bound or not)
+     * raise the same titled dialog, which is what this asserts.
      */
     @Test
     fun reattest_explainsHowToCompleteItWhenNoSessionIsAvailable() {
+        storeEnrollment()
         val scenario = launch()
 
         clickTextInTree(scenario, string(R.string.device_reattest_button))
 
-        onView(withText(R.string.device_reattest_title))
-            .inRoot(isDialog())
-            .check(matches(isDisplayed()))
+        // The phone looks in its own records first, so the dialog comes later.
+        DialogFlowSupport.awaitInDialog(withText(R.string.device_reattest_title))
         onView(withId(android.R.id.button1)).inRoot(isDialog()).perform(click())
         waitForIdle()
     }
@@ -354,6 +362,48 @@ class DeviceDetailFlowTest {
             subjectDN = IDEVID_SUBJECT_DN,
             notAfter = notAfter
         )
+    }
+
+    /**
+     * Stores what a completed ceremony leaves behind. One certificate serves as
+     * both of the desktop's, so its key is also the attestation key.
+     */
+    private fun storeEnrollment() {
+        storeIdevid(notAfter = System.currentTimeMillis() + ONE_DAY_MS)
+        EnrolledDeviceRepository(ApplicationProvider.getApplicationContext<Context>()).enroll(
+            EnrolledDevice(
+                deviceId = DEVICE_KEY_HEX,
+                publicKeyHex = DEVICE_KEY_HEX,
+                iakCertificateDER = certificateDer,
+                iakPublicArea = attestationKeyArea(),
+                enrolledInPairing = repository.pairingGeneration(DEVICE_KEY_HEX)!!,
+                idevidCertificateDER = certificateDer,
+                enrolledAt = System.currentTimeMillis(),
+                trustLevel = TRUST_LEVEL
+            )
+        )
+    }
+
+    /** The TPMT_PUBLIC of a restricted P-256 signing key that is the certificate's key. */
+    private fun attestationKeyArea(): ByteArray {
+        val key = CertificateFactory.getInstance("X.509")
+            .generateCertificate(ByteArrayInputStream(certificateDer)).publicKey as ECPublicKey
+        fun u16(value: Int) = ByteBuffer.allocate(2).putShort(value.toShort()).array()
+        fun coordinate(value: BigInteger): ByteArray {
+            val bytes = value.toByteArray().takeLast(32).toByteArray()
+            return u16(32) + ByteArray(32 - bytes.size) + bytes
+        }
+        val attributes = TpmObjectAttributes.FIXED_TPM or TpmObjectAttributes.FIXED_PARENT or
+            TpmObjectAttributes.SENSITIVE_DATA_ORIGIN or TpmObjectAttributes.USER_WITH_AUTH or
+            TpmObjectAttributes.RESTRICTED or TpmObjectAttributes.SIGN_ENCRYPT
+        return u16(TpmAlg.ECC) + u16(TpmAlg.SHA256) +
+            ByteBuffer.allocate(4).putInt(attributes).array() +
+            u16(0) + // no policy
+            u16(TpmAlg.NULL) + // no symmetric algorithm
+            u16(TpmAlg.ECDSA) + u16(TpmAlg.SHA256) +
+            u16(0x0003) + // NIST P-256
+            u16(TpmAlg.NULL) + // no key derivation
+            coordinate(key.w.affineX) + coordinate(key.w.affineY)
     }
 
     private fun storeAttestation() {

@@ -19,12 +19,24 @@ import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattServer
 import android.content.Context
+import android.util.Base64
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.ca.EnrollmentRefusal
+import com.automatethethings.xkey.ca.IssuedCertificate
+import com.automatethethings.xkey.crypto.SoftwareTpm
+import com.automatethethings.xkey.enterprise.appliedPolicy
+import com.automatethethings.xkey.enterprise.noEnterprisePolicy
+import com.automatethethings.xkey.enterprise.policyOf
+import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.MethodNames
+import com.automatethethings.xkey.protocol.RemoteActivateCredentialParams
+import com.automatethethings.xkey.protocol.RemoteActivateCredentialResult
+import com.automatethethings.xkey.protocol.RemoteGetAttestationQuoteParams
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
@@ -35,6 +47,8 @@ import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.testing.ThreadWait
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.truststore.IDevIDVerificationResult
+import com.automatethethings.xkey.truststore.IDevIDVerifier
 import io.mockk.Called
 import io.mockk.coEvery
 import io.mockk.coVerify
@@ -47,15 +61,20 @@ import io.mockk.runs
 import io.mockk.verify
 import java.lang.reflect.InvocationTargetException
 import java.security.SecureRandom
+import java.security.Security
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -80,7 +99,11 @@ import org.junit.Test
  *   the desktop with one refusal row and unpairs it.
  * - `performPostPairingEnrollment` with an xkms server selected and this
  *   phone's authority configured: the desktop is asked nothing and issued
- *   nothing. With this phone selected the same desktop is asked.
+ *   nothing. With this phone selected the same desktop is asked, and issued
+ *   nothing when a server is configured while it answers. Its certificates are
+ *   issued for the number of days in the settings. A desktop whose PCR bank
+ *   the enterprise policy does not allow is asked for no quote and issued
+ *   nothing.
  *
  * Drives the server's private message path by reflection, as
  * [GattServerIdEchoTest] does.
@@ -108,9 +131,11 @@ class GattServerTrustedComputingTest {
     private lateinit var gatt: BluetoothGattServer
     private lateinit var device: BluetoothDevice
     private lateinit var server: GattServer
+    private var addedProvider = false
 
     @Before
     fun setUp() {
+        addedProvider = Security.addProvider(BouncyCastleProvider()) != -1
         NoiseTestKeyStore.install()
         mockkStatic(Log::class)
         every { Log.v(any(), any<String>()) } returns 0
@@ -148,6 +173,7 @@ class GattServerTrustedComputingTest {
             pairedDeviceRepository = repo,
             trustedComputingSettingsRepository = tcSettings
         )
+        server.enterprisePolicy = { noEnterprisePolicy() }
         setField("gattServer", gatt)
         setField("responseCharacteristic", mockk<BluetoothGattCharacteristic>(relaxed = true))
     }
@@ -157,6 +183,7 @@ class GattServerTrustedComputingTest {
         server.destroy()
         awaitScopeFinished(server)
         releaseMocks()
+        if (addedProvider) Security.removeProvider(BouncyCastleProvider.PROVIDER_NAME)
     }
 
     // handlePairingConfirmIfNeeded
@@ -292,6 +319,230 @@ class GattServerTrustedComputingTest {
         } finally {
             enrollment.cancelAndJoin()
         }
+    }
+
+    /** The settings are read again during the ceremony: the server is configured while the desktop answers. */
+    @Test
+    fun withAServerConfiguredDuringTheCeremonyTheDesktopIsIssuedNothing() = runBlocking<Unit> {
+        val ownAuthority = TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE
+        )
+        val settings = AtomicReference(ownAuthority)
+        coEvery { tcSettings.getSettings() } answers { settings.get() }
+        trustEveryEndorsement()
+        val (ca, enrolled) = configureOwnAuthority()
+        val desktop = connect()
+        val keyHex = confirmPairing(desktop)
+        val fragments = captureFragments()
+
+        val enrollment = async(Dispatchers.Default) {
+            runCatching {
+                call("performPostPairingEnrollment", keyHex, NAME, getField<NoiseSession>("noiseSession"))
+            }
+        }
+        val asked = answerUpToTheQuote(desktop, { reassemble(fragments) }) {
+            settings.set(
+                ownAuthority.copy(
+                    caSource = CertificateAuthoritySource.XKMS,
+                    xkmsEndpoint = "https://xkms.example.com"
+                )
+            )
+        }
+
+        val failure = enrollment.await().exceptionOrNull()
+        assertTrue("$failure", failure is XkmsServerConfiguredException)
+        assertEquals("nothing follows the quote request", asked, reassemble(fragments).size)
+        coVerify(exactly = 0) { ca.issueForPublicKey(any(), any(), any(), any()) }
+        verify(exactly = 0) { enrolled.enroll(any()) }
+        assertNull("no certificate is stored for it", repo.getDevice(keyHex)?.idevidCertificateDER)
+    }
+
+    /**
+     * Whether this phone may issue and for how many days come from one reading:
+     * the server configured right after it does not mix its settings into the
+     * certificates, and the desktop is sent none of them.
+     */
+    @Test
+    fun aServerConfiguredRightAfterTheDecidingReadingChangesNoCertificateAndNothingIsSent() = runBlocking<Unit> {
+        val atStart = TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE,
+            tpmCertificateDays = 90
+        )
+        val withServer = atStart.copy(
+            caSource = CertificateAuthoritySource.XKMS,
+            xkmsEndpoint = "https://xkms.example.com",
+            tpmCertificateDays = 30
+        )
+        val settings = AtomicReference(atStart)
+        val quoted = AtomicBoolean(false)
+        coEvery { tcSettings.getSettings() } answers {
+            if (quoted.get()) settings.getAndSet(withServer) else settings.get()
+        }
+        trustEveryEndorsement()
+        val (ca, enrolled) = configureOwnAuthority()
+        val days = CopyOnWriteArrayList<Int>()
+        coEvery { ca.issueForPublicKey(any(), any(), any(), any()) } answers {
+            days += thirdArg<CertificateProfile>().validityDays
+            IssuedCertificate(
+                certificate = byteArrayOf(1),
+                chain = listOf(byteArrayOf(2)),
+                serialNumber = "01",
+                subjectDN = "CN=$NAME",
+                notAfter = Long.MAX_VALUE,
+                fingerprint = "fp"
+            )
+        }
+        val desktop = connect()
+        val keyHex = confirmPairing(desktop)
+        val fragments = captureFragments()
+
+        val enrollment = async(Dispatchers.Default) {
+            runCatching {
+                call("performPostPairingEnrollment", keyHex, NAME, getField<NoiseSession>("noiseSession"))
+            }
+        }
+        val asked = answerUpToTheQuote(desktop, { reassemble(fragments) }) { quoted.set(true) }
+
+        val failure = enrollment.await().exceptionOrNull()
+        assertTrue("$failure", failure is XkmsServerConfiguredException)
+        assertEquals("both are issued as the one reading said", listOf(90, 90), days.toList())
+        assertEquals("nothing follows the quote request", asked, reassemble(fragments).size)
+        verify(exactly = 0) { enrolled.enroll(any()) }
+        assertNull("no certificate is stored for it", repo.getDevice(keyHex)?.idevidCertificateDER)
+    }
+
+    /** The number of days is the one set when the certificates are issued, here changed while the desktop answers. */
+    @Test
+    fun theCertificatesAreIssuedForTheNumberOfDaysInTheSettings() = runBlocking<Unit> {
+        val atStart = TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE,
+            tpmCertificateDays = 90
+        )
+        val settings = AtomicReference(atStart)
+        coEvery { tcSettings.getSettings() } answers { settings.get() }
+        trustEveryEndorsement()
+        val (ca, _) = configureOwnAuthority()
+        val profiles = CopyOnWriteArrayList<CertificateProfile>()
+        coEvery { ca.issueForPublicKey(any(), any(), any(), any()) } answers {
+            profiles += thirdArg<CertificateProfile>()
+            IssuedCertificate(
+                certificate = byteArrayOf(1),
+                chain = listOf(byteArrayOf(2)),
+                serialNumber = "01",
+                subjectDN = "CN=$NAME",
+                notAfter = Long.MAX_VALUE,
+                fingerprint = "fp"
+            )
+        }
+        val desktop = connect()
+        val keyHex = confirmPairing(desktop)
+        val fragments = captureFragments()
+
+        val enrollment = launch(Dispatchers.Default) {
+            call("performPostPairingEnrollment", keyHex, NAME, getField<NoiseSession>("noiseSession"))
+        }
+        try {
+            val asked = answerUpToTheQuote(desktop, { reassemble(fragments) }) {
+                settings.set(atStart.copy(tpmCertificateDays = 30))
+            }
+            ThreadWait.until("the certificates are sent to the desktop") { reassemble(fragments).size > asked }
+        } finally {
+            enrollment.cancelAndJoin()
+        }
+
+        assertEquals(listOf("TcgIAK", "TcgIDevID"), profiles.map { it.javaClass.simpleName })
+        assertEquals(listOf(30, 30), profiles.map { it.validityDays })
+    }
+
+    @Test
+    fun aDesktopWhosePcrBankThePolicyDoesNotAllowIsAskedForNoActivationOrQuoteAndIssuedNothing()= runBlocking<Unit> {
+        coEvery { tcSettings.getSettings() } returns TrustedComputingSettingsData(
+            enabled = true,
+            caSource = CertificateAuthoritySource.THIS_DEVICE
+        )
+        server.enterprisePolicy = { policyOf(appliedPolicy(PhonePolicy(allowedPcrBanks = setOf("sha384")))) }
+        trustEveryEndorsement()
+        val (ca, enrolled) = configureOwnAuthority()
+        val desktop = connect()
+        val keyHex = confirmPairing(desktop)
+        val fragments = captureFragments()
+
+        val enrollment = async(Dispatchers.Default) {
+            runCatching {
+                call("performPostPairingEnrollment", keyHex, NAME, getField<NoiseSession>("noiseSession"))
+            }
+        }
+        val asked = answerUpToTheQuote(
+            desktop, { reassemble(fragments) }, last = MethodNames.REMOTE_GET_TCG_CSR_IDEVID
+        )
+
+        val refused = EnrollmentRefusal.QuoteInvalid("quote bank sha256 is not allowed by the policy (allowed: sha384)")
+        val failure = enrollment.await().exceptionOrNull()
+        assertEquals("$failure", refused, (failure as? EnrollmentRefusedException)?.refusal)
+        assertEquals("neither the activation nor a quote is asked for", asked, reassemble(fragments).size)
+        verify(exactly = 1) { enrolled.recordRefusal(match { it.deviceId == keyHex && it.refusal == refused }) }
+        verify(exactly = 0) { enrolled.enroll(any()) }
+        coVerify(exactly = 0) { ca.issueForPublicKey(any(), any(), any(), any()) }
+        assertNull("no certificate is stored for it", repo.getDevice(keyHex)?.idevidCertificateDER)
+    }
+
+    /** Lets the ceremony take the endorsement certificate of any TPM as a vendor's. */
+    private fun trustEveryEndorsement() {
+        mockkStatic(Base64::class)
+        every { Base64.encodeToString(any(), any()) } answers {
+            java.util.Base64.getEncoder().encodeToString(firstArg())
+        }
+        every { Base64.decode(any<String>(), any()) } answers {
+            java.util.Base64.getDecoder().decode(firstArg<String>())
+        }
+        val verifier = mockk<IDevIDVerifier>()
+        coEvery { verifier.verify(any()) } returns
+            IDevIDVerificationResult.Trusted("external-ca", "CN=Software TPM EK", Long.MAX_VALUE, "ek")
+        setField("idevidVerifier", verifier)
+    }
+
+    /**
+     * Answers the ceremony's requests to [desktop], the encrypted [messages]
+     * sent so far, as one with a TPM does, up to the quote or to the request
+     * [last]; [atQuote] runs before the quote is answered. Returns the number
+     * of requests.
+     */
+    private suspend fun answerUpToTheQuote(
+        desktop: NoiseInitiatorSession,
+        messages: () -> List<ByteArray>,
+        last: String = MethodNames.REMOTE_GET_ATTESTATION_QUOTE,
+        atQuote: () -> Unit = {}
+    ): Int {
+        val tpm = SoftwareTpm()
+        var asked = 0
+        do {
+            ThreadWait.until("request ${asked + 1} reaches the desktop") { messages().size > asked }
+            val request = JSONObject(String(desktop.decrypt(messages()[asked]), Charsets.UTF_8))
+            val method = request.getString("method")
+            asked++
+            if (method == MethodNames.REMOTE_GET_ATTESTATION_QUOTE) atQuote()
+            val reply = JSONObject()
+                .put("jsonrpc", "2.0")
+                .put("id", request.get("id"))
+                .put("result", tpmAnswer(tpm, method, request.getJSONObject("params")))
+            call("handleApplicationMessage", device, desktop.encrypt(reply.toString().toByteArray()))
+        } while (method != last)
+        return asked
+    }
+
+    /** What a desktop with [tpm] answers the ceremony's request [method] with. */
+    private fun tpmAnswer(tpm: SoftwareTpm, method: String, params: JSONObject): JSONObject = when (method) {
+        MethodNames.REMOTE_GET_TCG_CSR_IDEVID -> tpm.enrollmentPackage().toJson()
+        MethodNames.REMOTE_ACTIVATE_CREDENTIAL -> RemoteActivateCredentialParams.fromJson(params).let {
+            RemoteActivateCredentialResult(tpm.activateCredential(it.credentialBlob, it.encryptedSecret)).toJson()
+        }
+        MethodNames.REMOTE_GET_ATTESTATION_QUOTE -> RemoteGetAttestationQuoteParams.fromJson(params).let {
+            tpm.quote(it.nonce, requireNotNull(it.pcrBank), it.pcrIndices).toJson()
+        }
+        else -> error("unexpected request $method")
     }
 
     /** Gives the server this phone's own certificate authority and enrolled-device store. */

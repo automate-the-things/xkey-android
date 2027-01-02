@@ -51,7 +51,9 @@ import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.ContactEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.runEach
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import io.mockk.coEvery
 import io.mockk.every
@@ -111,6 +113,8 @@ abstract class LoadFailureTestBase {
     fun setUpDatabase() {
         previousHandler = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { _, e -> uncaught += e }
+        // The SnackbarManager outlives each test: a message left up by an earlier one would hold back this one's.
+        DesktopKeysTestService.resetSnackbars()
         FakeAndroidKeyStore.install()
         real = Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).allowMainThreadQueries().build()
         val database = mockk<XKeyDatabase>(relaxed = true)
@@ -139,12 +143,22 @@ abstract class LoadFailureTestBase {
 
     @After
     fun tearDownDatabase() {
-        controllers.forEach { if (!it.get().isDestroyed) it.pause().stop().destroy() }
-        XKeyDatabase.closeAndClear()
-        real.close()
-        releaseMocks()
-        FakeAndroidKeyStore.clear()
-        Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+        try {
+            runEach(
+                buildList {
+                    controllers.forEach { screen ->
+                        add { if (!screen.get().isDestroyed) screen.pause().stop().destroy() }
+                    }
+                    controllers.forEach { screen -> add { ScreenWork.awaitEnd(screen.get()) } }
+                }
+            )
+        } finally {
+            XKeyDatabase.closeAndClear()
+            real.close()
+            releaseMocks()
+            FakeAndroidKeyStore.clear()
+            Thread.setDefaultUncaughtExceptionHandler(previousHandler)
+        }
     }
 
     private fun begin(name: String) {

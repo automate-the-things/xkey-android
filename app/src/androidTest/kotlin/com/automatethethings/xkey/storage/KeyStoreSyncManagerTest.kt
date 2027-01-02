@@ -112,6 +112,8 @@ class KeyStoreSyncManagerTest {
                 )
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    // Named, as the app does it: with no size each Keystore picks its own.
+                    .setKeySize(256)
                     .build()
             )
         }.generateKey()

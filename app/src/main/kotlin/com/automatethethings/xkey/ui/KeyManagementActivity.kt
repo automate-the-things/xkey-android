@@ -38,8 +38,6 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.PopupMenu
-import android.widget.Spinner
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -73,6 +71,9 @@ import com.google.android.material.floatingactionbutton.ExtendedFloatingActionBu
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -137,6 +138,7 @@ class KeyManagementActivity : AppCompatActivity() {
     // UI Components
     // -------------------------------------------------------------------------
 
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var recyclerView: RecyclerView
@@ -667,7 +669,12 @@ class KeyManagementActivity : AppCompatActivity() {
                 // Owed material deletes first: a tombstoned key is never rediscovered (#193 r9).
                 com.automatethethings.xkey.storage.replayKeyDeletions(this@KeyManagementActivity, keyPolicyStore)
                 syncManager.syncAll()
+            } catch (e: TimeoutCancellationException) {
+                // A timeout inside the sync is a failed sync, unless the screen is closed.
+                currentCoroutineContext().ensureActive()
+                android.util.Log.w("KeyManagementActivity", "Key sync failed: ${e.javaClass.simpleName}")
             } catch (e: CancellationException) {
+                // Any other cancellation is not a failure: it ends the load.
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("KeyManagementActivity", "Key sync failed: ${e.javaClass.simpleName}")
@@ -703,7 +710,7 @@ class KeyManagementActivity : AppCompatActivity() {
                             findViewById(android.R.id.content),
                             getString(R.string.key_sharing_denial_not_saved),
                             com.google.android.material.snackbar.Snackbar.LENGTH_INDEFINITE,
-                        ).also { it.show() }
+                        ).also { messages.show(it) }
                     }
                 } finally {
                     shown?.dismiss()
@@ -1030,11 +1037,13 @@ class KeyManagementActivity : AppCompatActivity() {
             })
         }.filter { it.algorithms.isNotEmpty() }
         if (purposes.isEmpty()) {
-            Snackbar.make(rootLayout, "Your organisation's policy allows no key algorithm here", Snackbar.LENGTH_LONG).show()
+            messages.show(
+                Snackbar.make(rootLayout, "Your organisation's policy allows no key algorithm here", Snackbar.LENGTH_LONG)
+            )
             return
         }
 
-        val purposeSpinner = Spinner(this)
+        val purposeSpinner = CountedSpinner(this)
         val purposeAdapter = ArrayAdapter(
             this,
             android.R.layout.simple_spinner_item,
@@ -1056,7 +1065,7 @@ class KeyManagementActivity : AppCompatActivity() {
         }
         dialogLayout.addView(algorithmLabel)
 
-        val algorithmSpinner = Spinner(this)
+        val algorithmSpinner = CountedSpinner(this)
         dialogLayout.addView(algorithmSpinner)
 
         // ML-DSA only: hardware is listed only for the sets the device makes there.
@@ -1072,7 +1081,7 @@ class KeyManagementActivity : AppCompatActivity() {
             visibility = View.GONE
         }
         dialogLayout.addView(storageLabel)
-        val storageSpinner = Spinner(this).apply { visibility = View.GONE }
+        val storageSpinner = CountedSpinner(this).apply { visibility = View.GONE }
         dialogLayout.addView(storageSpinner)
         var storageOptions: List<PqcBacking> = emptyList()
 
@@ -1267,12 +1276,14 @@ class KeyManagementActivity : AppCompatActivity() {
                         }
                     )
                 }
-                Snackbar.make(rootLayout, getString(R.string.key_create_success), Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(rootLayout, getString(R.string.key_create_success), Snackbar.LENGTH_SHORT))
             } catch (e: com.automatethethings.xkey.enterprise.PolicyLockedException) {
-                Snackbar.make(rootLayout, e.message ?: getString(R.string.key_create_error), Snackbar.LENGTH_LONG).show()
+                messages.show(
+                    Snackbar.make(rootLayout, e.message ?: getString(R.string.key_create_error), Snackbar.LENGTH_LONG)
+                )
             } catch (e: Exception) {
                 android.util.Log.e("KeyManagement", "Key creation failed", e)
-                Snackbar.make(rootLayout, getString(R.string.key_create_error), Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(rootLayout, getString(R.string.key_create_error), Snackbar.LENGTH_SHORT))
             }
         }
     }
@@ -1337,7 +1348,7 @@ class KeyManagementActivity : AppCompatActivity() {
             val outcome = deleteUserKey(key, keyPolicyStore,
                 com.automatethethings.xkey.storage.keyMaterialDeleter(this@KeyManagementActivity, row = key))
             val shown = outcome.refusal ?: R.string.key_deleted
-            Snackbar.make(rootLayout, getString(shown), Snackbar.LENGTH_SHORT).show()
+            messages.show(Snackbar.make(rootLayout, getString(shown), Snackbar.LENGTH_SHORT))
         }
     }
 
@@ -1345,7 +1356,7 @@ class KeyManagementActivity : AppCompatActivity() {
      * Shows context menu for a key.
      */
     private fun showKeyContextMenu(key: KeyEntity, anchorView: View) {
-        PopupMenu(this, anchorView, Gravity.END).apply {
+        CountedPopups.menu(this, anchorView, Gravity.END).apply {
             if (!key.isSystemKey) {
                 menu.add(Menu.NONE, MENU_SHARE_SETTINGS, 0, R.string.key_menu_share_settings)
             }
@@ -1398,7 +1409,7 @@ class KeyManagementActivity : AppCompatActivity() {
     private fun exportPublicKey(key: KeyEntity) {
         val publicKeyDer = key.publicKeyDer
         if (publicKeyDer == null) {
-            Snackbar.make(rootLayout, getString(R.string.key_public_key_unavailable), Snackbar.LENGTH_SHORT).show()
+            messages.show(Snackbar.make(rootLayout, getString(R.string.key_public_key_unavailable), Snackbar.LENGTH_SHORT))
             return
         }
 
@@ -1414,7 +1425,7 @@ class KeyManagementActivity : AppCompatActivity() {
 
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText("Public Key", pemKey))
-        Snackbar.make(rootLayout, getString(R.string.key_public_key_copied), Snackbar.LENGTH_SHORT).show()
+        messages.show(Snackbar.make(rootLayout, getString(R.string.key_public_key_copied), Snackbar.LENGTH_SHORT))
     }
 
     // -------------------------------------------------------------------------

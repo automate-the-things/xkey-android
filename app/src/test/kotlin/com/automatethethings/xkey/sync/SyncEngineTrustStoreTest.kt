@@ -17,6 +17,8 @@ package com.automatethethings.xkey.sync
 import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.crypto.SyncCodec
+import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.truststore.TestCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
 import com.automatethethings.xkey.truststore.TrustedCA
 import io.mockk.coEvery
@@ -26,15 +28,18 @@ import io.mockk.mockk
 import io.mockk.mockkConstructor
 import io.mockk.mockkStatic
 import io.mockk.slot
-import com.automatethethings.xkey.testing.releaseMocks
+import io.mockk.unmockkConstructor
+import java.io.File
+import java.io.IOException
 import kotlinx.coroutines.test.runTest
 import org.json.JSONArray
 import org.json.JSONObject
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 
 /**
  * Unit tests for the trust-store half of [SyncEngine].
@@ -49,6 +54,12 @@ import org.junit.Test
  */
 class SyncEngineTrustStoreTest {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
     private lateinit var engine: SyncEngine
 
     private val warnings = mutableListOf<String>()
@@ -58,7 +69,47 @@ class SyncEngineTrustStoreTest {
         mockkConstructor(TrustStoreRepository::class)
         mockkStatic(Log::class)
         every { Log.w(any<String>(), capture(warnings)) } returns 0
+        coEvery { anyConstructed<TrustStoreRepository>().repairDamagedMetadata() } returns Unit
         engine = SyncEngine(mockk<Context>())
+    }
+
+    @Test
+    fun `mergeCertificates repairs damaged metadata when every certificate is on disk`() = runTest {
+        unmockkConstructor(TrustStoreRepository::class)
+        val storeDir = tempFolder.newFolder("trust_store")
+        val context = mockk<Context>()
+        every { context.getDir("trust_store", Context.MODE_PRIVATE) } returns storeDir
+        val repository = TrustStoreRepository(context)
+        val pems = listOf(TestCertificates.LEAF_A_PEM, TestCertificates.LEAF_B_PEM)
+        pems.forEach { repository.importCertificate(TestCertificates.der(it)) }
+        val metadata = File(storeDir, "metadata.json")
+        metadata.writeText("damaged")
+
+        val items = pems.map { syncCertificate(TestCertificates.fingerprint(it), pem = it) }
+        val counts = SyncEngine(context).mergeCertificates(incoming(*items.toTypedArray()))
+
+        assertEquals(SyncEngine.CertCounts(added = 0, skipped = 2), counts)
+        assertEquals(
+            pems.map { TestCertificates.fingerprint(it) }.toSet(),
+            repository.getAllCertificates().map { it.fingerprint }.toSet()
+        )
+        assertEquals("damaged", File(storeDir, "metadata.json.damaged-1").readText())
+    }
+
+    @Test
+    fun `mergeCertificates goes on and logs when the metadata cannot be repaired`() = runTest {
+        coEvery { anyConstructed<TrustStoreRepository>().repairDamagedMetadata() } throws IOException("disk full")
+        coEvery { anyConstructed<TrustStoreRepository>().hasCertificate(any()) } returns false
+        coEvery { anyConstructed<TrustStoreRepository>().importSyncedCertificate(any(), any()) } returns
+            trustedCA("aa11")
+
+        val counts = engine.mergeCertificates(incoming(syncCertificate("aa11")))
+
+        assertEquals(SyncEngine.CertCounts(added = 1, skipped = 0), counts)
+        assertEquals(
+            listOf("The trust store metadata could not be repaired: IOException: disk full"),
+            warnings
+        )
     }
 
     @Test
@@ -69,11 +120,6 @@ class SyncEngineTrustStoreTest {
 
         assertEquals(1, warnings.size)
         assertTrue(warnings.none { it.contains("secretbody") })
-    }
-
-    @After
-    fun tearDown() {
-        releaseMocks()
     }
 
     private fun trustedCA(fingerprint: String, source: String = "manual") = TrustedCA(

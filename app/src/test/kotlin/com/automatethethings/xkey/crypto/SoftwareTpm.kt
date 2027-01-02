@@ -16,8 +16,15 @@ package com.automatethethings.xkey.crypto
 
 import com.automatethethings.xkey.protocol.RemoteGetAttestationQuoteResult
 import com.automatethethings.xkey.protocol.RemoteGetTCGCSRIDevIDResult
+import org.bouncycastle.asn1.ASN1ObjectIdentifier
 import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x500.X500NameBuilder
+import org.bouncycastle.asn1.x500.style.BCStyle
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.math.BigInteger
@@ -66,6 +73,15 @@ import javax.crypto.spec.SecretKeySpec
  * the quote) use the largest salt the IAK's modulus allows instead of the
  * digest length, as some TPMs do; that is valid too.
  *
+ * The EK certificate names the vendor [ekVendor] in its subjectAltName, as
+ * TPM vendors do, and the key that signed it in an authority key identifier.
+ * With [ekVendor] null or [ekKeyIdentifier] false it lacks the one or the
+ * other, and [ekSerial] gives it a serial number of the test's choice.
+ *
+ * The IAK names itself with the hash [iakNameAlg], and the quotes cover that
+ * hash's PCR bank. The IAK signs with SHA-256 whatever that hash is, so the
+ * digest over the PCR values inside a quote is always SHA-256.
+ *
  * Each other knob makes the device misbehave in one way the ceremony must refuse:
  * - [wrongActivationSecret]: activation answers with a secret it never recovered.
  * - [quoteNonceOverride]: the quote echoes this nonce instead of the one it was sent.
@@ -87,7 +103,11 @@ class SoftwareTpm(
     val iakAreaDiffers: Boolean = false,
     val idevidAreaDiffers: Boolean = false,
     val tpmtSignatures: Boolean = false,
-    val pssMaxSalt: Boolean = false
+    val pssMaxSalt: Boolean = false,
+    val ekVendor: String? = "id:49465800",
+    val ekKeyIdentifier: Boolean = true,
+    val ekSerial: BigInteger? = null,
+    val iakNameAlg: Int = TpmAlg.SHA256
 ) {
     /** An RSA-PSS signature by [signer] over [data], with the salt [pssMaxSalt] picks. */
     private fun pss(signer: PrivateKey, data: ByteArray): ByteArray =
@@ -119,11 +139,24 @@ class SoftwareTpm(
             TpmTestStructures.generateRsaKeyPair(ekRsaBits)
         }
     val ekCertificate: X509Certificate =
-        certificate("CN=Software TPM Vendor Root", "CN=Software TPM EK", ekKeys.public, rootKeys.private)
+        certificate(
+            "CN=Software TPM Vendor Root", "CN=Software TPM EK", ekKeys.public, rootKeys.private, ekSerial
+        ) {
+            if (ekVendor != null) {
+                val vendor = X500NameBuilder(BCStyle.INSTANCE).addRDN(TPM_MANUFACTURER, ekVendor).build()
+                addExtension(Extension.subjectAlternativeName, false, GeneralNames(GeneralName(vendor)))
+            }
+            if (ekKeyIdentifier) {
+                addExtension(
+                    Extension.authorityKeyIdentifier, false,
+                    JcaX509ExtensionUtils().createAuthorityKeyIdentifier(rootKeys.public)
+                )
+            }
+        }
 
     val iakKeys: KeyPair = TpmTestStructures.generateRsaKeyPair()
     val iakPublicArea: ByteArray = TpmTestStructures.rsaPublicArea(
-        iakKeys.public as RSAPublicKey, TpmTestStructures.IAK_ATTRIBUTES, scheme = TpmAlg.RSAPSS
+        iakKeys.public as RSAPublicKey, TpmTestStructures.IAK_ATTRIBUTES, nameAlg = iakNameAlg, scheme = TpmAlg.RSAPSS
     )
     val iak: TpmPublicArea = TpmPublicArea.parse(iakPublicArea)
 
@@ -132,15 +165,25 @@ class SoftwareTpm(
         certificate("CN=Software Phone CA", "CN=Software TPM IAK", iakKeys.public, rootKeys.private)
     }
 
+    /** Another certificate for the same IAK, as a second ceremony issues. */
+    val renewedIakCertificate: X509Certificate by lazy {
+        certificate("CN=Software Phone CA", "CN=Software TPM IAK 2", iakKeys.public, rootKeys.private)
+    }
+
     val idevidKeys: KeyPair = TpmTestStructures.generateRsaKeyPair()
     val idevidPublicArea: ByteArray = TpmTestStructures.rsaPublicArea(
         idevidKeys.public as RSAPublicKey, TpmTestStructures.IDEVID_ATTRIBUTES, scheme = TpmAlg.RSASSA
     )
     val idevid: TpmPublicArea = TpmPublicArea.parse(idevidPublicArea)
 
-    /** PCRs 0 to 23 of the SHA-256 bank. */
+    /** A certificate for the IDevID, as a phone issues at the end of a ceremony. */
+    val idevidCertificate: X509Certificate by lazy {
+        certificate("CN=Software Phone CA", "CN=Software TPM IDevID", idevidKeys.public, rootKeys.private)
+    }
+
+    /** PCRs 0 to 23 of the bank of [iakNameAlg], the only bank this TPM has. */
     val pcrs: Map<Int, ByteArray> = (0..23).associateWith {
-        MessageDigest.getInstance("SHA-256").digest("pcr-$it".toByteArray())
+        MessageDigest.getInstance(TpmAlg.digestName(iakNameAlg)!!).digest("pcr-$it".toByteArray())
     }
 
     /** The methods asked of this TPM, in order. */
@@ -148,7 +191,7 @@ class SoftwareTpm(
 
     /** The TPM2_Certify of the IDevID by the IAK, as it sits in the CSR. */
     fun certify(): Pair<ByteArray, ByteArray> {
-        val info = TpmTestStructures.certifyAttest(iak.name(), idevid.name())
+        val info = TpmTestStructures.certifyAttest(TpmTestStructures.qualifiedName(iak), idevid.name())
         val signer = if (certifiedByStranger) {
             TpmTestStructures.generateRsaKeyPair().private
         } else {
@@ -202,12 +245,13 @@ class SoftwareTpm(
     /** TPM2_Quote over [indices] of [bank], signed by the IAK. */
     fun quote(nonce: ByteArray, bank: String, indices: List<Int>): RemoteGetAttestationQuoteResult {
         calls += "getAttestationQuote"
-        require(bank == "sha256") { "the software TPM has only the sha256 bank, not $bank" }
+        val ownBank = TpmAlg.bankName(iakNameAlg)
+        require(bank == ownBank) { "this software TPM has only the $ownBank bank, not $bank" }
         val quoted = indices.associateWith { pcrs.getValue(it) }
         val attest = TpmTestStructures.quoteAttest(
-            qualifiedSigner = iak.name(),
+            qualifiedSigner = TpmTestStructures.qualifiedName(iak),
             extraData = nonce,
-            bank = TpmAlg.SHA256,
+            bank = iakNameAlg,
             pcrIndices = indices.toSet(),
             pcrDigest = TpmTestStructures.pcrDigest(TpmAlg.SHA256, quoted)
         )
@@ -226,6 +270,9 @@ class SoftwareTpm(
     }
 
     companion object {
+        /** tcg-at-tpmManufacturer. */
+        private val TPM_MANUFACTURER = ASN1ObjectIdentifier("2.23.133.2.1")
+
         /**
          * RSA-OAEP decryption of a TPM seed under [label], as the EK does it,
          * with [nameAlg] as the OAEP and MGF1 hash.
@@ -372,17 +419,19 @@ class SoftwareTpm(
             issuer: String,
             subject: String,
             publicKey: PublicKey,
-            signer: PrivateKey
+            signer: PrivateKey,
+            serial: BigInteger? = null,
+            extensions: JcaX509v3CertificateBuilder.() -> Unit = {}
         ): X509Certificate {
             val now = System.currentTimeMillis()
             val builder = JcaX509v3CertificateBuilder(
                 X500Name(issuer),
-                BigInteger.valueOf(now),
+                serial ?: BigInteger.valueOf(now),
                 Date(now - 60_000),
                 Date(now + 86_400_000),
                 X500Name(subject),
                 publicKey
-            )
+            ).apply(extensions)
             val contentSigner = JcaContentSignerBuilder("SHA256withRSA").build(signer)
             return JcaX509CertificateConverter().getCertificate(builder.build(contentSigner))
         }

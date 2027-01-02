@@ -45,6 +45,7 @@ import androidx.core.widget.NestedScrollView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.automatethethings.xkey.util.toLowerHex
 import com.google.android.material.appbar.AppBarLayout
 import com.google.android.material.appbar.CollapsingToolbarLayout
 import com.google.android.material.bottomsheet.BottomSheetDialog
@@ -52,6 +53,9 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.snackbar.Snackbar
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.ca.commonNameOf
+import com.automatethethings.xkey.crypto.KeyInfoUnavailableException
+import com.automatethethings.xkey.crypto.KeySecurityLevel
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.orRefuse
@@ -60,6 +64,7 @@ import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -70,6 +75,38 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+
+/**
+ * Whether the key screen shows the "TEE" indicator for [key]: a key made on
+ * the phone, outside StrongBox, whose material the app does not hold itself.
+ * An exportable key is always a software key, also in a row stored as "local"
+ * for a paired computer. [heldInSoftware] says it of the others, whose row
+ * does not ([isHeldInSoftware]).
+ */
+internal fun showsTeeIndicator(key: KeyEntity, heldInSoftware: Boolean): Boolean =
+    !key.strongBoxBacked && key.source == "local" && !key.exportable && !heldInSoftware
+
+/**
+ * Whether [key], made on the phone, is a software key such as an ML-DSA key
+ * kept in app storage. Reads the key stores, so never on the main thread.
+ * False when only the level of a Keystore key is unknown or no key is found;
+ * true when a store cannot be read, as nothing then shows where the key is,
+ * whatever exception the store fails with.
+ */
+internal fun KeystoreManager.isHeldInSoftware(key: KeyEntity): Boolean {
+    // A passkey lives in the Keystore only; a general key may share its id.
+    if (key.source != "local" || key.keyType == "fido2") return false
+    return try {
+        generalKeySecurityLevel(key.keyId) == KeySecurityLevel.SOFTWARE
+    } catch (e: KeyInfoUnavailableException) {
+        false
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logUnread("KeyDetailActivity", e)
+        true
+    }
+}
 
 /**
  * Premium key details activity with elegant, professional UI design.
@@ -125,6 +162,7 @@ class KeyDetailActivity : AppCompatActivity() {
     }
     private val keystoreManager by lazy { KeystoreManager(this) }
 
+    private val messages = HeldMessages()
     private lateinit var coordinatorLayout: CoordinatorLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var heroIconContainer: LinearLayout
@@ -169,9 +207,14 @@ class KeyDetailActivity : AppCompatActivity() {
                         finish()
                         return@collectLatest
                     }
+                    // A key store that does not open counts the key as held in software,
+                    // so the screen shows no "TEE".
+                    val heldInSoftware = withContext(Dispatchers.IO) {
+                        readStoredData("KeyDetailActivity", { keystoreManager }) { null }?.isHeldInSoftware(key) ?: true
+                    }
                     updateHeroSection(key)
                     contentLayout.removeAllViews()
-                    displayKeyDetails(key)
+                    displayKeyDetails(key, heldInSoftware)
                     if (!rendered) {
                         rendered = true
                         animateContentIn()
@@ -427,9 +470,9 @@ class KeyDetailActivity : AppCompatActivity() {
     /**
      * Populates the content area with premium info cards.
      */
-    private fun displayKeyDetails(key: KeyEntity) {
+    private fun displayKeyDetails(key: KeyEntity, heldInSoftware: Boolean) {
         buildGeneralInfoCard(key)
-        buildSecurityPropertiesCard(key)
+        buildSecurityPropertiesCard(key, heldInSoftware)
         buildUsageStatsCard(key)
 
         if (key.keyType == "fido2") {
@@ -471,7 +514,7 @@ class KeyDetailActivity : AppCompatActivity() {
     /**
      * Builds the Security Properties card with visual indicators.
      */
-    private fun buildSecurityPropertiesCard(key: KeyEntity) {
+    private fun buildSecurityPropertiesCard(key: KeyEntity, heldInSoftware: Boolean) {
         val card = createPremiumCard(
             title = getString(R.string.key_section_security),
             icon = "\uD83D\uDEE1\uFE0F"
@@ -501,7 +544,7 @@ class KeyDetailActivity : AppCompatActivity() {
         }
 
         // Hardware-backed indicator
-        if (!key.strongBoxBacked && key.source == "local") {
+        if (showsTeeIndicator(key, heldInSoftware)) {
             addSecurityIndicator(indicatorsRow, "\uD83D\uDD12", "TEE", semanticColor(R.color.security_info))
         }
 
@@ -1444,7 +1487,7 @@ class KeyDetailActivity : AppCompatActivity() {
                 else -> "Intermediate #$index"
             }
             addPremiumDetailRow(layout, certLabel, cert.subjectX500Principal.name.let { dn ->
-                Regex("CN=([^,]+)").find(dn)?.groupValues?.getOrNull(1) ?: dn
+                commonNameOf(dn) ?: dn
             })
             addPremiumDetailRow(layout, "  Valid", "${dateFormat.format(cert.notBefore)} - ${dateFormat.format(cert.notAfter)}")
         }
@@ -1879,7 +1922,7 @@ class KeyDetailActivity : AppCompatActivity() {
                                 val tagEnd = pos + 3
                                 val contentOffset = tagEnd + derLengthFieldSize(data, tagEnd)
                                 val appIdBytes = derReadOctetString(data, contentOffset)
-                                attestationApplicationId = appIdBytes?.joinToString("") { "%02x".format(it) }
+                                attestationApplicationId = appIdBytes?.toLowerHex()
                             }
                             // Tag [718] = BF 85 4E - vendorPatchLevel
                             secondByte == 0x85 && thirdByte == 0x4E -> {
@@ -2044,12 +2087,12 @@ class KeyDetailActivity : AppCompatActivity() {
                 }
             }
             if (pem == null) {
-                refused?.let { Snackbar.make(coordinatorLayout, getString(it), Snackbar.LENGTH_SHORT).show() }
+                refused?.let { messages.show(Snackbar.make(coordinatorLayout, getString(it), Snackbar.LENGTH_SHORT)) }
                 return@launch
             }
             val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             clipboard.setPrimaryClip(ClipData.newPlainText("Public Key", pem))
-            Snackbar.make(coordinatorLayout, getString(R.string.key_public_key_copied), Snackbar.LENGTH_SHORT).show()
+            messages.show(Snackbar.make(coordinatorLayout, getString(R.string.key_public_key_copied), Snackbar.LENGTH_SHORT))
         }
     }
 
@@ -2058,13 +2101,19 @@ class KeyDetailActivity : AppCompatActivity() {
      */
     private fun deleteKey(key: KeyEntity) {
         lifecycleScope.launch {
+            // It needs the key store, which may not open: then nothing is deleted.
+            val store = readStoredData("KeyDetailActivity", { keyPolicyStore }) { null }
+            if (store == null) {
+                messages.show(Snackbar.make(coordinatorLayout, getString(R.string.key_delete_failed), Snackbar.LENGTH_LONG))
+                return@launch
+            }
             // With its policy row and grant rows, in one transaction (#193);
             // the material only once the rows of this key row are deleted,
             // in the store's serialisation of its material (#193 r8).
-            val outcome = deleteUserKey(key, keyPolicyStore,
+            val outcome = deleteUserKey(key, store,
                 com.automatethethings.xkey.storage.keyMaterialDeleter(this@KeyDetailActivity, row = key))
             outcome.refusal?.let { refusal ->
-                Snackbar.make(coordinatorLayout, getString(refusal), Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(coordinatorLayout, getString(refusal), Snackbar.LENGTH_LONG))
                 return@launch
             }
             finish()

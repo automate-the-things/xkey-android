@@ -17,6 +17,7 @@ package com.automatethethings.xkey.ble
 import com.automatethethings.xkey.ca.EnrolledDevice
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
 import com.automatethethings.xkey.crypto.SoftwareTpm
+import com.automatethethings.xkey.crypto.TpmAlg
 import com.automatethethings.xkey.protocol.RemoteGetAttestationQuoteResult
 import com.automatethethings.xkey.settings.InMemorySharedPreferences
 import com.automatethethings.xkey.settings.PairedDeviceData
@@ -47,20 +48,35 @@ class EnrolledDesktop(
 
     val record: EnrolledDevice get() = enrolled.getDeviceByPublicKey(peer)!!
 
-    /** Stores the record of a ceremony in the current pairing, after [change]. */
-    fun enroll(change: (EnrolledDevice) -> EnrolledDevice = { it }) = enrolled.enroll(
-        change(
+    /**
+     * Stores what a ceremony in the current pairing leaves: its record, after
+     * [change], and that record's IDevID certificate with the paired desktop.
+     */
+    fun enroll(change: (EnrolledDevice) -> EnrolledDevice = { it }) {
+        val record = change(
             EnrolledDevice(
                 deviceId = peer,
                 publicKeyHex = peer,
                 iakCertificateDER = tpm.iakCertificate.encoded,
                 iakPublicArea = tpm.iakPublicArea,
                 enrolledInPairing = pairing,
+                idevidCertificateDER = tpm.idevidCertificate.encoded,
                 enrolledAt = ENROLLED_AT,
                 trustLevel = "full-attestation"
             )
         )
-    )
+        enrolled.enroll(record)
+        record.idevidCertificateDER?.let {
+            paired.updateDeviceIDevID(
+                publicKeyHex = peer,
+                certificateDER = it,
+                certificateChain = null,
+                trustLevel = record.trustLevel,
+                subjectDN = tpm.idevidCertificate.subjectX500Principal.name,
+                notAfter = tpm.idevidCertificate.notAfter.time
+            )
+        }
+    }
 
     /** Records a check made at [at], as an earlier verified quote leaves it. */
     fun recordCheck(at: Long = EARLIER_CHECK) {
@@ -96,6 +112,16 @@ class EnrolledDesktop(
         /** Generating a TPM's keys takes seconds, and a quote changes nothing in it. */
         val sharedTpm: SoftwareTpm by lazy { SoftwareTpm() }
         val otherTpm: SoftwareTpm by lazy { SoftwareTpm() }
+
+        private val tpmsByBank: Map<String, Lazy<SoftwareTpm>> = mapOf(
+            "sha1" to lazy { SoftwareTpm(iakNameAlg = TpmAlg.SHA1) },
+            "sha256" to lazy { sharedTpm },
+            "sha384" to lazy { SoftwareTpm(iakNameAlg = TpmAlg.SHA384) },
+            "sha512" to lazy { SoftwareTpm(iakNameAlg = TpmAlg.SHA512) }
+        )
+
+        /** The one TPM of the tests whose attestation key quotes the PCR bank [bank]. */
+        fun tpmQuoting(bank: String): SoftwareTpm = tpmsByBank.getValue(bank).value
 
         /** [bytes] with its last byte changed. */
         fun altered(bytes: ByteArray): ByteArray =

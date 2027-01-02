@@ -71,6 +71,7 @@ class KeystoreManagerAliasTest {
     private val credentialIds = mutableListOf<String>()
     private val generalKeyIds = mutableListOf<String>()
     private val rawAliases = mutableListOf<String>()
+    private val attestationKeyIds = mutableListOf<String>()
 
     @Before
     fun setUp() {
@@ -101,15 +102,18 @@ class KeystoreManagerAliasTest {
             generalKeyIds.forEach { editor.remove("xkey_key_$it") }
             editor.apply()
         }
-        // Attestation uses a throwaway alias; make sure none outlives the suite.
+        // Attestation uses a throwaway alias made of the key id it was asked for
+        // and a number; make sure none of this test's outlives the suite.
         runCatching {
+            val own = attestationKeyIds.map { "xkey_attest_${it}_" }
             keyStore.aliases().toList()
-                .filter { it.startsWith("xkey_attest_") }
+                .filter { alias -> own.any { alias.startsWith(it) } }
                 .forEach { keyStore.deleteEntry(it) }
         }
         credentialIds.clear()
         generalKeyIds.clear()
         rawAliases.clear()
+        attestationKeyIds.clear()
     }
 
     private fun newCredentialId(label: String): String =
@@ -435,7 +439,7 @@ class KeystoreManagerAliasTest {
 
     @Test
     fun attestsWithACallerSuppliedChallengeAndLeavesNoKeyBehind() {
-        val keyId = "attest-${System.nanoTime()}"
+        val keyId = "attest-${System.nanoTime()}".also { attestationKeyIds.add(it) }
         val challenge = ByteArray(32) { it.toByte() }
 
         val chain = keystoreManager.getKeyAttestationWithChallenge(keyId, challenge)
@@ -462,7 +466,7 @@ class KeystoreManagerAliasTest {
         assertEquals(level == KeySecurityLevel.STRONGBOX, keystoreManager.isKeyStrongBoxBacked(credentialId, UserKeyKind.CREDENTIAL))
         if (!keystoreManager.isStrongBoxAvailable()) {
             assertFalse(keystoreManager.isKeyStrongBoxBacked(credentialId, UserKeyKind.CREDENTIAL))
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        } else {
             val inStrongBox = keyInfoOf("xkey_credential_$credentialId").securityLevel ==
                 KeyProperties.SECURITY_LEVEL_STRONGBOX
             assertEquals(inStrongBox, keystoreManager.isKeyStrongBoxBacked(credentialId, UserKeyKind.CREDENTIAL))
@@ -494,9 +498,7 @@ class KeystoreManagerAliasTest {
         assertNotNull(level)
         assertFalse(level == KeySecurityLevel.STRONGBOX)
         assertFalse(keystoreManager.isKeyStrongBoxBacked(credentialId, UserKeyKind.CREDENTIAL))
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
-            keyInfoOf(alias).securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT
-        ) {
+        if (keyInfoOf(alias).securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT) {
             assertEquals(KeySecurityLevel.TEE, level)
         }
     }

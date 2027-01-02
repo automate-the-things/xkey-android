@@ -17,6 +17,7 @@ package com.automatethethings.xkey.settings
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.automatethethings.xkey.audit.NoAuditEntries
 import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
 import kotlinx.coroutines.runBlocking
@@ -25,6 +26,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -37,32 +39,29 @@ import org.junit.runner.RunWith
  * servers from this flow, so the defaults and the round trip are what the rest
  * of the transport stack rests on.
  *
- * The store is shared with the app -- `TcpHsmSettingEnabler` in the e2e suite
- * writes to it -- so the device's own values are snapshotted and restored.
+ * The settings are kept in a file of this run ([RunPreferences]), so the switches
+ * of the app are never touched.
  */
 @RunWith(AndroidJUnit4::class)
 class UsbHsmSettingsRepositoryTest {
 
+    /** The changes are made in the store of the test, so the log of the app says nothing of them. */
+    @get:Rule
+    val noAuditEntries = NoAuditEntries()
+
     private lateinit var repository: UsbHsmSettingsRepository
-    private lateinit var snapshot: UsbHsmSettingsData
+    private lateinit var preferences: RunPreferences
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = UsbHsmSettingsRepository(context)
-        runBlocking {
-            snapshot = repository.getSettings()
-            PreferenceStoreProbe.clear(repository)
-        }
+        preferences = RunPreferences(context.cacheDir, "UsbHsmSettingsRepositoryTest")
+        repository = UsbHsmSettingsRepository(preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            PreferenceStoreProbe.clear(repository)
-            repository.setNativeUsbEnabled(snapshot.nativeUsbEnabled)
-            repository.setTcpHsmEnabled(snapshot.tcpHsmEnabled)
-        }
+        preferences.close()
     }
 
     @Test
@@ -110,7 +109,7 @@ class UsbHsmSettingsRepositoryTest {
     fun aSecondInstanceSeesTheSamePersistedValue() = runBlocking {
         repository.setNativeUsbEnabled(true)
 
-        val other = UsbHsmSettingsRepository(ApplicationProvider.getApplicationContext<Context>())
+        val other = UsbHsmSettingsRepository(preferences.reopen())
 
         assertTrue(other.getSettings().nativeUsbEnabled)
     }

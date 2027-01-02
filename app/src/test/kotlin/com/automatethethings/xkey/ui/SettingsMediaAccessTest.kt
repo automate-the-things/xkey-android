@@ -35,6 +35,7 @@ import com.automatethethings.xkey.media.MediaSigningService
 import com.automatethethings.xkey.settings.MediaSigningSettingsData
 import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.testing.ScreenWork
 import com.google.android.material.materialswitch.MaterialSwitch
 import java.text.DateFormat
 import java.util.Date
@@ -95,10 +96,14 @@ class SettingsMediaAccessTest {
 
     @After
     fun tearDown() {
-        controller?.let { runCatching { it.pause().stop().destroy() } }
-        store(MediaSigningSettingsData(autoSignEnabled = false))
-        XKeyDatabase.closeAndClear()
-        FakeAndroidKeyStore.clear()
+        try {
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            controller?.let { ScreenWork.awaitEnd(it.get()) }
+            store(MediaSigningSettingsData(autoSignEnabled = false))
+        } finally {
+            XKeyDatabase.closeAndClear()
+            FakeAndroidKeyStore.clear()
+        }
     }
 
     // --- the permissions ---------------------------------------------------

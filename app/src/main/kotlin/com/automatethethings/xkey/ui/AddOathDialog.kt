@@ -336,7 +336,7 @@ object AddOathDialog {
             )
         }
 
-        val autoComplete = AutoCompleteTextView(context).apply {
+        val autoComplete = CountedDropDownField(context).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT

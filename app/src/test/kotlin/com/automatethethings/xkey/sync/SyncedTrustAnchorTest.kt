@@ -124,9 +124,16 @@ class SyncedTrustAnchorTest {
 
     @Test
     fun `a synced CA beside a phone-added anchor still does not anchor its own leaf`() = runTest {
-        repository().importCertificate(TestCertificates.der(TestCertificates.LEAF_B_PEM))
+        repository().importInternalCACertificate(
+            TestCertificates.cert(TestCertificates.ROOT_CA_B_ANDROID_PEM),
+            "root B"
+        )
         engine.mergeCertificates(incoming(synced(TestCertificates.INTERMEDIATE_A_PEM)))
 
+        val leafOfAnchor = repository().verifyIDevIDChain(
+            listOf(TestCertificates.der(TestCertificates.LEAF_B_PEM))
+        )
+        assertTrue("the certificate on the phone anchors, got $leafOfAnchor", leafOfAnchor is VerificationResult.Valid)
         assertFalse(verifyLeaf() is VerificationResult.Valid)
     }
 

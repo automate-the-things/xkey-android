@@ -513,7 +513,7 @@ class FileOperationActivity : AppCompatActivity() {
         }
         cardContent.addView(keySelectorLabel)
 
-        keySpinner = Spinner(this).apply {
+        keySpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -569,7 +569,7 @@ class FileOperationActivity : AppCompatActivity() {
         }
         cardContent.addView(recipientSelectorLabel)
 
-        recipientSpinner = Spinner(this).apply {
+        recipientSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1024,18 +1024,21 @@ class FileOperationActivity : AppCompatActivity() {
 
                 if (MediaHasher.isJpegUri(contentResolver, uri)) {
                     // Copy to a staging file, write EXIF, then copy back. The JPEG
-                    // type makes it a .jpg, so the EXIF write lands in it.
-                    val tempFile = staging.stage(fileName, MediaHasher.JPEG_MIME_TYPE) { staged ->
-                        contentResolver.openInputStream(uri)?.use { input ->
-                            FileOutputStream(staged).use { output ->
-                                input.copyTo(output)
-                            }
-                        } ?: throw IllegalStateException("Cannot open input file")
-                        XmpMetadataHelper.writeSignature(staged.absolutePath, cad)
-                    }
+                    // type makes it a .jpg, so the EXIF write lands in it. The lock
+                    // keeps a co-signature being added from writing the old data back.
+                    XmpMetadataHelper.withContentLock(hashHex) {
+                        val tempFile = staging.stage(fileName, MediaHasher.JPEG_MIME_TYPE) { staged ->
+                            contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(staged).use { output ->
+                                    input.copyTo(output)
+                                }
+                            } ?: throw IllegalStateException("Cannot open input file")
+                            XmpMetadataHelper.writeSignature(staged.absolutePath, cad)
+                        }
 
-                    // Copy the signed staging file back to the original URI
-                    staging.deliverTo(tempFile) { contentResolver.openOutputStream(uri) }
+                        // Copy the signed staging file back to the original URI
+                        staging.deliverTo(tempFile) { contentResolver.openOutputStream(uri) }
+                    }
 
                     // Record usage and audit
                     recordUsage(key.keyId)
@@ -1106,7 +1109,8 @@ class FileOperationActivity : AppCompatActivity() {
      * Flow:
      * 1. Hash the file content.
      * 2. Try reading an embedded signature via [XmpMetadataHelper.readSignatureFromUri].
-     * 3. If none found, prompt user to pick a `.xkeysig` sidecar file.
+     * 3. If none found, prompt user to pick a `.xkeysig` sidecar file. If the
+     *    read failed, first say that the signatures could not be checked.
      * 4. For each [SignatureEntry], look up the signer by key fingerprint.
      * 5. Show verification results.
      */
@@ -1117,9 +1121,20 @@ class FileOperationActivity : AppCompatActivity() {
             try {
                 // Try reading embedded signature
                 val mimeType = contentResolver.getType(uri)
-                val embeddedData = XmpMetadataHelper.readSignatureFromUri(
-                    contentResolver, uri, mimeType
-                )
+                val embeddedData = try {
+                    XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, mimeType)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    // Not "no signature": say so, then still offer the sidecar.
+                    Log.e(TAG, "Signature read failed: ${e.javaClass.simpleName}")
+                    withContext(Dispatchers.Main) {
+                        showResult(getString(R.string.verified_viewer_check_failed), isError = true)
+                        // Process waits for the picker.
+                        showProgress(true)
+                    }
+                    null
+                }
 
                 if (embeddedData != null) {
                     // The stored content hash must match this file before any
@@ -1153,6 +1168,8 @@ class FileOperationActivity : AppCompatActivity() {
                         pickSidecarLauncher.launch(arrayOf("application/json", "*/*"))
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) { showError(e) }
             }

@@ -18,12 +18,16 @@ package com.automatethethings.xkey.e2e
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.pin.PinManager
+import com.automatethethings.xkey.pin.SystemLockoutClock
 import com.automatethethings.xkey.piv.PivKeyManager
+import com.automatethethings.xkey.piv.PivSlot
+import com.automatethethings.xkey.piv.RunPivSlot
 import com.automatethethings.xkey.protocol.AttestTranscript
 import com.automatethethings.xkey.protocol.AttestedKeyFingerprint
 import com.automatethethings.xkey.protocol.ErrorCodes
@@ -37,6 +41,10 @@ import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.tcp.TcpHsmServer
 import com.automatethethings.xkey.tcp.TcpHsmState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -52,6 +60,7 @@ import org.junit.BeforeClass
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -84,6 +93,17 @@ class ProtocolIntegrationTest {
         /** Unique per-run suffix so persistent stores don't collide across runs. */
         private val runId = System.currentTimeMillis().toString(36)
 
+        /** The label of the public key this run shares, so the name of its contact. */
+        private val sharedKeyLabel = "Desktop Shared Key $runId"
+
+        /** The PIN settings of this run, in a file of its own: the app's PINs stay as they are. */
+        private val pinSettingsScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+        private val pinSettingsFile by lazy { File(context.cacheDir, "itest-pin-$runId.preferences_pb") }
+
+        /** The slot the PIV tests make keys in, once the first of them found it empty. */
+        private val pivSlot by lazy { RunPivSlot(PivSlot.AUTHENTICATION) }
+        private var pivSlotClaimed = false
+
         private fun b64(data: ByteArray): String = Base64.getEncoder().encodeToString(data)
         private fun unb64(data: String): ByteArray = Base64.getDecoder().decode(data)
 
@@ -92,8 +112,11 @@ class ProtocolIntegrationTest {
         fun startServerAndConnect() {
             context = ApplicationProvider.getApplicationContext()
 
-            // PIN tests need a clean slate; PIN state persists in DataStore.
-            runBlocking { PinSettingsRepository(context).clearSettings() }
+            // PIN tests need a clean slate, which a new file is.
+            val pinSettings = PinSettingsRepository(
+                PreferenceDataStoreFactory.create(scope = pinSettingsScope) { pinSettingsFile },
+                SystemLockoutClock(context.contentResolver)
+            )
 
             pairedDeviceRepository = PairedDeviceRepository(context)
             val handler = RequestHandler(
@@ -102,7 +125,7 @@ class ProtocolIntegrationTest {
                 biometricLauncher = null,
                 sessionAuthManager = SessionAuthManager(),
                 pairedDeviceRepository = pairedDeviceRepository,
-                pinManager = PinManager(PinSettingsRepository(context)),
+                pinManager = PinManager(pinSettings, { false }),
                 pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(context).pivSlotDao())
             )
             // No UI is attached: disable biometric gating like a headless HSM.
@@ -140,34 +163,37 @@ class ProtocolIntegrationTest {
         fun tearDown() {
             if (::client.isInitialized) client.close()
             if (::server.isInitialized) server.stop()
-            cleanUpPersistentState()
+            try {
+                cleanUpPersistentState()
+            } finally {
+                pinSettingsScope.cancel()
+                pinSettingsFile.delete()
+            }
         }
 
         /**
-         * Removes everything this suite persisted. Without it the leftover keys
-         * and PIV slot leak into other suites, whose hero cards assert an empty
-         * store.
+         * Removes everything this run persisted, and nothing else. Without it the
+         * leftover keys and PIV slot leak into other suites, whose hero cards
+         * assert an empty store.
          */
         private fun cleanUpPersistentState() = runBlocking {
             val db = XKeyDatabase.getInstance(context)
             val softwareKeyStore = com.automatethethings.xkey.crypto.SoftwareKeyStore(context)
             db.keyDao().getAll()
-                .filter { it.keyId.contains(runId) || it.keyId.startsWith("itest-") }
+                .filter { it.keyId.contains(runId) }
                 .forEach {
                     softwareKeyStore.delete(it.keyId)
                     db.keyDao().deleteByKeyId(it.keyId)
                 }
             softwareKeyStore.delete("itest-shared-sym-$runId")
 
-            PivKeyManager(db.pivSlotDao()).deleteKey(
-                com.automatethethings.xkey.piv.PivSlot.AUTHENTICATION
-            )
+            if (pivSlotClaimed && pivSlot.holdsOwnKey()) {
+                PivKeyManager(db.pivSlotDao()).deleteKey(PivSlot.AUTHENTICATION)
+            }
 
             db.contactDao().getAll()
-                .filter { it.source == "shared" && it.name == "Desktop Shared Key" }
+                .filter { it.source == "shared" && it.name == sharedKeyLabel }
                 .forEach { db.contactDao().deleteById(it.id) }
-
-            PinSettingsRepository(context).clearSettings()
         }
     }
 
@@ -425,10 +451,7 @@ class ProtocolIntegrationTest {
     @Test
     fun pivLifecycle() {
         val slotId = "9a"
-        val generated = client.call(
-            "local.pivGenerateKey",
-            JSONObject().put("slotId", slotId).put("algorithm", "ES256")
-        )
+        val generated = generatePivKey(JSONObject().put("slotId", slotId).put("algorithm", "ES256"))
         assertTrue(generated.getBoolean("hasKey"))
         val publicKeyDer = unb64(generated.getString("publicKey"))
 
@@ -468,10 +491,7 @@ class ProtocolIntegrationTest {
     @Test
     fun pivImportRefusesACertificateForAnotherKey() {
         val slotId = "9a"
-        client.call(
-            "local.pivGenerateKey",
-            JSONObject().put("slotId", slotId).put("algorithm", "ES256")
-        )
+        generatePivKey(JSONObject().put("slotId", slotId).put("algorithm", "ES256"))
         val before = unb64(
             client.call("local.pivGetCert", JSONObject().put("slotId", slotId)).getString("certificate")
         )
@@ -486,6 +506,22 @@ class ProtocolIntegrationTest {
         assertEquals(ErrorCodes.INVALID_PARAMS, err!!.code)
         val after = client.call("local.pivGetCert", JSONObject().put("slotId", slotId))
         assertArrayEquals(before, unb64(after.getString("certificate")))
+    }
+
+    /**
+     * Asks for a key in slot 9A. The first call of the run fails, before it asks,
+     * when that slot is in use; the keys after that replace the run's own.
+     */
+    private fun generatePivKey(params: JSONObject): JSONObject {
+        if (!pivSlotClaimed) {
+            runBlocking { pivSlot.claim(context) }
+            pivSlotClaimed = true
+        }
+        return try {
+            client.call("local.pivGenerateKey", params)
+        } finally {
+            pivSlot.made()
+        }
     }
 
     /** The self-signed certificate the Keystore holds for PIV slot [slotId]'s key. */
@@ -518,10 +554,7 @@ class ProtocolIntegrationTest {
     @Test
     fun pivResultsCarryTheGoFieldNames() {
         val slotId = "9a"
-        val generated = client.call(
-            "local.pivGenerateKey",
-            JSONObject().put("slot", slotId).put("algorithm", "ECDSA-P256")
-        )
+        val generated = generatePivKey(JSONObject().put("slot", slotId).put("algorithm", "ECDSA-P256"))
         assertTrue("generate must emit slot", generated.has("slot"))
         assertTrue("generate must emit public_key_der", generated.has("public_key_der"))
         assertTrue("generate must emit has_key", generated.getBoolean("has_key"))
@@ -654,7 +687,7 @@ class ProtocolIntegrationTest {
             JSONObject()
                 .put("public_key_pem", pem)
                 .put("key_id", "desktop-key-$runId")
-                .put("label", "Desktop Shared Key")
+                .put("label", sharedKeyLabel)
                 .put("algorithm", "ES256")
         )
         assertTrue(result.getBoolean("accepted"))

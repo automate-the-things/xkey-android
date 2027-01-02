@@ -19,12 +19,14 @@ import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.policy.PhonePolicy
 import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.truststore.TestCertificates
 import io.mockk.Runs
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockkObject
 import io.mockk.verify
 import java.time.Instant
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -39,8 +41,8 @@ import org.junit.Test
 /**
  * Each lock of [EnterprisePolicyGate]: allowed algorithms, StrongBox,
  * exportable keys, sharing policies, export, store sync and desktop backup,
- * under no policy, an applied one and an unreadable store; and the one
- * POLICY_DENIED row a refusal writes when the gate audits.
+ * under no policy, an applied one and an unreadable store; the vault factor
+ * rule under the same three; and the one POLICY_DENIED row a refusal writes when the gate audits.
  */
 class EnterprisePolicyGateTest {
 
@@ -104,6 +106,28 @@ class EnterprisePolicyGateTest {
         val policy = applied(PhonePolicy(phoneRequireStrongbox = false))
         assertNull(EnterprisePolicyGate.keyCreationRefusal(policy, "ES256", strongBox = false, exportable = false))
         assertFalse(EnterprisePolicyGate.requiresStrongBox(policy))
+    }
+
+    // --- approved algorithms ------------------------------------------
+
+    @Test
+    fun `approved algorithms are required by the field and by an unreadable policy, and by nothing else`() = runTest {
+        val required = listOf(
+            applied(PhonePolicy(phoneRequireApprovedAlgorithms = true)),
+            EffectivePolicy.Unreadable
+        )
+        val notRequired = listOf(
+            EffectivePolicy.None,
+            applied(PhonePolicy()),
+            applied(PhonePolicy(phoneRequireApprovedAlgorithms = false)),
+            applied(PhonePolicy(phoneRequireStrongbox = true, minPinLength = 8))
+        )
+        for ((policies, expected) in listOf(required to true, notRequired to false)) {
+            for (policy in policies) {
+                assertEquals("$policy", expected, EnterprisePolicyGate.requiresApprovedAlgorithms(policy))
+                assertEquals("$policy", expected, EnterprisePolicyGate(flowOf(policy)).requiresApprovedAlgorithms())
+            }
+        }
     }
 
     // --- export -------------------------------------------------------
@@ -192,6 +216,57 @@ class EnterprisePolicyGateTest {
         assertFalse(EnterprisePolicyGate.allowsUnpromptedRead(applied(PhonePolicy())))
         assertFalse(EnterprisePolicyGate.allowsUnpromptedRead(applied(PhonePolicy(phoneAllowUnpromptedRead = false))))
         assertFalse(EnterprisePolicyGate.allowsUnpromptedRead(EffectivePolicy.Unreadable))
+    }
+
+    // --- which factors open a desktop's vault ---------------------------
+
+    @Test
+    fun `an unreadable policy is key_with_pin with no roots`() {
+        assertEquals(
+            EnterprisePolicyGate.VaultFactorPolicy(keyWithPin = true, roots = emptyList()),
+            EnterprisePolicyGate.vaultFactorRule(EffectivePolicy.Unreadable),
+        )
+    }
+
+    @Test
+    fun `the vault factor rule is any without a policy or a field, and else the field, with the policy's roots`() {
+        val any = EnterprisePolicyGate.VaultFactorPolicy(keyWithPin = false, roots = emptyList())
+        assertEquals(any, EnterprisePolicyGate.vaultFactorRule(EffectivePolicy.None))
+        assertEquals(any, EnterprisePolicyGate.vaultFactorRule(applied(PhonePolicy())))
+
+        val roots = listOf(TestCertificates.cert(TestCertificates.ROOT_CA_A_PEM))
+        fun rule(value: String?) = EnterprisePolicyGate.vaultFactorRule(
+            applied(PhonePolicy(vaultFactorRule = value, phoneVaultFactorRoots = roots)),
+        )
+        assertEquals(any.copy(roots = roots), rule(null))
+        assertEquals(any.copy(roots = roots), rule("any"))
+        // No policy file can carry this value yet, so the fields are set directly.
+        assertEquals(EnterprisePolicyGate.VaultFactorPolicy(keyWithPin = true, roots = roots), rule("key_with_pin"))
+    }
+
+    // --- the PCR banks of a desktop's quote -----------------------------
+
+    @Test
+    fun `every PCR bank but SHA-1 is allowed without a policy or a field, and none by an unreadable policy`() {
+        val every = setOf("sha256", "sha384", "sha512")
+        assertEquals(every, EnterprisePolicyGate.allowedPcrBanks(EffectivePolicy.None))
+        assertEquals(every, EnterprisePolicyGate.allowedPcrBanks(applied(PhonePolicy())))
+        assertEquals(
+            setOf("sha384"),
+            EnterprisePolicyGate.allowedPcrBanks(applied(PhonePolicy(allowedPcrBanks = setOf("sha384")))),
+        )
+        assertEquals(emptySet<String>(), EnterprisePolicyGate.allowedPcrBanks(EffectivePolicy.Unreadable))
+    }
+
+    @Test
+    fun `a gate answers the PCR banks of the policy in force at each call`() = runTest {
+        var policy: EffectivePolicy = EffectivePolicy.None
+        val gate = EnterprisePolicyGate(flow { emit(policy) })
+        assertEquals(setOf("sha256", "sha384", "sha512"), gate.allowedPcrBanks())
+        policy = applied(PhonePolicy(allowedPcrBanks = setOf("sha512")))
+        assertEquals(setOf("sha512"), gate.allowedPcrBanks())
+        policy = EffectivePolicy.Unreadable
+        assertEquals(emptySet<String>(), gate.allowedPcrBanks())
     }
 
     // --- the checks ---------------------------------------------------

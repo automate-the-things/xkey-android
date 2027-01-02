@@ -1,6 +1,8 @@
 # App lock and seal
 
-> **Status: REFERENCE** · Scope: locking and sealing xKey on the phone · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: locking and sealing xKey on the phone · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > What the lock and the seal do, how to set them, and what xKey still answers.
 
 xKey has two levels of protection:

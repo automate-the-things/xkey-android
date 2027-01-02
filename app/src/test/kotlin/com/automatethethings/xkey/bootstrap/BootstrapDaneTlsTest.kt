@@ -33,7 +33,7 @@ import java.security.cert.X509Certificate
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * The DANE bootstrap client end to end: a loopback DNS server answers the
+ * The DANE bootstrap client end to end: a loopback DNS-over-TLS server answers the
  * TLSA query (with the DNSSEC AD bit, as a validating resolver would) and
  * [TlsBootstrapServer] presents a real chain, so the trust manager
  * `createDaneHttpClient` installs is what decides. `BootstrapDaneFetchTest`
@@ -47,7 +47,8 @@ class BootstrapDaneTlsTest {
 
     private val host = TlsBootstrapServer.HOST
 
-    private var dns: DnsStubServer? = null
+    private var dns: DnsTlsStubServer? = null
+    private val dnsIdentity = TestPki.selfSigned(DNS_NAME, dnsNames = listOf(DNS_NAME))
     private var server: TlsBootstrapServer? = null
     private val queriedNames = CopyOnWriteArrayList<String>()
 
@@ -90,39 +91,29 @@ class BootstrapDaneTlsTest {
         sha256(anchor.encoded)
     )
 
-    private fun startDns(records: List<Tlsa>, flags: Int = DnsWire.FLAGS_OK): DnsStubServer =
-        DnsStubServer { query, _ ->
-            val name = DnsWire.queriedName(query)
-            queriedNames.add(name)
-            DnsWire.replyTo(
-                query,
-                records.map {
-                    DnsAnswer(
-                        owner = name,
-                        type = DnsWire.TYPE_TLSA,
-                        rdata = DnsWire.tlsaRdata(it.usage, it.selector, it.matching, it.data)
-                    )
-                },
-                flags = flags
-            )
-        }.also { dns = it }
+    private fun startDns(records: List<Tlsa>, flags: Int = DnsWire.FLAGS_OK): NameLookup {
+        val data = records.map { DnsWire.tlsaRdata(it.usage, it.selector, it.matching, it.data) }
+        val respond = DnsTlsStubServer.answeringTlsa(host, data, flags) { queriedNames.add(it) }
+        val server = DnsTlsStubServer(dnsIdentity, respond = respond).also { dns = it }
+        return DnsTlsStubServer.lookupAt(server.port, dnsIdentity, DNS_NAME)
+    }
 
     private fun serve(chain: List<X509Certificate>, owner: TestCertificate): TlsBootstrapServer =
         TlsBootstrapServer(chain, owner.keyPair.private, TestPki.bundle(2)).also { server = it }
 
-    private fun client(tls: TlsBootstrapServer, resolver: DnsStubServer) = BootstrapClient(
+    private fun client(tls: TlsBootstrapServer, lookup: NameLookup) = BootstrapClient(
         BootstrapSettingsData(
             methodOrder = listOf(BootstrapMethod.DANE),
             perMethodTimeoutSeconds = 15,
             daneEnabled = true,
             daneServerUrl = "https://$host:${tls.port}",
-            daneDnsServer = resolver.address,
             daneRequireDnssec = true,
             noiseEnabled = false,
             spkiEnabled = false,
             directEnabled = false
         ),
-        TlsBootstrapServer.loopbackClient()
+        TlsBootstrapServer.loopbackClient(),
+        lookup
     )
 
     private fun fetch(tls: TlsBootstrapServer, records: List<Tlsa>): CABundleResult = runBlocking {
@@ -223,13 +214,17 @@ class BootstrapDaneTlsTest {
     fun anUnsignedTlsaAnswerNeverOpensATlsConnection() {
         val leaf = TestPki.selfSigned("DANE EE Leaf", dnsNames = listOf(host))
         val tls = serve(listOf(leaf.certificate), leaf)
-        val resolver = startDns(listOf(daneEe(leaf.certificate)), flags = DnsWire.FLAGS_OK and DnsWire.FLAG_AD.inv())
+        val lookup = startDns(listOf(daneEe(leaf.certificate)), flags = DnsWire.FLAGS_OK and DnsWire.FLAG_AD.inv())
 
         val failure = assertThrows(DANEException::class.java) {
-            runBlocking { client(tls, resolver).fetchWithMethod(BootstrapMethod.DANE) }
+            runBlocking { client(tls, lookup).fetchWithMethod(BootstrapMethod.DANE) }
         }
 
         assertTrue(failure.reason, failure.reason.contains("TLSA lookup failed"))
         assertEquals(0, tls.connections)
+    }
+
+    private companion object {
+        const val DNS_NAME = "dns.example.test"
     }
 }

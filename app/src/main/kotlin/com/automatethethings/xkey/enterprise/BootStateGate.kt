@@ -2,7 +2,8 @@ package com.automatethethings.xkey.enterprise
 
 import com.automatethethings.xkey.protocol.KeyDescriptionParser
 import com.automatethethings.xkey.protocol.KeyDescriptionParser.RootOfTrust
-import java.security.MessageDigest
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 
 /**
  * Decides whether the phone's own operating system, as its key attestation
@@ -49,9 +50,9 @@ internal object BootStateGate {
         val digest = if (verifiedBootKey.size == SHA256_LENGTH) {
             verifiedBootKey
         } else {
-            MessageDigest.getInstance("SHA-256").digest(verifiedBootKey)
+            sha256(verifiedBootKey)
         }
-        return digest.joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        return digest.toLowerHex()
     }
 
     /**

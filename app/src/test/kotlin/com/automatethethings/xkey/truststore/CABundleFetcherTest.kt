@@ -17,11 +17,21 @@ package com.automatethethings.xkey.truststore
 import android.util.Log
 import io.mockk.every
 import io.mockk.mockkStatic
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.bootstrap.DnsTlsStubServer
+import com.automatethethings.xkey.bootstrap.EncryptedDnsException
+import com.automatethethings.xkey.bootstrap.TestCertificate
+import com.automatethethings.xkey.bootstrap.TestPki
+import com.automatethethings.xkey.bootstrap.TlsBootstrapServer
+import com.automatethethings.xkey.testing.ReleaseMocks
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.net.InetAddress
+import java.security.KeyStore
 import java.util.zip.GZIPOutputStream
+import javax.net.ssl.TrustManagerFactory
+import javax.net.ssl.X509TrustManager
 import kotlinx.coroutines.test.runTest
+import okhttp3.Dns
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -34,11 +44,11 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import okio.GzipSource
 import okio.buffer
-import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 
 /**
@@ -55,6 +65,9 @@ import org.junit.Test
  */
 class CABundleFetcherTest {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     private val capturedRequests = mutableListOf<Request>()
 
     @Before
@@ -65,11 +78,6 @@ class CABundleFetcherTest {
         every { Log.d(any(), any()) } returns 0
         every { Log.w(any(), any<String>()) } returns 0
         every { Log.e(any(), any<String>()) } returns 0
-    }
-
-    @After
-    fun tearDown() {
-        releaseMocks()
     }
 
     // -------------------------------------------------------------------------
@@ -190,6 +198,17 @@ class CABundleFetcherTest {
             result.certificates[0].subjectX500Principal.name
                 .startsWith(TestCertificates.ROOT_A_CN)
         )
+        assertEquals(1, result.malformed)
+    }
+
+    @Test
+    fun `fetchBundle counts a PEM block that is cut off`() = runTest {
+        val body = TestCertificates.LEAF_A_PEM + TestCertificates.LEAF_B_PEM.take(200)
+
+        val result = fetcherReturning(body = body).fetchBundle("https://ca.example.com")
+
+        assertEquals(listOf(TestCertificates.cert(TestCertificates.LEAF_A_PEM)), result.certificates)
+        assertEquals(1, result.malformed)
     }
 
     // -------------------------------------------------------------------------
@@ -271,6 +290,7 @@ class CABundleFetcherTest {
         assertEquals(a, b)
         assertEquals(a.hashCode(), b.hashCode())
         assertTrue(a != different)
+        assertTrue(a != CABundleResult("pem".toByteArray(), certs, "max-age=60", malformed = 1))
         assertTrue(a != Any())
     }
 
@@ -352,6 +372,100 @@ class CABundleFetcherTest {
     }
 
     // -------------------------------------------------------------------------
+    // Lookup through a DNS-over-TLS server
+    // -------------------------------------------------------------------------
+
+    private val dnsIdentity by lazy { TestPki.selfSigned(DNS_NAME, dnsNames = listOf(DNS_NAME)) }
+    private val caIdentity by lazy {
+        TestPki.selfSigned("URL import", dnsNames = listOf(TlsBootstrapServer.HOST))
+    }
+
+    private fun lookup(server: DnsTlsStubServer, trusted: TestCertificate = dnsIdentity) =
+        DnsTlsStubServer.lookupAt(server.port, trusted, DNS_NAME)
+
+    /** A client that trusts [caIdentity] and looks names up with [lookup]. */
+    private fun client(lookup: (String) -> List<InetAddress>): OkHttpClient {
+        val store = KeyStore.getInstance(KeyStore.getDefaultType()).apply {
+            load(null, null)
+            setCertificateEntry("anchor", caIdentity.certificate)
+        }
+        val trustManager = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+            .apply { init(store) }.trustManagers.single() as X509TrustManager
+        return CABundleFetcher.defaultHttpClient().newBuilder()
+            .sslSocketFactory(DnsTlsStubServer.trusting(caIdentity.certificate), trustManager)
+            .dns(object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> = lookup(hostname)
+            })
+            .build()
+    }
+
+    /** A coroutine may hand on a copy of a failure that has the original as its cause. */
+    private fun causesOf(failure: Throwable) = generateSequence(failure) { it.cause }
+
+    private val clientWithoutLookup by lazy {
+        client { throw AssertionError("the client's own lookup was asked for $it") }
+    }
+
+    private fun caServer() =
+        TlsBootstrapServer(listOf(caIdentity.certificate), caIdentity.keyPair.private, TestPki.bundle(2))
+
+    @Test
+    fun urlImportLooksUpThroughTheEncryptedServer() = runTest {
+        val host = TlsBootstrapServer.HOST
+        val zone = DnsTlsStubServer.answering(mapOf(host to listOf("127.0.0.1")))
+        caServer().use { ca ->
+            DnsTlsStubServer(dnsIdentity, respond = zone).use { dns ->
+                var asked = 0
+                val fetcher = CABundleFetcher(clientWithoutLookup) { asked++; lookup(dns) }
+                repeat(2) { download ->
+                    assertEquals(2, fetcher.fetchBundle("https://$host:${ca.port}").certificates.size)
+                    assertEquals("the lookup is asked for at each download", download + 1, asked)
+                }
+                assertEquals(List(4) { "$host." }, dns.queriedNames)
+            }
+        }
+    }
+
+    @Test
+    fun `a failed lookup fails the download and names the DNS server`() = runTest {
+        val other = TestPki.selfSigned("other.example.test", dnsNames = listOf("other.example.test"))
+        caServer().use { ca ->
+            DnsTlsStubServer(other, respond = { null }).use { dns ->
+                val fetcher = CABundleFetcher(clientWithoutLookup) { lookup(dns, other) }
+                val failure = assertFails(CABundleFetchException::class.java) {
+                    fetcher.fetchBundle("https://${TlsBootstrapServer.HOST}:${ca.port}")
+                }
+                val message = failure.message!!
+                assertTrue(message, message.contains("DNS server 127.0.0.1:${dns.port}#$DNS_NAME"))
+                assertTrue(message, message.contains("certificate"))
+                assertTrue("${failure.cause}", causesOf(failure).any { it is EncryptedDnsException })
+                assertEquals(1, dns.connections)
+                assertEquals(emptyList<String>(), dns.queriedNames)
+                assertEquals(0, ca.connections)
+            }
+        }
+    }
+
+    @Test
+    fun `a lookup that cannot be given fails the download`() = runTest {
+        val cause = IllegalStateException("unreadable")
+        val fetcher = CABundleFetcher(clientWithoutLookup) { throw cause }
+        val failure = assertFails(CABundleFetchException::class.java) {
+            fetcher.fetchBundle("https://${TlsBootstrapServer.HOST}")
+        }
+        assertTrue("${failure.cause}", causesOf(failure).any { it === cause })
+    }
+
+    @Test
+    fun `a fetcher whose lookup is null uses the client's own`() = runTest {
+        caServer().use { ca ->
+            val client = client { listOf(InetAddress.getLoopbackAddress()) }
+            val result = CABundleFetcher(client) { null }.fetchBundle("https://${TlsBootstrapServer.HOST}:${ca.port}")
+            assertEquals(2, result.certificates.size)
+        }
+    }
+
+    // -------------------------------------------------------------------------
     // Helpers
     // -------------------------------------------------------------------------
 
@@ -415,5 +529,7 @@ class CABundleFetcherTest {
         // The limits CABundleFetcher applies, restated so the tests pin them.
         const val MAX_BODY_BYTES = 1024 * 1024
         const val MAX_CERTIFICATES = 64
+
+        const val DNS_NAME = "dns.example.test"
     }
 }

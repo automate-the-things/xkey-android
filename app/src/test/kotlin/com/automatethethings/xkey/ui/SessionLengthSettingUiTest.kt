@@ -7,7 +7,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Spinner
 import android.widget.TextView
-import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.enterprise.ApplyResult
@@ -21,6 +20,7 @@ import com.automatethethings.xkey.settings.BiometricSettingsRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneOffset
@@ -63,6 +63,8 @@ class SessionLengthSettingUiTest {
 
     @After
     fun tearDown() {
+        // A policy file that is gone while its key store record stays reads as unreadable.
+        FakeAndroidKeyStore.clear()
         removePolicy()
         store(BiometricSettingsData.DEFAULT)
         XKeyDatabase.closeAndClear()
@@ -134,7 +136,7 @@ class SessionLengthSettingUiTest {
 
     /** Runs [check] on the screen once it shows the stored settings and has no work waiting. */
     private fun onSettings(check: (SettingsActivity) -> Unit) {
-        ActivityScenario.launch(SettingsActivity::class.java).use { scenario ->
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
             scenario.onActivity { activity ->
                 val initializing = SettingsActivity::class.java.getDeclaredField("isInitializing")
                 initializing.isAccessible = true
@@ -213,6 +215,24 @@ class SessionLengthSettingUiTest {
         onSettings { assertEquals("2 hours", list(it).selectedItem) }
         removePolicy()
         assertEquals("the user's own choice is not rewritten", seconds, storedLength())
+    }
+
+    @Test
+    fun aLimitOfSecondsIsShownAsTheLength() = assertLimitIsTheLength("90s", "90 seconds")
+
+    @Test
+    fun aLimitOfTwoMinutesIsShownAsTheLength() = assertLimitIsTheLength("2m", "2 minutes")
+
+    private fun assertLimitIsTheLength(limit: String, entry: String) {
+        storeSession(3600)
+        storeLimit(limit)
+        onSettings { activity ->
+            assertTrue("the list is shown", isShown(activity))
+            assertEquals(listOf(entry) + offered, entries(list(activity)))
+            assertEquals(entry, list(activity).selectedItem)
+        }
+        removePolicy()
+        assertEquals("the user's own choice is not rewritten", 3600, storedLength())
     }
 
     @Test

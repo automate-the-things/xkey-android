@@ -61,7 +61,9 @@ import org.junit.runner.RunWith
  * state of the generate buttons are asserted against whatever [AndroidCA]
  * currently holds, and the reset dialog is only opened and cancelled.
  *
- * Trusted-computing settings are snapshotted in @Before and restored in @After.
+ * Trusted-computing settings are snapshotted in @Before and restored in @After
+ * for the suites after this one. They are the run's own: the app's settings are
+ * not used.
  */
 @RunWith(AndroidJUnit4::class)
 class SettingsCertificateAuthorityFlowTest {

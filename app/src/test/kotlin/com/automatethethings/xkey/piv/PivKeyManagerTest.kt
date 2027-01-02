@@ -184,6 +184,20 @@ class PivKeyManagerTest {
         verify(exactly = 0) { AuditLogger.logPivCertImported(any(), any()) }
     }
 
+    /** The caller answers the refusal and does not log it, so this line is its only record in the log. */
+    @Test
+    fun `importCertificate refused for its key logs one warning that names the slot`() = runTest {
+        coEvery { pivSlotDao.getBySlotId("9A") } returns PivTestCertificates.slotRow(slotKey.public.encoded)
+
+        val error = importError(PivTestCertificates.selfSigned(PivTestCertificates.ecKeyPair()))
+
+        assertTrue("got $error", error is PivCertificateKeyMismatchException)
+        verify(exactly = 1) { Log.w(any(), any<String>()) }
+        verify(exactly = 1) { Log.w(any(), match<String> { "Refused" in it && "9A" in it }) }
+        verify(exactly = 0) { Log.w(any(), any<Throwable>()) }
+        verify(exactly = 0) { Log.w(any(), any<String>(), any()) }
+    }
+
     @Test
     fun `importCertificate of unparseable bytes writes no audit entry`() = runTest {
         coEvery { pivSlotDao.getBySlotId("9A") } returns PivTestCertificates.slotRow(slotKey.public.encoded)
@@ -508,7 +522,7 @@ class PivKeyManagerTest {
     fun `generateKey ES256 below Android 13 still runs`() = runTest {
         val newKey = PivTestCertificates.ecKeyPair()
 
-        val info = manager(sdkInt = 28, level = null, generates = newKey).generateKey(PivSlot.AUTHENTICATION, PivAlgorithm.ES256)
+        val info = manager(sdkInt = 31, level = null, generates = newKey).generateKey(PivSlot.AUTHENTICATION, PivAlgorithm.ES256)
 
         assertEquals(PivAlgorithm.ES256, info.algorithm)
         assertTrue(keystore.live === newKey)

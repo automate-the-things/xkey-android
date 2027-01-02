@@ -131,13 +131,19 @@ sequenceDiagram
     TCP socket) and the helper `EnableTcpPairingHelper`.
   - `settings/`: `UsbHsmSettingsRepositoryTest`.
   - `e2e/`: `ProtocolIntegrationTest` and `PairingSecurityTest`, with
-    `ProtocolTestClient`, and the setup helper `TcpHsmSettingEnabler`.
+    `ProtocolTestClient`, and the setup helpers `TcpHsmSettingEnabler` and
+    `LinkKeyReporter`.
 - `make e2e-device` installs the app and its test APK, runs
-  `TcpHsmSettingEnabler` and runs `adb forward tcp:8444 tcp:8444`. The helper
+  `TcpHsmSettingEnabler` and runs `adb forward tcp:8444 tcp:8444`. It passes the
+  instrumentation argument `settings app`, without which a helper changes only the
+  settings of its own run ([development.md](../development.md)). The helper
   turns the setting on, and turns user verification and the attestation
   biometric prompt off for an unattended run. USB debugging is already on,
-  since adb needs it.
-- `make e2e-setup` checks the desktop checkout named by `GOXKMS`, runs
+  since adb needs it. It then runs the setup helper `LinkKeyReporter` and
+  prints one line, `link public key: <value>`: the public key a paired desktop
+  stores for the phone, in standard base64. The target fails when the device
+  reports no key.
+- `make e2e-setup` checks the desktop checkout named by `GOXKEY_DIR`, runs
   `make e2e-device` and prints the command that runs the desktop's
   `cmd/e2eprobe`.
 

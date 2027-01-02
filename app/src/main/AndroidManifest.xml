@@ -3,8 +3,6 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Bluetooth permissions for BLE FIDO2 communication -->
-    <uses-permission android:name="android.permission.BLUETOOTH" />
-    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
     <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
@@ -24,7 +22,7 @@
     <!-- Battery optimization exemption for reliable background BLE operation -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
-    <!-- Full-screen intent permission for biometric prompts over lock screen (Android 10+) -->
+    <!-- Full-screen intent permission for biometric prompts over lock screen -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
 
     <!-- Camera for QR code scanning -->
@@ -42,11 +40,12 @@
 
     <!-- Network for CA bundle downloads, their DNS lookups and bootstrap from a server -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Reads which server Private DNS names before such a lookup; androidx.media3, whose
+         player follows the state of the network, asks for it too -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Permissions the libraries below ask for. They are declared here so that this
          file names every permission of the app; a test compares it with the merged one. -->
-    <!-- androidx.media3: the player follows the state of the network -->
-    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- androidx.biometric: fingerprint prompts on older Android versions -->
     <uses-permission android:name="android.permission.USE_FINGERPRINT" />
     <!-- androidx.core: guards receivers registered at run time as not exported before Android 13 -->
@@ -207,6 +206,17 @@
                 <data android:pathPattern=".*\\..*\\.xkey-policy" />
                 <data android:pathPattern=".*\\..*\\..*\\.xkey-policy" />
             </intent-filter>
+        </activity>
+
+        <!-- Licences: the parts built into the app, with their notices and texts -->
+        <activity
+            android:name=".ui.LicencesActivity"
+            android:exported="false"
+            android:label="@string/licences_title"
+            android:parentActivityName=".ui.SettingsActivity">
+            <meta-data
+                android:name="android.support.PARENT_ACTIVITY"
+                android:value=".ui.SettingsActivity" />
         </activity>
 
         <!-- Trust Store activity for managing trusted CA certificates -->

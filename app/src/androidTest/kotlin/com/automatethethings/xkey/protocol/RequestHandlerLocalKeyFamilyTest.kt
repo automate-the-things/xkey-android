@@ -16,7 +16,6 @@
 package com.automatethethings.xkey.protocol
 
 import android.content.Context
-import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.auth.SessionAuthManager
@@ -200,29 +199,14 @@ class RequestHandlerLocalKeyFamilyTest {
     }
 
     // ------------------------------------------------------------------
-    // local.getCapabilities: the ECDH API floor
+    // local.getCapabilities: ECDH
     // ------------------------------------------------------------------
 
-    /**
-     * Keystore key agreement needs `PURPOSE_AGREE_KEY`, which exists only from
-     * API 31, so the capability must match the device under test; below 31
-     * local.ecdh refuses plainly instead of failing inside the Keystore.
-     */
+    /** Every Android version the app runs on has Keystore key agreement. */
     @Test
-    fun getCapabilitiesAdvertisesEcdhOnlyFromApi31() {
-        val sdk = Build.VERSION.SDK_INT
+    fun getCapabilitiesAdvertisesEcdh() {
         val result = call("local.getCapabilities").ok()
-        assertEquals("supportsECDH on API $sdk", sdk >= 31, result.getBoolean("supportsECDH"))
-
-        if (sdk < 31) {
-            val response = call(
-                "local.ecdh",
-                JSONObject().put("keyId", "ecdh-floor-$runId").put("peerPublicKey", b64(ByteArray(91)))
-            )
-            assertEquals(ErrorCodes.ECDH_FAILED, response.errorCode())
-            val message = response.error?.message.orEmpty()
-            assertTrue(message, message.contains("requires Android 12 (API 31)"))
-        }
+        assertTrue("supportsECDH", result.getBoolean("supportsECDH"))
     }
 
     /**
@@ -271,7 +255,11 @@ class RequestHandlerLocalKeyFamilyTest {
         assertFalse("a secret key must not appear under keyType=signing", listed.contains(aesKey))
     }
 
-    /** Every key minted through the protocol is tagged `remote_ble`. */
+    /**
+     * A key minted through the protocol is tagged with the origin of its
+     * request's session: `remote_usb` over USB, else `remote_ble`, as for the
+     * requests here, which have no session.
+     */
     @Test
     fun listKeysFiltersBySource() {
         val keyId = generateKey("filter-source-$runId", KeyTypes.SIGNING, "ES256")

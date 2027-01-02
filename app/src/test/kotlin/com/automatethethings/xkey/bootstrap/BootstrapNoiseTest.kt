@@ -19,7 +19,7 @@ import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import io.mockk.every
 import io.mockk.mockkStatic
-import com.automatethethings.xkey.testing.releaseMocks
+import com.automatethethings.xkey.testing.ReleaseMocks
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -31,6 +31,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import java.util.Base64
 
@@ -49,6 +50,9 @@ import java.util.Base64
  */
 class BootstrapNoiseTest {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     private var responder: NoiseBootstrapResponder? = null
 
     @Before
@@ -64,7 +68,6 @@ class BootstrapNoiseTest {
     fun tearDown() {
         responder?.close()
         responder = null
-        releaseMocks()
     }
 
     private fun settingsFor(server: NoiseBootstrapResponder) = BootstrapSettingsData(
@@ -258,6 +261,7 @@ class BootstrapNoiseTest {
 
         assertEquals(1, result.certificateCount)
         assertArrayEqualsBytes(good, result.certificates[0])
+        assertEquals(1, result.malformed)
     }
 
     @Test

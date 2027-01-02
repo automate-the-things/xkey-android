@@ -43,6 +43,7 @@ import com.automatethethings.xkey.protocol.SessionBindingProvider
 import com.automatethethings.xkey.settings.DeviceLookup
 import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
+import com.automatethethings.xkey.transport.MessageTooLargeException
 import com.automatethethings.xkey.util.getStringOrNull
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -732,12 +733,7 @@ class BleClient(
 
         // The stack can report the dial's state before connectGatt returns,
         // while gattConnection is still null: see ownsGatt.
-        val dialled = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
-        } else {
-            @Suppress("DEPRECATION")
-            device.connectGatt(context, false, gattCallback)
-        }
+        val dialled = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         synchronized(connectionLock) { gattConnection = dialled }
 
         if (dialled == null) {
@@ -1065,8 +1061,12 @@ class BleClient(
         }
     }
 
-    /** Fragments [message] and writes it on [target], one fragment at a time. */
-    private suspend fun sendFragmentedMessage(target: Connection, message: ByteArray) {
+    /**
+     * A fragmenter for the negotiated MTU.
+     *
+     * @throws BleClientException if the MTU leaves too little room for a fragment
+     */
+    private fun newFragmenter(): Fragmenter {
         // Calculate max payload size: MTU - 3 (ATT overhead)
         val maxPayloadSize = minOf(negotiatedMtu - 3, 512) - FragmentReassembler.HEADER_SIZE
         if (maxPayloadSize < Fragmenter.MIN_PAYLOAD_SIZE) {
@@ -1078,8 +1078,15 @@ class BleClient(
                     "xKey needs at least $MIN_USABLE_MTU"
             )
         }
-        val fragmenter = Fragmenter(maxPayloadSize)
+        return Fragmenter(maxPayloadSize)
+    }
 
+    /** Splits [message] with [fragmenter] and writes it on [target], one fragment at a time. */
+    private suspend fun sendFragmentedMessage(
+        target: Connection,
+        message: ByteArray,
+        fragmenter: Fragmenter = newFragmenter()
+    ) {
         val fragments = fragmenter.fragment(message)
         Log.d(TAG, "Sending ${fragments.size} fragment(s)")
 
@@ -1537,7 +1544,20 @@ class BleClient(
             }
 
             try {
-                sendEncrypted(session, response)
+                try {
+                    sendEncrypted(session, response)
+                } catch (e: MessageTooLargeException) {
+                    // Nothing was encrypted, so the connection goes on: the
+                    // desktop gets an error for its request at once.
+                    Log.w(TAG, "The answer to $method is too large to send: ${e.message}")
+                    val error = ProtocolResponse.error(
+                        id,
+                        ErrorCodes.INTERNAL_ERROR,
+                        "Response does not fit one frame",
+                        generation = generation
+                    ).toJson()
+                    sendEncrypted(session, error)
+                }
             } catch (e: Exception) {
                 Log.w(TAG, "Could not send the answer to $method", e)
             }
@@ -1555,6 +1575,8 @@ class BleClient(
      * replaced mid-message gets none of the rest.
      *
      * @throws BleClientException if [session] has ended.
+     * @throws MessageTooLargeException if the desktop could not put
+     *   [plaintext] together; nothing is encrypted and the session goes on.
      */
     private suspend fun sendEncrypted(session: NoiseInitiatorSession, plaintext: ByteArray) {
         writeMutex.withLock {
@@ -1563,9 +1585,11 @@ class BleClient(
                 throw BleClientException("The session this message belongs to has ended")
             }
             writeStepHook?.invoke(WriteStep.SESSION_CHECKED)
+            val fragmenter = newFragmenter()
+            fragmenter.requireSendable(plaintext.size)
             val encrypted = session.encrypt(plaintext)
             Log.d(TAG, "Encrypted message: ${encrypted.size} bytes")
-            sendFragmentedMessage(current, encrypted)
+            sendFragmentedMessage(current, encrypted, fragmenter)
         }
     }
 

@@ -56,6 +56,7 @@ class TrustedComputingSettingsDataTest {
         assertFalse(settings.importToSystemStore)
         assertTrue("first-time pairing is allowed until locked down", settings.trustNewDevices)
         assertEquals("xkey_intermediate_ca", settings.platformCAAlias)
+        assertEquals(365, settings.tpmCertificateDays)
     }
 
     @Test
@@ -98,6 +99,25 @@ class TrustedComputingSettingsDataTest {
             "a stored endpoint must not act while the feature is off",
             settings.useXkmsCA
         )
+    }
+
+    @Test
+    fun `the xkms server counts as configured also with the feature disabled`() {
+        val server = TrustedComputingSettingsData(
+            caSource = CertificateAuthoritySource.XKMS,
+            xkmsEndpoint = "https://xkms.example.com"
+        )
+
+        for (enabled in listOf(true, false)) {
+            val settings = server.copy(enabled = enabled)
+            assertTrue("enabled = $enabled", settings.xkmsServerConfigured)
+            for (address in listOf(null, "", "  ")) {
+                assertFalse("address '$address'", settings.copy(xkmsEndpoint = address).xkmsServerConfigured)
+            }
+            for (source in CertificateAuthoritySource.entries - CertificateAuthoritySource.XKMS) {
+                assertFalse("$source", settings.copy(caSource = source).xkmsServerConfigured)
+            }
+        }
     }
 
     @Test

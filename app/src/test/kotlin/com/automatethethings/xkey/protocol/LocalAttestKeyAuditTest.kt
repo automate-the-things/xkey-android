@@ -194,7 +194,7 @@ class LocalAttestKeyAuditTest {
 
     @Test
     fun aThrownAttestationFailureRecordsOneFailedEntry() = runTest {
-        // API 28+ reports a failed attestation by throwing, not by returning null.
+        // Android reports a failed attestation by throwing, not by returning null.
         every {
             keystoreManager.getKeyAttestationWithChallenge(KEY_ID, any())
         } throws AttestationException("No certificate chain available for attestation key")

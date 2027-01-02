@@ -61,8 +61,10 @@ import org.junit.runner.RunWith
  * `XKeyGattService` reads when it decides what to start.
  *
  * The trusted-computing, USB and media-signing stores are snapshotted in
- * @Before and restored in @After; the media signing service is stopped there
- * too, since the auto-sign flow really does start a foreground service.
+ * @Before and restored in @After for the suites after this one; the media signing
+ * service is stopped there too, since the auto-sign flow really does start a
+ * foreground service. The stores are the run's own: the app's settings are not
+ * used.
  */
 @RunWith(AndroidJUnit4::class)
 class SettingsTrustAndConnectivityFlowTest {

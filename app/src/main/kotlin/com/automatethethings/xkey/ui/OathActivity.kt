@@ -93,6 +93,7 @@ class OathActivity : AppCompatActivity() {
     private lateinit var codeClipboard: OathCodeClipboard
     private lateinit var adapter: OathAdapter
 
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var recyclerView: RecyclerView
@@ -129,7 +130,7 @@ class OathActivity : AppCompatActivity() {
         when (val scan = QrScanResult.from(result)) {
             is QrScanResult.Scanned -> if (scan.value.startsWith("otpauth://")) importScannedUri(scan.value)
             QrScanResult.CameraDenied ->
-                Snackbar.make(rootLayout, R.string.qr_camera_denied, Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(rootLayout, R.string.qr_camera_denied, Snackbar.LENGTH_LONG))
             QrScanResult.Cancelled -> Unit
         }
     }
@@ -662,20 +663,20 @@ class OathActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 codeClipboard.copy(oathId)
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     R.string.oath_code_copied,
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // The exception text can quote key material: one generic message.
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     R.string.oath_code_unavailable,
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             }
         }
     }
@@ -737,17 +738,17 @@ class OathActivity : AppCompatActivity() {
         when (outcome) {
             is OathDesktopActions.Outcome.Code -> showDesktopCodeDialog(outcome.deadline)
             is OathDesktopActions.Outcome.Copied ->
-                Snackbar.make(rootLayout, R.string.oath_desktop_copied, Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(rootLayout, R.string.oath_desktop_copied, Snackbar.LENGTH_SHORT))
             OathDesktopActions.Outcome.NotConnected ->
-                Snackbar.make(rootLayout, R.string.oath_desktop_not_connected, Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(rootLayout, R.string.oath_desktop_not_connected, Snackbar.LENGTH_SHORT))
             OathDesktopActions.Outcome.NotOnDesktop ->
-                Snackbar.make(rootLayout, R.string.oath_desktop_not_linked, Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(rootLayout, R.string.oath_desktop_not_linked, Snackbar.LENGTH_SHORT))
             is OathDesktopActions.Outcome.Failed ->
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.oath_desktop_failed, outcome.message),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
         }
     }
 
@@ -825,11 +826,11 @@ class OathActivity : AppCompatActivity() {
                 lifecycleScope.launch {
                     try {
                         repository.deleteCredential(item.credential.oathId)
-                        Snackbar.make(
+                        messages.show(Snackbar.make(
                             rootLayout,
                             R.string.oath_credential_deleted,
                             Snackbar.LENGTH_SHORT
-                        ).show()
+                        ))
                     } catch (e: Exception) {
                         showError(e)
                     }
@@ -846,11 +847,11 @@ class OathActivity : AppCompatActivity() {
      * instance — and that reason is the only thing that lets a user fix it.
      */
     private fun showError(error: Throwable) {
-        Snackbar.make(
+        messages.show(Snackbar.make(
             rootLayout,
             getString(R.string.oath_error, error.message ?: error.javaClass.simpleName),
             Snackbar.LENGTH_LONG
-        ).show()
+        ))
     }
 
     // -------------------------------------------------------------------------
@@ -884,11 +885,11 @@ class OathActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 repository.importFromUri(uri)
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     R.string.oath_credential_added,
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             } catch (e: Exception) {
                 showError(e)
             }
@@ -908,11 +909,11 @@ class OathActivity : AppCompatActivity() {
                         digits = digits,
                         period = period
                     )
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         R.string.oath_credential_added,
                         Snackbar.LENGTH_SHORT
-                    ).show()
+                    ))
                 } catch (e: Exception) {
                     showError(e)
                 }

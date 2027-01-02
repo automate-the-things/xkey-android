@@ -37,11 +37,14 @@ import org.junit.runner.RunWith
  *    because an emulator has no enrolled biometrics and Keystore refuses to
  *    generate auth-bound keys without them.
  *
- * Run with:
+ * `make e2e-device` runs this. By hand, with both APKs installed:
  * ```
- * ./gradlew connectedDebugAndroidTest \
- *   -Pandroid.testInstrumentationRunnerArguments.class=com.automatethethings.xkey.e2e.TcpHsmSettingEnabler
+ * adb shell am instrument -w -e settings app \
+ *   -e class com.automatethethings.xkey.e2e.TcpHsmSettingEnabler \
+ *   com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
  * ```
+ * Without `settings app` it changes the settings of its own run only, and says so
+ * in the output.
  */
 @RunWith(AndroidJUnit4::class)
 class TcpHsmSettingEnabler {
@@ -57,5 +60,6 @@ class TcpHsmSettingEnabler {
         val biometricSettings = BiometricSettingsRepository(context)
         biometricSettings.updateUserVerificationPolicy(UserVerificationPolicy.DISABLED)
         biometricSettings.updateAttestationBiometricPolicy(AttestationBiometricPolicy.NEVER)
+        noteSettingsOfRun()
     }
 }

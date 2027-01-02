@@ -16,14 +16,22 @@ This software is dual-licensed:
 
 THIRD-PARTY COMPONENTS
 
-This software uses the following open-source components:
+This software uses the following open-source components. The complete list, with
+the version, copyright lines and licence text of every part built into the app,
+is app/src/main/res/raw/third_party_notices.md. The app shows it under Settings,
+Licences.
 
 ## AndroidX (Jetpack) libraries
+Core, AppCompat, Activity, Fragment, Lifecycle, Security Crypto, Biometric,
+DataStore, Room, Credentials, ExifInterface, CameraX and Media3. The icon
+ic_chevron_right of the app has the drawing of exo_ic_chevron_right in Media3.
 Copyright (c) The Android Open Source Project
 License: Apache License 2.0
 https://developer.android.com/jetpack/androidx
 
 ## Material Components for Android
+The icon ic_check_circle of the app has the drawing of ic_mtrl_checked_circle in
+this library.
 Copyright (c) The Android Open Source Project
 License: Apache License 2.0
 https://github.com/material-components/material-components-android
@@ -57,6 +65,11 @@ https://bitbucket.org/b_c/jose4j
 Copyright (c) The Legion of the Bouncy Castle Inc.
 License: MIT License
 https://www.bouncycastle.org
+
+## Argon2 reference implementation (phc-winner-argon2)
+Copyright 2015 Daniel Dinu, Dmitry Khovratovich, Jean-Philippe Aumasson, and Samuel Neves
+License: CC0 1.0 Universal or Apache License 2.0; used here under Apache License 2.0
+https://github.com/P-H-C/phc-winner-argon2
 
 ## JSON-java (org.json)
 License: Public Domain

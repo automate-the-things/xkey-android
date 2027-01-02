@@ -29,7 +29,9 @@ import com.automatethethings.xkey.policy.PolicyPayload
 import com.automatethethings.xkey.settings.forcesAttestation
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ScreenWork
 import com.google.android.material.materialswitch.MaterialSwitch
+import java.time.Duration
 import java.time.Instant
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -73,9 +75,13 @@ class SettingsLockedStateTest {
 
     @After
     fun tearDown() {
-        controller?.let { runCatching { it.pause().stop().destroy() } }
-        XKeyDatabase.closeAndClear()
-        FakeAndroidKeyStore.clear()
+        try {
+            controller?.let { runCatching { it.pause().stop().destroy() } }
+            controller?.let { ScreenWork.awaitEnd(it.get()) }
+        } finally {
+            XKeyDatabase.closeAndClear()
+            FakeAndroidKeyStore.clear()
+        }
     }
 
     // --- which controls a policy locks -------------------------------
@@ -116,6 +122,10 @@ class SettingsLockedStateTest {
         assertEquals(
             setOf(PolicyLockedControl.NATIVE_USB, PolicyLockedControl.TCP_HSM),
             policyLockedControls(applied(PhonePolicy(phoneAllowNativeUsb = false, phoneAllowTcpTransport = false)))
+        )
+        assertEquals(
+            setOf(PolicyLockedControl.TPM_CERTIFICATE_DAYS),
+            policyLockedControls(applied(PhonePolicy(phoneTpmCertificateValidity = Duration.ofDays(30))))
         )
     }
 

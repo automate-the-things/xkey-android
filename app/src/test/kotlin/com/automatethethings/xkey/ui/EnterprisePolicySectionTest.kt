@@ -9,6 +9,7 @@ import com.automatethethings.xkey.policy.CanonicalJson
 import com.automatethethings.xkey.policy.JsonObject
 import com.automatethethings.xkey.policy.PolicyPayload
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -46,4 +47,25 @@ class EnterprisePolicySectionTest {
             enterprisePolicyStatus(EffectivePolicy.Unreadable, res),
         )
     }
+
+    @Test
+    fun `the derivation in force is shown`() {
+        val argon2id = "PINs and vault passphrases: Argon2id"
+        assertEquals("no policy", argon2id, policyDerivationStatus(EffectivePolicy.None, res))
+        assertEquals("no field", argon2id, policyDerivationStatus(applied(payload(3)), res))
+        assertEquals("false", argon2id, policyDerivationStatus(approvedAlgorithms(false), res))
+        assertNull("a policy that cannot be read", policyDerivationStatus(EffectivePolicy.Unreadable, res))
+    }
+
+    @Test
+    fun `PBKDF2 is shown as approved and its code as not validated`() {
+        assertEquals(
+            "PINs and vault passphrases: PBKDF2, required by your organization. Approved algorithm; " +
+                "the code that computes it is not a validated module",
+            policyDerivationStatus(approvedAlgorithms(true), res),
+        )
+    }
+
+    private fun approvedAlgorithms(required: Boolean) =
+        applied(payload(3, extra = "\"phone_require_approved_algorithms\":$required"))
 }

@@ -218,11 +218,10 @@ class KeystoreManagerUserAuthTest {
     }
 
     /**
-     * On API 28-30 a Keystore key handle names its alias, not the key: once
-     * the alias is deleted and regenerated, `initSign` on the old handle
-     * signs with the replacement. Here the alias is replaced while the
-     * prompt that comes before `initSign` waits; the call must refuse rather
-     * than sign with a key the user never selected.
+     * The alias is replaced while the prompt that comes before `initSign`
+     * waits, and here `initSign` on the old handle signs with the
+     * replacement; the call must refuse rather than sign with a key the user
+     * never selected.
      */
     private fun assertRefusesKeyReplacedDuringPrompt(sdk: Int, keyInfoReadable: Boolean) {
         val original = mockk<PrivateKey>()
@@ -268,12 +267,12 @@ class KeystoreManagerUserAuthTest {
 
     @Test
     fun `sign refuses a time-window key replaced under its alias while the prompt waits`() {
-        for (sdk in 28..30) assertRefusesKeyReplacedDuringPrompt(sdk, keyInfoReadable = true)
+        for (sdk in listOf(31, 36)) assertRefusesKeyReplacedDuringPrompt(sdk, keyInfoReadable = true)
     }
 
     @Test
     fun `sign refuses a key replaced under its alias while the fallback prompt waits`() {
-        for (sdk in 28..30) assertRefusesKeyReplacedDuringPrompt(sdk, keyInfoReadable = false)
+        for (sdk in listOf(31, 36)) assertRefusesKeyReplacedDuringPrompt(sdk, keyInfoReadable = false)
     }
 
     @Test

@@ -106,6 +106,17 @@ class AuditLogActivity : AppCompatActivity() {
         @VisibleForTesting
         @Volatile
         var deleteConfirmation: DeleteConfirmation = BiometricConfirmation
+
+        /**
+         * Where the screen takes its log from. Reading, export, Clear all and
+         * Delete older all go through this one DAO. Tests swap it; production
+         * uses the app's database.
+         */
+        @VisibleForTesting
+        @Volatile
+        internal var auditLogSource: (Context) -> AuditLogDao = {
+            XKeyDatabase.getInstance(it).auditLogDao()
+        }
     }
 
     /** Confirms a destructive audit log action is the device owner's. */
@@ -136,13 +147,14 @@ class AuditLogActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private val auditLogDao: AuditLogDao by lazy {
-        XKeyDatabase.getInstance(this).auditLogDao()
+        auditLogSource(this)
     }
 
     // -------------------------------------------------------------------------
     // UI Components
     // -------------------------------------------------------------------------
 
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var recyclerView: RecyclerView
@@ -882,11 +894,11 @@ class AuditLogActivity : AppCompatActivity() {
                         showNothingDeleted(e)
                         return@launch
                     }
-                    Snackbar.make(rootLayout, getString(R.string.audit_logs_cleared), Snackbar.LENGTH_SHORT).show()
+                    messages.show(Snackbar.make(rootLayout, getString(R.string.audit_logs_cleared), Snackbar.LENGTH_SHORT))
                 }
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -895,14 +907,14 @@ class AuditLogActivity : AppCompatActivity() {
      */
     private suspend fun authenticated(title: String): Boolean {
         if (deleteConfirmation.confirm(this, title)) return true
-        Snackbar.make(rootLayout, getString(R.string.audit_delete_not_authenticated), Snackbar.LENGTH_SHORT).show()
+        messages.show(Snackbar.make(rootLayout, getString(R.string.audit_delete_not_authenticated), Snackbar.LENGTH_SHORT))
         return false
     }
 
     /** Says that a delete failed; it is one transaction, so every entry is still there. */
     private fun showNothingDeleted(e: Exception) {
         android.util.Log.w("AuditLogActivity", "Audit log delete failed: ${e.javaClass.simpleName}")
-        Snackbar.make(rootLayout, R.string.audit_logs_not_deleted, Snackbar.LENGTH_LONG).show()
+        messages.show(Snackbar.make(rootLayout, R.string.audit_logs_not_deleted, Snackbar.LENGTH_LONG))
     }
 
     private fun confirmDeleteOlderLogs() {
@@ -921,11 +933,13 @@ class AuditLogActivity : AppCompatActivity() {
                         showNothingDeleted(e)
                         return@launch
                     }
-                    Snackbar.make(rootLayout, getString(R.string.audit_old_logs_deleted, deleted), Snackbar.LENGTH_SHORT).show()
+                    messages.show(
+                        Snackbar.make(rootLayout, getString(R.string.audit_old_logs_deleted, deleted), Snackbar.LENGTH_SHORT)
+                    )
                 }
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun showDateRangePicker() {
@@ -992,7 +1006,7 @@ class AuditLogActivity : AppCompatActivity() {
 
                 shareFile(file, "application/json")
             } catch (e: Exception) {
-                Snackbar.make(rootLayout, getString(R.string.audit_log_export_failed), Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(rootLayout, getString(R.string.audit_log_export_failed), Snackbar.LENGTH_SHORT))
             }
         }
     }
@@ -1023,7 +1037,7 @@ class AuditLogActivity : AppCompatActivity() {
 
                 shareFile(file, "text/csv")
             } catch (e: Exception) {
-                Snackbar.make(rootLayout, getString(R.string.audit_log_export_failed), Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(rootLayout, getString(R.string.audit_log_export_failed), Snackbar.LENGTH_SHORT))
             }
         }
     }

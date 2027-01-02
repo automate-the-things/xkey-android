@@ -18,12 +18,14 @@ import android.content.Context
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.automatethethings.xkey.audit.NoAuditEntries
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -35,29 +37,30 @@ import org.junit.runner.RunWith
  * takes nullable arguments and must leave the untouched fields alone), the
  * method-order round trip through a comma-separated string, and the decode
  * fallback when that string names a method this build no longer has.
+ *
+ * Each test has a settings file of its own ([RunPreferences]), so it starts
+ * empty and the settings of the app stay as they are.
  */
 @RunWith(AndroidJUnit4::class)
 class BootstrapSettingsRepositoryTest {
 
+    /** The changes are made in the store of the test, so the log of the app says nothing of them. */
+    @get:Rule
+    val noAuditEntries = NoAuditEntries()
+
     private lateinit var repository: BootstrapSettingsRepository
-    private lateinit var snapshot: BootstrapSettingsData
+    private lateinit var preferences: RunPreferences
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = BootstrapSettingsRepository(context)
-        runBlocking {
-            snapshot = repository.getSettings()
-            repository.clearSettings()
-        }
+        preferences = RunPreferences(context.cacheDir, "BootstrapSettingsRepositoryTest")
+        repository = BootstrapSettingsRepository(preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            repository.clearSettings()
-            repository.updateSettings(snapshot)
-        }
+        preferences.close()
     }
 
     @Test
@@ -68,8 +71,6 @@ class BootstrapSettingsRepositoryTest {
             perMethodTimeoutSeconds = 30,
             daneEnabled = false,
             daneServerUrl = "https://dane.example.test:8443",
-            daneDnsServer = "1.1.1.1:53",
-            daneDnsOverTls = true,
             daneRequireDnssec = false,
             noiseEnabled = true,
             noiseServerAddr = "noise.example.test:8445",
@@ -78,7 +79,9 @@ class BootstrapSettingsRepositoryTest {
             spkiServerUrl = "https://spki.example.test:8443",
             spkiPinSha256 = "cd".repeat(32),
             directEnabled = true,
-            directServerUrl = "https://direct.example.test:8443"
+            directServerUrl = "https://direct.example.test:8443",
+            nameLookup = NameLookupChoice.PHONE,
+            dnsServers = listOf("192.0.2.1:53", "192.0.2.2#dns.example.test")
         )
 
         repository.updateSettings(written)
@@ -158,8 +161,6 @@ class BootstrapSettingsRepositoryTest {
         repository.updateDaneSettings(
             enabled = true,
             serverUrl = "https://dane.example.test:8443",
-            dnsServer = "9.9.9.9:53",
-            dnsOverTls = true,
             requireDnssec = false
         )
 
@@ -167,9 +168,18 @@ class BootstrapSettingsRepositoryTest {
 
         val settings = repository.getSettings()
         assertEquals("https://other.example.test:8443", settings.daneServerUrl)
-        assertEquals("9.9.9.9:53", settings.daneDnsServer)
-        assertTrue(settings.daneDnsOverTls)
+        assertTrue(settings.daneEnabled)
         assertFalse(settings.daneRequireDnssec)
+    }
+
+    @Test
+    fun updateNameLookupSettings_writesOnlyTheSuppliedFields() = runBlocking {
+        assertTrue(repository.updateNameLookupSettings(NameLookupChoice.PLAIN, listOf("192.0.2.1:53")))
+        assertTrue(repository.updateNameLookupSettings(NameLookupChoice.TLS))
+
+        val settings = repository.getSettings()
+        assertEquals(NameLookupChoice.TLS, settings.nameLookup)
+        assertEquals(listOf("192.0.2.1:53"), settings.dnsServers)
     }
 
     @Test

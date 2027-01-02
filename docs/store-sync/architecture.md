@@ -1,6 +1,8 @@
 # Store sync architecture
 
-> **Status: REFERENCE** · Scope: trust store, OATH and password sync with a paired desktop · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: trust store, OATH and password sync with a paired desktop · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > How xKey synchronizes its trust store, OATH credentials and passwords with a paired desktop.
 
 ## Summary
@@ -69,7 +71,10 @@ vault is locked.
 - Certificates: skipped when the fingerprint is already in the trust store,
   the PEM does not decode, or `TrustStoreRepository.importSyncedCertificate`
   rejects it (self-signed, unparsable or not stored); otherwise imported with
-  the `purpose` field as its label (`sync` when blank).
+  the `purpose` field as its label (`sync` when blank). The merge first
+  repairs damaged trust store metadata, so that it is repaired also when every
+  certificate is on the phone already. A repair that fails is logged and the
+  merge goes on.
 - OATH: an entry without an id, secret or account name is skipped, and so is
   one with an invalid field, such as a secret that is not Base32. A missing id
   or `account_name` is read from `name`. The rest go through

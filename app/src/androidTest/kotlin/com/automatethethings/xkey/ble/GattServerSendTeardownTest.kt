@@ -193,10 +193,6 @@ class GattServerSendTeardownTest {
      */
     @Test
     fun aStopBetweenFragmentsEndsTheSendWithoutThrowing(): Unit = runBlocking {
-        assumeTrue(
-            "mocking the final server handle needs API 28",
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
-        )
         connectAtMtu247()
         writeCccd()
         val handle = AcceptingServerHandle(probe.gattServerHandle!!, probe.responseCharacteristic!!)

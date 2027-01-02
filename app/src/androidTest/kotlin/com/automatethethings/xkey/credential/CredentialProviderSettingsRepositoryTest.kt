@@ -18,6 +18,7 @@ import android.content.Context
 import android.os.Build
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.automatethethings.xkey.settings.RunPreferences
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -35,31 +36,26 @@ import org.junit.runner.RunWith
  * on, because a passkey provider that opts itself in would start intercepting
  * WebAuthn ceremonies the user never asked xKey to handle.
  *
- * The store is shared with the running app, so the device's own value is
- * snapshotted in `@Before` and restored in `@After`.
+ * Each test has a settings file of its own ([RunPreferences]), so it starts
+ * empty and the choice made in the app stays as it is.
  */
 @RunWith(AndroidJUnit4::class)
 class CredentialProviderSettingsRepositoryTest {
 
+    private lateinit var context: Context
     private lateinit var repository: CredentialProviderSettingsRepository
-    private var snapshot: Boolean = false
+    private lateinit var preferences: RunPreferences
 
     @Before
     fun setUp() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = CredentialProviderSettingsRepository(context)
-        runBlocking {
-            snapshot = repository.getSettings().isEnabled
-            repository.clearSettings()
-        }
+        context = ApplicationProvider.getApplicationContext()
+        preferences = RunPreferences(context.cacheDir, "CredentialProviderSettingsRepositoryTest")
+        repository = CredentialProviderSettingsRepository(context, preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            repository.clearSettings()
-            if (snapshot) repository.setEnabled(true)
-        }
+        preferences.close()
     }
 
     // -------------------------------------------------------------------------
@@ -94,10 +90,12 @@ class CredentialProviderSettingsRepositoryTest {
 
     @Test
     fun aSecondRepositoryInstanceSeesTheSameStoredValue() = runBlocking {
-        val context = ApplicationProvider.getApplicationContext<Context>()
         repository.setEnabled(true)
 
-        assertTrue(CredentialProviderSettingsRepository(context).getSettings().isEnabled)
+        val second = CredentialProviderSettingsRepository(context, preferences.store)
+        assertTrue(second.getSettings().isEnabled)
+        val restarted = CredentialProviderSettingsRepository(context, preferences.reopen())
+        assertTrue("the value is in the file", restarted.getSettings().isEnabled)
     }
 
     // -------------------------------------------------------------------------

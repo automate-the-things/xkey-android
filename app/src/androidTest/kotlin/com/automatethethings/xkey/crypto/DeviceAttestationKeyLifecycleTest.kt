@@ -26,6 +26,7 @@ import java.security.SecureRandom
 import java.security.Signature
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
+import java.util.UUID
 import javax.crypto.KeyGenerator
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -43,12 +44,14 @@ import org.junit.runner.RunWith
  * what replaces it, what its leaf attests, and how [DeviceAttestationKey.sign]
  * fails. [DeviceAttestationKeyTest] covers the steady state of a key that
  * already exists; every case here starts from a known Keystore entry under
- * [DeviceAttestationKey.ALIAS] and deletes it afterwards.
+ * [alias] and deletes it afterwards. The alias carries an id made for this
+ * run, so the key by which paired desktops know the app is never touched.
  */
 @RunWith(AndroidJUnit4::class)
 class DeviceAttestationKeyLifecycleTest {
 
     private val keyStore: KeyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+    private val alias = "attestation_lifecycle_test_${UUID.randomUUID()}"
 
     @Before
     fun startWithoutAKey() {
@@ -66,7 +69,7 @@ class DeviceAttestationKeyLifecycleTest {
 
     @Test
     fun chainMintsTheKeyOnFirstUseAndReturnsTheSameChainAfter() {
-        val dak = DeviceAttestationKey()
+        val dak = DeviceAttestationKey(alias)
         assertFalse("precondition: no key under the alias", dak.exists())
 
         val first = dak.chain()
@@ -84,7 +87,7 @@ class DeviceAttestationKeyLifecycleTest {
 
     @Test
     fun signOnAnInstallWithNoKeyMintsItAndVerifiesUnderItsLeaf() {
-        val dak = DeviceAttestationKey()
+        val dak = DeviceAttestationKey(alias)
         val message = randomBytes(48)
 
         val signature = dak.sign(message)
@@ -92,7 +95,7 @@ class DeviceAttestationKeyLifecycleTest {
         assertTrue("sign() mints the key on demand, as chain() does", dak.exists())
         assertTrue(
             "the signature verifies under the leaf of the key it minted",
-            verify(DeviceAttestationKey().chain().first(), message, signature)
+            verify(DeviceAttestationKey(alias).chain().first(), message, signature)
         )
     }
 
@@ -102,7 +105,7 @@ class DeviceAttestationKeyLifecycleTest {
 
     @Test
     fun rotateMintsANewLeafKeyAndReturnsTheChainItStores() {
-        val dak = DeviceAttestationKey()
+        val dak = DeviceAttestationKey(alias)
         val before = dak.chain().first()
         val fingerprintBefore = dak.fingerprint()
 
@@ -120,7 +123,7 @@ class DeviceAttestationKeyLifecycleTest {
 
     @Test
     fun rotateWithNoKeyMintsOne() {
-        val dak = DeviceAttestationKey()
+        val dak = DeviceAttestationKey(alias)
 
         val chain = dak.rotate()
 
@@ -139,7 +142,7 @@ class DeviceAttestationKeyLifecycleTest {
      */
     @Test
     fun theLeafAttestsExactlyTheGenesisChallenge() {
-        val leaf = DeviceAttestationKey().chain().first()
+        val leaf = DeviceAttestationKey(alias).chain().first()
 
         val extension = leaf.getExtensionValue(KEY_DESCRIPTION_OID)
         assertNotNull("the leaf must carry the key attestation extension", extension)
@@ -149,7 +152,7 @@ class DeviceAttestationKeyLifecycleTest {
 
     @Test
     fun theLeafKeyIsAP256EcKey() {
-        val leaf = DeviceAttestationKey().chain().first()
+        val leaf = DeviceAttestationKey(alias).chain().first()
         assertEquals("EC", leaf.publicKey.algorithm)
         assertEquals(
             "a P-256 key in SubjectPublicKeyInfo is 91 bytes",
@@ -171,7 +174,7 @@ class DeviceAttestationKeyLifecycleTest {
         KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE).run {
             init(
                 KeyGenParameterSpec.Builder(
-                    DeviceAttestationKey.ALIAS,
+                    alias,
                     KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
                 )
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -180,15 +183,15 @@ class DeviceAttestationKeyLifecycleTest {
             )
             generateKey()
         }
-        assertTrue("precondition: the alias is taken", keyStore.containsAlias(DeviceAttestationKey.ALIAS))
+        assertTrue("precondition: the alias is taken", keyStore.containsAlias(alias))
 
-        val dak = DeviceAttestationKey()
+        val dak = DeviceAttestationKey(alias)
         val chain = dak.chain()
 
         assertTrue("the replacement carries an attestation chain", chain.size >= 2)
         assertTrue(
             "the alias now holds a signing key pair",
-            keyStore.getEntry(DeviceAttestationKey.ALIAS, null) is KeyStore.PrivateKeyEntry
+            keyStore.getEntry(alias, null) is KeyStore.PrivateKeyEntry
         )
         val message = randomBytes(32)
         assertTrue(verify(chain.first(), message, dak.sign(message)))
@@ -204,17 +207,17 @@ class DeviceAttestationKeyLifecycleTest {
     fun aStoredKeyWithASelfSignedChainIsReplacedRatherThanReturned() {
         KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE).run {
             initialize(
-                KeyGenParameterSpec.Builder(DeviceAttestationKey.ALIAS, KeyProperties.PURPOSE_SIGN)
+                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                     .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                     .setDigests(KeyProperties.DIGEST_SHA256)
                     .build()
             )
             generateKeyPair()
         }
-        val planted = keyStore.getCertificateChain(DeviceAttestationKey.ALIAS)
+        val planted = keyStore.getCertificateChain(alias)
         assertEquals("precondition: an unattested key has a lone certificate", 1, planted.size)
 
-        val dak = DeviceAttestationKey()
+        val dak = DeviceAttestationKey(alias)
         val chain = dak.chain()
 
         assertTrue("a stored lone certificate is not an attestation chain", chain.size >= 2)
@@ -238,7 +241,7 @@ class DeviceAttestationKeyLifecycleTest {
     fun aKeyTheKeystoreRefusesToSignWithThrowsSigningException() {
         KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, ANDROID_KEYSTORE).run {
             initialize(
-                KeyGenParameterSpec.Builder(DeviceAttestationKey.ALIAS, KeyProperties.PURPOSE_VERIFY)
+                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_VERIFY)
                     .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
                     .setDigests(KeyProperties.DIGEST_SHA256)
                     .setAttestationChallenge(AttestTranscript.GENESIS_CHALLENGE)
@@ -248,7 +251,7 @@ class DeviceAttestationKeyLifecycleTest {
         }
 
         try {
-            DeviceAttestationKey().sign(randomBytes(32))
+            DeviceAttestationKey(alias).sign(randomBytes(32))
             fail("a verify-only key must not sign")
         } catch (expected: SigningException) {
             // expected
@@ -260,8 +263,8 @@ class DeviceAttestationKeyLifecycleTest {
     // -----------------------------------------------------------------
 
     private fun deleteAlias() {
-        if (keyStore.containsAlias(DeviceAttestationKey.ALIAS)) {
-            keyStore.deleteEntry(DeviceAttestationKey.ALIAS)
+        if (keyStore.containsAlias(alias)) {
+            keyStore.deleteEntry(alias)
         }
     }
 

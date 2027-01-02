@@ -23,6 +23,7 @@ import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapTimeout
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
+import com.automatethethings.xkey.settings.NameLookupChoice
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.ui.SettingsFlowSupport.assertEventuallyMethodShown
@@ -61,7 +62,8 @@ import org.junit.runner.RunWith
  * depends on connectivity.
  *
  * Bootstrap and trusted-computing settings are snapshotted in @Before and
- * restored in @After.
+ * restored in @After for the suites after this one. They are the run's own: the
+ * app's settings are not used.
  */
 @RunWith(AndroidJUnit4::class)
 class SettingsBootstrapFlowTest {
@@ -201,13 +203,25 @@ class SettingsBootstrapFlowTest {
         setFieldAndBlur(scenario, "DANE server URL", DANE_URL) {
             methodSectionEditTexts(it, DANE).getOrNull(0)
         }
-        setFieldAndBlur(scenario, "DANE DNS server", DANE_DNS) {
-            methodSectionEditTexts(it, DANE).getOrNull(1)
+
+        awaitCondition("The DANE field should be persisted") {
+            currentBootstrap().daneServerUrl == DANE_URL
+        }
+    }
+
+    /** They belong to no method: each download looks its server up through them. */
+    @Test
+    fun dnsServersField_persistsOnFocusLoss() {
+        seedBootstrap(BootstrapSettingsData(autoBootstrapEnabled = true, daneEnabled = true))
+
+        val scenario = launchWithMethodsVisible()
+
+        setFieldAndBlur(scenario, "DNS servers", DNS_SERVERS.joinToString(", ")) {
+            editTextNearLabel(it, context.getString(R.string.bootstrap_dns_servers_label))
         }
 
-        awaitCondition("Both DANE fields should be persisted") {
-            val settings = currentBootstrap()
-            settings.daneServerUrl == DANE_URL && settings.daneDnsServer == DANE_DNS
+        awaitCondition("The DNS servers should be persisted") {
+            currentBootstrap().dnsServers == DNS_SERVERS
         }
     }
 
@@ -272,36 +286,40 @@ class SettingsBootstrapFlowTest {
                 autoBootstrapEnabled = true,
                 daneEnabled = true,
                 daneServerUrl = DANE_URL,
-                daneDnsServer = DANE_DNS
+                dnsServers = DNS_SERVERS
             )
         )
 
         val scenario = launchWithMethodsVisible()
 
         val values = withActivity(scenario) { activity ->
-            methodSectionEditTexts(activity.window.decorView, DANE).map { it.text.toString() }
+            val root = activity.window.decorView
+            methodSectionEditTexts(root, DANE).map { it.text.toString() } +
+                editTextNearLabel(root, context.getString(R.string.bootstrap_dns_servers_label))?.text.toString()
         }
-        assertEquals(listOf(DANE_URL, DANE_DNS), values)
+        assertEquals(listOf(DANE_URL, DNS_SERVERS.joinToString("\n")), values)
     }
 
     @Test
-    fun daneDnsOverTlsToggle_persists() {
+    fun nameLookupChoice_persists() {
         seedBootstrap(
             BootstrapSettingsData(
                 autoBootstrapEnabled = true,
                 daneEnabled = true,
-                daneDnsOverTls = false
+                nameLookup = NameLookupChoice.PHONE
             )
         )
 
         val scenario = launchWithMethodsVisible()
 
-        setToggle(scenario, desired = true, describe = "DNS over TLS") {
-            rowSwitch(it, context.getString(R.string.bootstrap_dane_dot))
-        }
+        selectSpinnerItem(
+            scenario,
+            anchorItem = context.getString(R.string.bootstrap_name_lookup_phone),
+            targetItem = context.getString(R.string.bootstrap_name_lookup_tls)
+        )
 
-        awaitCondition("DNS over TLS should be persisted as on") {
-            currentBootstrap().daneDnsOverTls
+        awaitCondition("DNS over TLS should be persisted as the name lookup") {
+            currentBootstrap().nameLookup == NameLookupChoice.TLS
         }
     }
 
@@ -436,7 +454,7 @@ class SettingsBootstrapFlowTest {
         const val RUN_BOOTSTRAP_BUTTON = "Run Bootstrap Now"
 
         const val DANE_URL = "https://dane.uitest.invalid"
-        const val DANE_DNS = "9.9.9.9:53"
+        val DNS_SERVERS = listOf("192.0.2.1:53", "192.0.2.2#dns.uitest.invalid")
         const val NOISE_ADDR = "noise.uitest.invalid:8445"
         const val SPKI_URL = "https://spki.uitest.invalid"
         const val DIRECT_URL = "https://direct.uitest.invalid"

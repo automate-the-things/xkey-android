@@ -64,9 +64,9 @@ import org.json.JSONObject
  * test on both sides.
  *
  * `Build.VERSION.SDK_INT` reads as 0 off-device, so the client takes its
- * pre-Tiramisu branches: `connectGatt(context, autoConnect, callback)`,
- * `writeDescriptor(descriptor)` and `writeCharacteristic(characteristic)`.
- * Those are the branches this harness answers.
+ * pre-Tiramisu branches: `writeDescriptor(descriptor)` and
+ * `writeCharacteristic(characteristic)`. Those are the branches this harness
+ * answers.
  *
  * Every knob below is a `var` so a test can break one step and assert on how
  * the client reports it. Defaults describe a healthy desktop.
@@ -340,7 +340,12 @@ class BleClientHarness(
         every { device.name } returns deviceName
         every { device.address } returns address
         every {
-            device.connectGatt(any<Context>(), any<Boolean>(), any<BluetoothGattCallback>())
+            device.connectGatt(
+                any<Context>(),
+                any<Boolean>(),
+                any<BluetoothGattCallback>(),
+                BluetoothDevice.TRANSPORT_LE,
+            )
         } answers {
             if (!connectStarts) return@answers null
             val dialled = dialledGatt

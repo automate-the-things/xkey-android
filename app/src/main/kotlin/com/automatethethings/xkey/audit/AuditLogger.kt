@@ -913,7 +913,7 @@ object AuditLogger {
     suspend fun editAuditedSetting(
         dataStore: DataStore<Preferences>,
         settingName: String,
-        transform: (MutablePreferences) -> SettingChange?
+        transform: suspend (MutablePreferences) -> SettingChange?
     ) {
         editAuditedSettings(dataStore) { preferences ->
             listOfNotNull(transform(preferences)?.let { settingName to it })
@@ -928,10 +928,11 @@ object AuditLogger {
      *
      * @param dataStore The settings DataStore to write.
      * @param transform Applies the write and returns the setting names and changes to audit.
+     *   It runs inside the edit and may suspend, never on this [dataStore] itself.
      */
     suspend fun editAuditedSettings(
         dataStore: DataStore<Preferences>,
-        transform: (MutablePreferences) -> List<Pair<String, SettingChange>>
+        transform: suspend (MutablePreferences) -> List<Pair<String, SettingChange>>
     ) {
         withContext(NonCancellable) {
             var changes: List<Pair<String, SettingChange>> = emptyList()
@@ -1243,18 +1244,21 @@ object AuditLogger {
      * @param source The carrier it arrived through.
      * @param serial The policy's `policy_serial`, when it was read that far.
      * @param origin Who delivered it (a pushing desktop's public key hex), written as `peer` when known.
+     * @param keyId The key id of the retired key it was signed by or named, when that is the reason.
      */
     fun logPolicyRefused(
         reason: String,
         source: String,
         serial: Long? = null,
         origin: String? = null,
+        keyId: String? = null,
     ) {
         val details = JSONObject().apply {
             put("reason", reason)
             put("source", source)
             serial?.let { put("serial", it) }
             origin?.let { put("peer", it) }
+            keyId?.let { put("keyId", it) }
         }
         log(
             AuditLogEntity(

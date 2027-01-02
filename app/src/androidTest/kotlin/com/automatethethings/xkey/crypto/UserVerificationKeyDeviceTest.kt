@@ -110,25 +110,16 @@ class UserVerificationKeyDeviceTest {
             "a new biometric enrollment must invalidate the UVK",
             info.isInvalidatedByBiometricEnrollment
         )
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            assertEquals(
-                "a timeout of 0 means one authentication per use",
-                0,
-                info.userAuthenticationValidityDurationSeconds
-            )
-        } else {
-            assertTrue(
-                "no authentication window: every use must be authenticated",
-                info.userAuthenticationValidityDurationSeconds <= 0
-            )
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            assertEquals(
-                "only a Class 3 biometric may unlock the UVK, never a device credential",
-                KeyProperties.AUTH_BIOMETRIC_STRONG,
-                info.userAuthenticationType
-            )
-        }
+        assertEquals(
+            "a timeout of 0 means one authentication per use",
+            0,
+            info.userAuthenticationValidityDurationSeconds
+        )
+        assertEquals(
+            "only a Class 3 biometric may unlock the UVK, never a device credential",
+            KeyProperties.AUTH_BIOMETRIC_STRONG,
+            info.userAuthenticationType
+        )
 
         assertEquals(KeyProperties.PURPOSE_SIGN, info.purposes)
         assertEquals(256, info.keySize)
@@ -137,16 +128,11 @@ class UserVerificationKeyDeviceTest {
         assertEquals(KeyProperties.KEY_ALGORITHM_EC, publicKey.algorithm)
         assertEquals("the UVK must be on P-256", P256_ORDER, publicKey.params.order)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            assertTrue(
-                "the UVK must live in the TEE or StrongBox, got level ${info.securityLevel}",
-                info.securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT ||
-                    info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
-            )
-        } else {
-            @Suppress("DEPRECATION")
-            assertTrue("the UVK must live in secure hardware", info.isInsideSecureHardware)
-        }
+        assertTrue(
+            "the UVK must live in the TEE or StrongBox, got level ${info.securityLevel}",
+            info.securityLevel == KeyProperties.SECURITY_LEVEL_TRUSTED_ENVIRONMENT ||
+                info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
+        )
     }
 
     /**

@@ -54,9 +54,10 @@ import org.junit.runner.RunWith
  * five distinct failure messages, the lockout card and its countdown, and the
  * state-dependent rebuild of the action cards.
  *
- * PIN state is global, persisted in DataStore and shared with the BLE/USB/TCP
- * request handler, so every test here would otherwise leak into the rest of the
- * device's suites. The whole [PinSettingsData] snapshot is therefore captured
+ * PIN state is persisted in DataStore and shared with the BLE/USB/TCP request
+ * handler. The store is the run's own, so the app's PINs are never touched, but
+ * every class of the run shares it, and every test here would otherwise leak into
+ * the classes after it. The whole [PinSettingsData] snapshot is therefore captured
  * in @Before, replaced with a clean default, and written back verbatim in
  * @After -- including `maxPinAttempts`, which some tests lower so a lockout can
  * be reached in two attempts instead of five.
@@ -83,7 +84,7 @@ class PinManagementFlowTest {
     private lateinit var context: Context
     private lateinit var repository: PinSettingsRepository
 
-    /** The device's PIN state before this suite ran; restored in @After. */
+    /** The run's PIN state before this suite; restored in @After. */
     private lateinit var original: PinSettingsData
 
     @Before
@@ -261,7 +262,7 @@ class PinManagementFlowTest {
         awaitPinText(scenario, title(R.string.pin_success_so_changed))
         assertTrue(
             "The new SO PIN should verify after the change",
-            runBlocking { PinManager(repository).verifySOPIN(OTHER_PIN) }
+            runBlocking { PinManager(repository, { false }).verifySOPIN(OTHER_PIN) }
         )
     }
 
@@ -286,7 +287,7 @@ class PinManagementFlowTest {
         )
         assertTrue(
             "The original SO PIN should still verify",
-            runBlocking { PinManager(repository).verifySOPIN(SO_PIN) }
+            runBlocking { PinManager(repository, { false }).verifySOPIN(SO_PIN) }
         )
     }
 
@@ -328,7 +329,7 @@ class PinManagementFlowTest {
         awaitPinText(scenario, title(R.string.pin_success_user_changed))
         assertTrue(
             "The new User PIN should verify after the change",
-            runBlocking { PinManager(repository).verifyUserPIN(OTHER_PIN) }
+            runBlocking { PinManager(repository, { false }).verifyUserPIN(OTHER_PIN) }
         )
     }
 
@@ -636,12 +637,12 @@ class PinManagementFlowTest {
 
     /** Provisions the SO PIN through the real manager, hash and all. */
     private fun provisionSoPin() {
-        runBlocking { PinManager(repository).setSOPIN(currentSOPIN = null, newSOPIN = SO_PIN) }
+        runBlocking { PinManager(repository, { false }).setSOPIN(currentSOPIN = null, newSOPIN = SO_PIN) }
     }
 
     /** Provisions the User PIN through the real manager, hash and all. */
     private fun provisionUserPin() {
-        runBlocking { PinManager(repository).setUserPIN(soPIN = SO_PIN, newUserPIN = USER_PIN) }
+        runBlocking { PinManager(repository, { false }).setUserPIN(soPIN = SO_PIN, newUserPIN = USER_PIN) }
     }
 
     /** Puts the User PIN into a lockout that expires [durationMs] from now. */

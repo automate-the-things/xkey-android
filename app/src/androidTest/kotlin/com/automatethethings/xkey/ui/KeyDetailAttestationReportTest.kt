@@ -16,7 +16,6 @@ package com.automatethethings.xkey.ui
 
 import android.content.Context
 import android.content.pm.PackageManager
-import android.os.Build
 import android.view.View
 import android.view.ViewGroup
 import android.widget.TextView
@@ -277,9 +276,7 @@ class KeyDetailAttestationReportTest {
      * makes, so the expectation holds on an emulator and on a StrongBox phone.
      */
     private fun deviceSecurityLevel(): String =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
-        ) {
+        if (context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)) {
             "StrongBox"
         } else {
             "TEE"

@@ -318,7 +318,7 @@ internal object DialogFlowSupport {
      * Returns the text currently on the system clipboard, or null when it is
      * empty.
      *
-     * Read through the activity: from Android 10 onwards only the focused
+     * Read through the activity: only the focused
      * foreground app may read the clipboard, so the instrumentation process
      * cannot ask on its own behalf.
      */

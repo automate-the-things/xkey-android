@@ -1,6 +1,8 @@
 # Noise pairing architecture
 
-> **Status: REFERENCE** · Scope: Noise pairing and message framing · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Scope: Noise pairing and message framing · Last verified: 2026-12-23
+> Conflicts with this document are defects. Fix them here first.
+>
 > How xKey runs the Noise_XX handshake, frames its JSON-RPC messages and pairs with a desktop. The wire shapes and handshake constants are in go-xkms `pkg/pairingproto`; go-xkey `pkg/pairing` is the desktop side that uses them.
 
 The same responder code runs on every transport. BLE drives it from

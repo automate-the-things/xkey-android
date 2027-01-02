@@ -41,6 +41,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ble.XKeyGattService
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.piv.PivAlgorithm
 import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.piv.PivSlot
@@ -51,6 +52,9 @@ import com.automatethethings.xkey.remote.RemoteKeyClient
 import com.automatethethings.xkey.remote.RemotePivCertificate
 import com.automatethethings.xkey.remote.RemotePivSignature
 import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
+import com.automatethethings.xkey.util.toUpperHex
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
@@ -64,7 +68,6 @@ import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
-import java.security.MessageDigest
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.text.SimpleDateFormat
@@ -115,6 +118,7 @@ class PivSlotDetailActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private lateinit var pivKeyManager: PivKeyManager
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private var currentSlotId: String? = null
@@ -471,11 +475,11 @@ class PivSlotDetailActivity : AppCompatActivity() {
                 }
                 setOnClickListener {
                     copyToClipboard("PIV Public Key Fingerprint", fingerprint)
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         rootLayout,
                         R.string.piv_fingerprint_copied,
                         Snackbar.LENGTH_SHORT
-                    ).show()
+                    ))
                 }
             }
             content.addView(fingerprintText)
@@ -754,11 +758,11 @@ class PivSlotDetailActivity : AppCompatActivity() {
         }
 
         if (algorithm == null) {
-            Snackbar.make(
+            messages.show(Snackbar.make(
                 rootLayout,
                 getString(R.string.piv_sign_test_error, "Unknown algorithm"),
                 Snackbar.LENGTH_LONG
-            ).show()
+            ))
             return
         }
 
@@ -770,20 +774,20 @@ class PivSlotDetailActivity : AppCompatActivity() {
                     pivKeyManager.sign(slot, testData, algorithm)
                 }
                 val durationMs = System.currentTimeMillis() - startTime
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_sign_test_success, durationMs),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
 
                 // Reload to show updated use count
                 currentSlotId?.let { loadSlotDetails(it) }
             } catch (e: Exception) {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_sign_test_error, e.message),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
             }
         }
     }
@@ -875,7 +879,7 @@ class PivSlotDetailActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val startTime = System.currentTimeMillis()
             when (val outcome = detail.actions.trySignTest(detail.slotId)) {
-                is DesktopSignTestOutcome.Signed -> Snackbar.make(
+                is DesktopSignTestOutcome.Signed -> messages.show(Snackbar.make(
                     rootLayout,
                     getString(
                         R.string.piv_desktop_sign_test_success,
@@ -883,12 +887,12 @@ class PivSlotDetailActivity : AppCompatActivity() {
                         System.currentTimeMillis() - startTime
                     ),
                     Snackbar.LENGTH_SHORT
-                ).show()
-                is DesktopSignTestOutcome.Failed -> Snackbar.make(
+                ))
+                is DesktopSignTestOutcome.Failed -> messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_sign_test_error, outcome.message),
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
             }
         }
     }
@@ -909,39 +913,39 @@ class PivSlotDetailActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 pivKeyManager.deleteKey(slot)
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.piv_deleted, slot.hexId),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
                 finish()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w("PivSlotDetail", "Slot delete did not finish: ${e.javaClass.simpleName}")
-                Snackbar.make(rootLayout, R.string.piv_delete_incomplete, Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(rootLayout, R.string.piv_delete_incomplete, Snackbar.LENGTH_LONG))
             }
         }
     }
 
     private fun exportPublicKey(entity: PivSlotEntity) {
         val publicKeyDer = entity.publicKeyDer ?: return
-        copyToClipboard("PIV Public Key (DER, hex)", publicKeyDer.toHexString())
-        Snackbar.make(
+        copyToClipboard("PIV Public Key (DER, hex)", publicKeyDer.toLowerHex())
+        messages.show(Snackbar.make(
             rootLayout,
             getString(R.string.piv_public_key_der_copied),
             Snackbar.LENGTH_SHORT
-        ).show()
+        ))
     }
 
     private fun exportCertificate(entity: PivSlotEntity) {
         val certDer = entity.certificateDer ?: return
-        copyToClipboard("PIV Certificate (DER, hex)", certDer.toHexString())
-        Snackbar.make(
+        copyToClipboard("PIV Certificate (DER, hex)", certDer.toLowerHex())
+        messages.show(Snackbar.make(
             rootLayout,
             getString(R.string.piv_certificate_der_copied),
             Snackbar.LENGTH_SHORT
-        ).show()
+        ))
     }
 
     // -------------------------------------------------------------------------
@@ -955,24 +959,10 @@ class PivSlotDetailActivity : AppCompatActivity() {
      * @param data The byte array to fingerprint.
      * @return The SHA-256 fingerprint as a colon-separated hex string.
      */
-    private fun computeSha256Fingerprint(data: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(data)
-        return digest.joinToString(":") { "%02X".format(it) }
-    }
+    internal fun computeSha256Fingerprint(data: ByteArray): String = sha256(data).toUpperHex(":")
 
-    /**
-     * Extracts the Common Name (CN) from an X.500 distinguished name string.
-     *
-     * @param dn The distinguished name string (e.g., "CN=example,O=org").
-     * @return The CN value, or the full DN if no CN is found.
-     */
-    private fun extractCn(dn: String): String {
-        return dn.split(",")
-            .map { it.trim() }
-            .firstOrNull { it.startsWith("CN=", ignoreCase = true) }
-            ?.substringAfter("=")
-            ?: dn
-    }
+    /** The common name in [dn], or all of [dn] when it has none. */
+    private fun extractCn(dn: String): String = commonNameOf(dn) ?: dn
 
     /**
      * Copies text to the system clipboard.
@@ -984,15 +974,6 @@ class PivSlotDetailActivity : AppCompatActivity() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = ClipData.newPlainText(label, text)
         clipboard.setPrimaryClip(clip)
-    }
-
-    /**
-     * Converts a [ByteArray] to a lowercase hex string.
-     *
-     * @return The hex string representation.
-     */
-    private fun ByteArray.toHexString(): String {
-        return joinToString("") { "%02x".format(it) }
     }
 }
 

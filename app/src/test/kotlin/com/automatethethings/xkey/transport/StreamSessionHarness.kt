@@ -54,7 +54,7 @@ internal class StreamSessionHarness(
         transportMethods = transportMethods,
     )
     private val listener = ServerSocket(0, 4, InetAddress.getLoopbackAddress())
-    private val connections = ServedConnections()
+    private val connections = ServedConnections().apply { track(pairing) }
 
     private var paired = 0
 

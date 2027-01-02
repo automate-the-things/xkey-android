@@ -18,16 +18,30 @@ package com.automatethethings.xkey.ui
 import android.app.Activity
 import android.content.Intent
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.audit.AuditLogDao
+import com.automatethethings.xkey.audit.AuditLogEntity
+import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.audit.AuditOperationType
 import com.automatethethings.xkey.ca.CertificateDao
 import com.automatethethings.xkey.ca.CertificateEntity
+import com.automatethethings.xkey.testing.ReleaseMocks
 import com.automatethethings.xkey.truststore.TestCertificates
 import com.automatethethings.xkey.truststore.TrustStoreRepository
+import io.mockk.coEvery
 import io.mockk.every
+import io.mockk.mockk
+import java.io.IOException
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -37,8 +51,11 @@ import org.robolectric.android.controller.ActivityController
 @RunWith(RobolectricTestRunner::class)
 class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     /** Two certificates, each trusted and with a record; the serial number is the name. */
-    private val pems = mapOf("a" to TestCertificates.LEAF_A_PEM, "b" to TestCertificates.LEAF_B_PEM)
+    private var pems = mapOf("a" to TestCertificates.LEAF_A_PEM, "b" to TestCertificates.LEAF_B_PEM)
     private val trustStore = TrustStoreRepository(context)
 
     @Before
@@ -71,6 +88,53 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
     @After
     fun clearTrust() {
         runBlocking { trustStore.clearAll() }
+    }
+
+    /** Every audit entry written once [captureAuditLog] was called, in order. */
+    private val logged = CopyOnWriteArrayList<AuditLogEntity>()
+
+    @Suppress("UNCHECKED_CAST")
+    private fun <T> auditHolder(name: String): AtomicReference<T?> =
+        AuditLogger::class.java.getDeclaredField(name).apply { isAccessible = true }
+            .get(AuditLogger) as AtomicReference<T?>
+
+    private fun captureAuditLog() {
+        val auditDao = mockk<AuditLogDao>(relaxed = true)
+        coEvery { auditDao.insert(any()) } answers {
+            logged += firstArg<AuditLogEntity>()
+            logged.size.toLong()
+        }
+        auditHolder<AuditLogDao>("daoRef").set(auditDao)
+        auditHolder<CoroutineScope>("scopeRef").set(CoroutineScope(Dispatchers.Unconfined))
+    }
+
+    @After
+    fun releaseAuditLog() {
+        auditHolder<AuditLogDao>("daoRef").set(null)
+        auditHolder<CoroutineScope>("scopeRef").set(null)
+    }
+
+    /**
+     * The `CERTIFICATE_DELETED` entries are one for each of [expected], a
+     * name with the error its entry carries, or null for a successful one;
+     * the trust store wrote [trustStore] entries of its own.
+     */
+    private fun assertDeletionsLogged(vararg expected: Pair<String, String?>, trustStore: Int) {
+        val deletions = logged.filter { it.operationType == AuditOperationType.CERTIFICATE_DELETED }
+        assertEquals(
+            expected.toSet(),
+            deletions.map { JSONObject(it.details!!).getString("serialNumber") to it.errorMessage }.toSet()
+        )
+        assertEquals("one entry for each row", expected.size, deletions.size)
+        for (entry in deletions) {
+            assertEquals(entry.errorMessage == null, entry.success)
+            val details = JSONObject(entry.details!!)
+            assertEquals("CN=${details.getString("serialNumber")}", details.getString("subjectDN"))
+        }
+        assertEquals(
+            "trust store entries", trustStore,
+            logged.count { it.operationType == AuditOperationType.TRUST_STORE_DELETE }
+        )
     }
 
     private fun record(name: String) = runBlocking { real.certificateDao().getBySerial(name) }
@@ -178,6 +242,84 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
     }
 
     @Test
+    fun `deleting on the trust store screen writes one deletion for the row`() {
+        val controller = openTrustStore()
+        captureAuditLog()
+
+        deleteInTrustStore(controller)
+
+        awaitText(controller, text(R.string.trust_store_deleted))
+        assertLeft(trusted = setOf("b"), records = setOf("b"))
+        assertDeletionsLogged("a" to null, trustStore = 1)
+    }
+
+    @Test
+    fun `deleting a certificate without a row writes only the trust store entry`() {
+        runBlocking { real.certificateDao().deleteBySerial("a") }
+        val controller = openTrustStore()
+        captureAuditLog()
+
+        deleteInTrustStore(controller)
+
+        awaitText(controller, text(R.string.trust_store_deleted))
+        assertLeft(trusted = setOf("b"), records = setOf("b"))
+        assertDeletionsLogged(trustStore = 1)
+    }
+
+    @Test
+    fun `a row that cannot be deleted writes one failed deletion`() {
+        val controller = openTrustStore()
+        captureAuditLog()
+        failingWrites = setOf("delete")
+
+        deleteInTrustStore(controller)
+
+        assertRecordLeft(controller)
+        assertDeletionsLogged("a" to "IllegalStateException", trustStore = 1)
+        assertFalse("the entry holds the exception's message", logged.any { SECRET in it.toString() })
+    }
+
+    @Test
+    fun `a certificate that stays trusted writes only the failed trust store entry`() {
+        val controller = openTrustStore { false }
+        captureAuditLog()
+
+        deleteInTrustStore(controller)
+
+        awaitText(controller, "still trusted")
+        assertLeft(trusted = setOf("a", "b"), records = setOf("a", "b"))
+        assertDeletionsLogged(trustStore = 1)
+        assertFalse(logged.single().success)
+    }
+
+    @Test
+    fun `clearing writes one deletion for each row and none for a certificate without one`() {
+        pems = pems + ("c" to TestCertificates.ROOT_CA_A_PEM)
+        runBlocking { trustStore.importInternalCACertificate(TestCertificates.cert(pems.getValue("c")), "c") }
+        val controller = openTrustStore()
+        captureAuditLog()
+
+        call(controller.get(), "confirmClearAll")
+        confirm()
+
+        awaitText(controller, text(R.string.trust_store_cleared))
+        assertLeft(trusted = emptySet(), records = emptySet())
+        assertDeletionsLogged("a" to null, "b" to null, trustStore = 3)
+    }
+
+    @Test
+    fun `a clear that throws names the trust store and not one certificate`() {
+        val controller = openTrustStore { throw IOException(SECRET) }
+
+        call(controller.get(), "confirmClearAll")
+        confirm()
+
+        awaitText(controller, text(R.string.trust_store_clear_failed))
+        assertLeft(trusted = setOf("a", "b"), records = setOf("a", "b"))
+        assertNotShown(controller, text(R.string.cert_delete_failed), text(R.string.trust_store_cleared))
+    }
+
+    @Test
     fun `clearing names certificates still trusted and records left in one message`() {
         val kept = TestCertificates.fingerprint(pems.getValue("b"))
         val controller = openTrustStore { if (it.name == "$kept.der") false else it.delete() }
@@ -188,9 +330,25 @@ class TrustCertificateWriteFailureTest : WriteFailureTestBase() {
 
         awaitText(controller, text(R.string.trust_records_not_deleted))
         val message = shownTexts(controller).single { text(R.string.trust_records_not_deleted) in it }
-        assertEquals("the text on trust is in it: $message", true, "1 certificate(s) could not be removed" in message)
+        val trust = "Trust store only partly cleared: 1 certificate could not be removed and is still trusted"
+        assertEquals("the text on trust is in it: $message", true, trust in message)
         assertLeft(trusted = setOf("b"), records = setOf("a", "b"))
         assertNotShown(controller, text(R.string.trust_store_cleared))
         assertLoggedByClassName(controller)
+    }
+
+    @Test
+    fun `clearing counts two certificates that are still trusted`() {
+        val controller = openTrustStore { false }
+
+        call(controller.get(), "confirmClearAll")
+        confirm()
+
+        awaitText(
+            controller,
+            "Trust store only partly cleared: 2 certificates could not be removed and are still trusted"
+        )
+        assertLeft(trusted = setOf("a", "b"), records = setOf("a", "b"))
+        assertNotShown(controller, text(R.string.trust_store_cleared), text(R.string.trust_records_not_deleted))
     }
 }

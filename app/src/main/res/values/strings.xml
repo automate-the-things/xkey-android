@@ -43,7 +43,6 @@
     <string name="device_info_ble_address">BLE Address</string>
     <string name="device_info_biometrics">Biometrics</string>
     <string name="device_info_available">Available</string>
-    <string name="device_info_not_available">Not Available</string>
     <string name="connected_device_title">Connected Device</string>
     <string name="recent_activity_title">Recent Activity</string>
     <string name="recent_activity_empty">No recent activity</string>
@@ -385,6 +384,7 @@
     <string name="device_require_attest_key_use">Require attestation for key use</string>
     <string name="device_require_attest_key_attest">Require attestation for key attestation</string>
     <string name="device_grace_period_label">Grace Period</string>
+    <string name="device_fresh_check_every_operation">Fresh check at every operation</string>
     <string name="device_unpair_button">Unpair Device</string>
     <string name="device_unpair_title">Unpair Device</string>
     <string name="device_unpair_message">Are you sure you want to unpair \"%1$s\"? This device will need to be re-paired to use.</string>
@@ -434,23 +434,23 @@
     <string name="settings_trusted_computing_description">TPM-based device identity verification for zero-trust authentication</string>
     <string name="settings_trusted_computing_enabled">Enable Trusted Computing</string>
     <string name="settings_trusted_computing_act_as_ca">Act as Certificate Authority</string>
-    <string name="settings_trusted_computing_act_as_ca_desc">Issue IDevID certificates directly from this device</string>
+    <string name="settings_trusted_computing_act_as_ca_desc">Issue the certificates for a desktop\'s TPM keys (LDevID and LAK) directly from this device</string>
     <string name="settings_trusted_computing_ca_url">CA Server URL</string>
     <string name="settings_trusted_computing_ca_url_hint">https://ca.example.com</string>
     <string name="settings_trusted_computing_fetch_ca">Fetch CA Bundle</string>
     <string name="settings_trusted_computing_fetch_success">CA bundle imported successfully</string>
     <string name="settings_trusted_computing_fetch_error">Failed to fetch CA bundle: %1$s</string>
-    <string name="settings_trusted_computing_require_idevid">Require Trusted IDevID</string>
-    <string name="settings_trusted_computing_require_idevid_desc">Reject connections without verified device identity</string>
+    <string name="settings_trusted_computing_require_idevid">Require Device Identity (LDevID)</string>
+    <string name="settings_trusted_computing_require_idevid_desc">Refuse requests of a desktop without the device identity certificate this phone issues</string>
     <string name="settings_trusted_computing_full_attestation">Require Full Attestation</string>
     <string name="settings_trusted_computing_full_attestation_desc">TCG-CSR-IDEVID enrollment with EK verification</string>
     <string name="settings_trusted_computing_trust_new">Trust New Devices</string>
     <string name="settings_trusted_computing_trust_new_desc">Allow first-time pairing without pre-provisioning</string>
     <string name="settings_trusted_computing_manage_trust_store">Manage Trust Store</string>
-    <string name="settings_trusted_computing_security_info">When acting as CA, this device issues IDevID certificates to paired devices after verifying their TPM attestation. When using external CA, certificates are verified against the imported CA bundle.</string>
+    <string name="settings_trusted_computing_security_info">When acting as CA, this device verifies the TPM attestation of a paired desktop and then issues two certificates for keys in that TPM: a local device identity (LDevID) and a local attestation key (LAK). When using external CA, certificates are verified against the imported CA bundle.</string>
 
-    <!-- IDevID Certificate Section -->
-    <string name="device_section_idevid">IDevID Certificate</string>
+    <!-- The device identity certificate (LDevID) this phone issued for a key in the desktop's TPM -->
+    <string name="device_section_idevid">Device Identity Certificate (LDevID)</string>
     <string name="device_idevid_status">Status</string>
     <string name="device_idevid_subject">Subject</string>
     <string name="device_idevid_expires">Expires</string>
@@ -510,9 +510,15 @@
     <string name="trust_store_delete_message">Remove \"%1$s\" from the trust store? Devices with certificates signed by this CA will no longer be trusted.</string>
     <string name="trust_store_deleted">Certificate deleted</string>
     <string name="trust_store_clear_title">Clear Trust Store?</string>
-    <string name="trust_store_clear_message">Remove all trusted CA certificates? This will prevent verification of all device IDevID certificates.</string>
+    <string name="trust_store_clear_message">Remove all trusted CA certificates? The certificates devices show, such as the one the maker of a TPM issued, can then no longer be verified.</string>
     <string name="trust_store_clear_all">Clear All</string>
     <string name="trust_store_cleared">Trust store cleared</string>
+    <string name="trust_store_clear_failed">The trust store could not be cleared. The list shows what is still trusted.</string>
+    <plurals name="trust_store_partly_cleared">
+        <item quantity="one">Trust store only partly cleared: %1$d certificate could not be removed and is still trusted</item>
+        <item quantity="other">Trust store only partly cleared: %1$d certificates could not be removed and are still trusted</item>
+    </plurals>
+    <string name="trust_cert_still_trusted">Certificate could not be removed; it is still trusted</string>
     <string name="trust_record_not_deleted">The certificate is no longer trusted, but its record could not be deleted. Delete it again on the Certificates screen.</string>
     <string name="trust_records_not_deleted">The removed certificates are no longer trusted, but some records could not be deleted. Delete them on the Certificates screen.</string>
     <string name="trust_store_item_expires">Expires %1$s</string>
@@ -524,6 +530,7 @@
     <string name="cert_install_success">Certificate installed to system trust store</string>
     <string name="cert_install_failed">Certificate installation was cancelled or failed</string>
     <string name="cert_already_system">Already in system trust store</string>
+    <string name="cert_system_status_not_saved">Which certificates are installed in the system trust store could not be saved. The list may show an old status.</string>
     <string name="syncing_ca_certs">Syncing CA certificates…</string>
 
     <!-- Biometric Notification Channel -->
@@ -563,7 +570,6 @@
     <string name="bootstrap_auto_desc">Automatically try methods in order: DANE, Noise, SPKI, Direct</string>
     <string name="bootstrap_dane_enabled">DANE (DNS-based Authentication)</string>
     <string name="bootstrap_dane_desc">Authenticate CA server using TLSA DNS records</string>
-    <string name="bootstrap_dane_dot">DNS over TLS</string>
     <string name="bootstrap_dane_dnssec">Require DNSSEC</string>
     <string name="bootstrap_noise_enabled">Noise Protocol</string>
     <string name="bootstrap_noise_desc">Encrypted key exchange using pre-shared server public key</string>
@@ -576,13 +582,25 @@
     <string name="bootstrap_direct_enabled">Direct HTTPS</string>
     <string name="bootstrap_direct_desc">Standard HTTPS with system trust anchors</string>
     <string name="bootstrap_server_url_hint">https://ca.example.com</string>
-    <string name="bootstrap_dns_server_hint">DNS Server (e.g., 8.8.8.8:53)</string>
     <string name="bootstrap_static_key_hint">64 hex characters</string>
     <string name="bootstrap_spki_pin_hint">64 hex characters</string>
     <string name="bootstrap_spki_pin_refused">SPKI settings not saved: the pin must be 64 hex characters (0-9, a-f). The stored server URL and pin are unchanged.</string>
     <string name="bootstrap_ca_url_refused">Not fetched: enter an http or https server URL. The stored bootstrap servers are unchanged.</string>
+    <string name="bootstrap_lookup_stopped">A DNS lookup failed and the download stopped. The remaining bootstrap methods were not tried.</string>
     <string name="bootstrap_noise_key_refused">Noise settings not saved: the key must be 64 hex characters (0-9, a-f). The stored server address and key are unchanged.</string>
     <string name="bootstrap_timeout_label">Per-Method Timeout</string>
+    <string name="bootstrap_name_lookup_label">Name lookup</string>
+    <string name="bootstrap_name_lookup_tls">DNS over TLS</string>
+    <string name="bootstrap_name_lookup_plain">Plain DNS</string>
+    <string name="bootstrap_name_lookup_phone">Phone\'s resolver</string>
+    <string name="bootstrap_name_lookup_tls_desc">The server of a CA download is looked up over an encrypted connection. The DNS server named in the phone\'s Private DNS setting is asked. If none is named there, the DNS servers below are asked, or Google Public DNS when none are set.</string>
+    <string name="bootstrap_name_lookup_plain_desc">The DNS servers below are asked without encryption, or Google Public DNS when none are set. The network sees the name of the server. The phone\'s Private DNS setting is not used. DANE does not run with this choice.</string>
+    <string name="bootstrap_name_lookup_phone_desc">The phone decides which DNS server is asked and whether that is encrypted. DANE does not run with this choice.</string>
+    <string name="bootstrap_name_lookup_proxy_desc">Behind a proxy only the proxy is looked up this way, and the proxy learns the name of the server.</string>
+    <string name="bootstrap_dns_servers_label">DNS servers</string>
+    <string name="bootstrap_dns_servers_desc">Up to four servers, separated by commas or line breaks and asked in this order. All must belong to one operator. Each is an IP address, which can be followed by :port and by # and the name in the server\'s certificate.</string>
+    <string name="bootstrap_dns_servers_hint">192.0.2.53:853#dns.example.com</string>
+    <string name="bootstrap_dns_servers_refused">DNS servers not saved: enter at most four, each as an IP address with an optional :port and #name. The stored servers are unchanged.</string>
 
     <!-- Audit Log -->
     <string name="audit_log_title">Audit Log</string>
@@ -721,7 +739,7 @@
     <!-- User-friendly explanations -->
     <string name="explain_trusted_computing">Trusted Computing verifies that the devices connecting to your phone haven\'t been tampered with. It uses a security chip (TPM) built into the device to prove its identity, similar to how your phone uses fingerprint to prove yours.</string>
     <string name="explain_act_as_ca">When enabled, your phone becomes its own certificate authority - it creates and signs digital ID cards for your devices. When disabled, an external server handles this instead.</string>
-    <string name="explain_require_idevid">An IDevID is like a digital passport for a device. Enabling this means only devices with a verified digital passport can connect. This prevents unauthorized devices from pairing.</string>
+    <string name="explain_require_idevid">After a desktop pairs over Bluetooth, this phone verifies its TPM and issues it a device identity certificate (LDevID), like a digital passport. Enabling this means only a desktop with that passport is served. If a desktop that pairs over Bluetooth cannot be verified or issued its passport, it is unpaired again. A desktop that pairs over USB or the network gets no passport: it stays paired, but its requests are refused. The same goes for a desktop already paired without one, until it is paired again over Bluetooth.</string>
     <string name="explain_full_attestation">Full attestation checks that a device\'s security chip is genuine and its software hasn\'t been modified. This is the strongest form of device verification but requires TPM 2.0 hardware.</string>
     <string name="explain_trust_new_devices">When enabled, new devices can pair with your phone on first contact. When disabled, only devices already paired can connect, and pairing with a new device is refused.</string>
     <string name="explain_attestation_policy">Attestation proves your security keys are stored in tamper-resistant hardware. This setting controls when your phone requires fingerprint verification before sharing that proof.</string>
@@ -749,6 +767,12 @@
     <string name="ca_subject_country_hint">e.g., US</string>
     <string name="ca_subject_cn">Common Name</string>
     <string name="ca_subject_cn_hint">e.g., xKey Root CA</string>
+
+    <!-- How long the two certificates for the keys in a desktop's TPM are valid -->
+    <string name="settings_tpm_certificate_days_title">Validity of desktop TPM certificates (days)</string>
+    <string name="settings_tpm_certificate_days_desc">In whole days. Applies to certificates issued from now on; one already issued keeps its end date. To renew a certificate, enroll the desktop again. No certificate is valid for longer than this phone\'s own authority.</string>
+    <string name="settings_tpm_certificate_days_error">Not saved. Enter a whole number of days from 1 to 2147483647.</string>
+    <string name="settings_not_saved">The setting was not saved. Try again.</string>
 
     <!-- CA Status and Generation -->
     <string name="ca_status_title">CA Status</string>
@@ -780,7 +804,8 @@
     <string name="cert_filter_all">All</string>
     <string name="cert_filter_tls_server">TLS Server</string>
     <string name="cert_filter_tls_client">TLS Client</string>
-    <string name="cert_filter_idevid">IDevID</string>
+    <!-- Every certificate stored under this profile: for a key of this phone, and for the identity key and the attestation key of a desktop's TPM -->
+    <string name="cert_filter_idevid">Device Identity or Attestation</string>
     <string name="cert_filter_code_signing">Code Signing</string>
     <string name="cert_filter_email">Email</string>
     <string name="cert_filter_ocsp">OCSP</string>
@@ -792,6 +817,8 @@
     <!-- Certificate Issue Dialog -->
     <string name="cert_issue_title">Issue Certificate</string>
     <string name="cert_issue_profile">Certificate Profile</string>
+    <!-- The device identity profile: a certificate for a new signing key of this phone, never for a key in a desktop's TPM -->
+    <string name="cert_issue_profile_device_identity">Device Identity (key on this phone)</string>
     <string name="cert_issue_subject_cn">Subject Common Name</string>
     <string name="cert_issue_subject_cn_hint">e.g., example.com</string>
     <string name="cert_issue_organization">Organization</string>
@@ -848,7 +875,7 @@
     <string name="cert_detail_validity">Validity</string>
     <string name="cert_detail_security">Security</string>
     <string name="cert_detail_signature_algorithm">Signature Algorithm</string>
-    <string name="cert_detail_class">Class</string>
+    <string name="cert_detail_class">Signature class</string>
     <string name="cert_ca_class">Authority class: %1$s</string>
     <string name="algorithm_class_hybrid">Hybrid</string>
     <string name="algorithm_class_classical">Classical</string>
@@ -1044,6 +1071,7 @@
     <string name="contact_management_card_desc">Manage recipient public keys</string>
     <string name="contact_empty_title">No Contacts</string>
     <string name="contact_empty_description">Import recipient public keys to encrypt files for them</string>
+    <string name="contact_import">Import Contact</string>
     <string name="contact_import_file">Import from File</string>
     <string name="contact_import_qr">Scan QR Code</string>
     <string name="contact_import_paste">Paste Public Key</string>
@@ -1054,6 +1082,7 @@
     <string name="contact_import_error">Failed to import contact: %1$s</string>
     <string name="contact_import_duplicate">Contact with this key already exists</string>
     <string name="contact_deleted">Contact deleted</string>
+    <string name="contact_already_deleted">This contact was already deleted.</string>
     <string name="contact_delete_failed">The contact could not be deleted. It is still in your list.</string>
     <string name="contact_delete_title">Delete Contact</string>
     <string name="contact_delete_message">Remove \"%1$s\" from your contacts?</string>
@@ -1233,6 +1262,7 @@
     <string name="piv_generate_success">Key generated in slot %s</string>
     <string name="piv_generate_error">Key generation failed: %s</string>
     <string name="piv_generate_incomplete">The key was not created. The slot may now be empty.</string>
+    <string name="piv_generate_running">A key is already being made in slot %s. Wait until it is finished.</string>
     <string name="piv_section_retired">Retired Key History Slots</string>
     <string name="piv_cert_subject">Subject</string>
     <string name="piv_cert_issuer">Issuer</string>
@@ -1424,4 +1454,8 @@
     <string name="format_change_notice_encrypted">Encrypted files: a later version of the app will not open .xkeyenc files made by this version. Decrypt them before you update.</string>
     <string name="format_change_notice_signed">Signed photos and files: a later version of the app will not check photos and .xkeysig files signed by this version. Sign them again after the update.</string>
     <string name="format_change_notice_dismiss">Got it</string>
+
+    <!-- An import that both refused certificates as self-signed and failed for others; the last argument is the first failure. -->
+    <string name="trust_store_import_rejected_and_failed">Rejected %1$d certificate(s) as untrusted, %2$d error(s): %3$s</string>
+    <string name="trust_store_import_partial_rejected_and_failed">Imported %1$d certificate(s), rejected %2$d as untrusted, %3$d error(s): %4$s</string>
 </resources>

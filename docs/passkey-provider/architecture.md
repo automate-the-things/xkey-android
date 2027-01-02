@@ -1,6 +1,8 @@
 # Passkey provider architecture
 
-> **Status: REFERENCE** · Scope: the Android Credential Provider service for passkeys · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: the Android Credential Provider service for passkeys · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > As-built description of xKey's Android Credential Provider service.
 
 ## Summary
@@ -163,7 +165,9 @@ attestation carries no signature, so a supplied hash is not used.
 
 `BrowserAllowlist` lists Chrome (stable, beta, dev, canary), Firefox (release,
 beta, Fenix nightly), Samsung Internet, Microsoft Edge and Vanadium, each with
-its SHA-256 signing certificate fingerprint.
+its SHA-256 signing certificate fingerprint. The fingerprints are upper-case
+hex pairs joined by colons, because `CallingAppInfo.getOrigin` writes the
+caller's fingerprint that way and compares the two as text.
 
 ## Signature counter
 
@@ -242,7 +246,7 @@ false and 0).
 
 - Unit (`app/src/test`):
   - Service, settings and errors: `XKeyCredentialServiceTest`, `XKeyCredentialServiceSealTest`, `CredentialProviderEnableGateTest`, `CredentialProviderSettingsUnitTest`, `CredentialProviderErrorsTest`, `CredentialsLibraryUpgradeTest`.
-  - Ceremonies: `PasskeyCallerOriginTest`, `RelyingPartyOriginTest`, `BrowserAllowlistTest`, `UserVerificationComplianceTest`, `PasskeyTimeWindowUvTest`, `PasskeyScreenLockTest`, `AttestationObjectCborLengthTest`, `CredentialPendingIntentHelperTest`.
+  - Ceremonies: `PasskeyCeremonyTest` (a whole registration and the sign-ins after it, checked as a relying party checks them), `PasskeyCallerOriginTest`, `RelyingPartyOriginTest`, `BrowserAllowlistTest`, `BrowserAllowlistMatchTest`, `UserVerificationComplianceTest`, `PasskeyTimeWindowUvTest`, `PasskeyScreenLockTest`, `AttestationObjectCborLengthTest`, `CredentialPendingIntentHelperTest`. The callers in these tests are real `CallingAppInfo` objects, and the library's own check decides whether their origin counts.
   - Counter and storage: `PasskeySignCounterTest`, `PasskeySignCounterHandlerTest`, `AssertionSignCountTest`, `CredentialMetadataEntityTest`.
   - Activity: `CredentialSelectorRotationTest`, `CredentialSelectorStopTest`.
 - Instrumented (`app/src/androidTest`): `CreateCredentialHandlerTest`, `GetCredentialHandlerTest`, `CredentialHandlerResidueTest`, `CredentialProviderSettingsRepositoryTest`, `CredentialSelectorErrorPathTest`, `CredentialSelectorActivityTest`, `WebAuthnE2ETest` (drives the system picker and turns the switch on in its setup).

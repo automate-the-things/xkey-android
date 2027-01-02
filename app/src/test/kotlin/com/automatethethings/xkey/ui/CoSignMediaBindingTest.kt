@@ -18,9 +18,12 @@ import android.app.Application
 import android.net.Uri
 import android.os.Looper
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.ImageView
 import android.widget.Spinner
+import android.widget.TextView
+import com.automatethethings.xkey.R
 import com.automatethethings.xkey.crypto.KeyPresence
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.crypto.SoftwareKeyStore
@@ -52,6 +55,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
+import java.io.IOException
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -203,7 +207,62 @@ class CoSignMediaBindingTest {
         assertEquals(listOf("B"), appended)
     }
 
-    private fun dataOf(content: String) = ContentAuthenticityData(
+    /**
+     * A signature read that fails is not "no signatures", and the previous
+     * file's signatures do not stay on the card.
+     */
+    @Test
+    fun aFailedSignatureReadReplacesTheCard() {
+        val activity = initiator { }
+        val signer = SignatureEntry(
+            keyFingerprint = "fp", signerName = "signer-1", algorithm = "ES256", value = "sig",
+            timestamp = "2026-11-12T00:00:00Z"
+        )
+        every { XmpMetadataHelper.readSignatureFromUri(any(), any(), any()) } returns
+            dataOf("A").copy(signatures = listOf(signer))
+        select(activity, fileA)
+        assertTrue("file A's hash is on the card", card(activity).any { HASH_A.take(16) in it })
+
+        every { XmpMetadataHelper.readSignatureFromUri(any(), any(), any()) } throws IOException("the read failed")
+        select(activity, fileB)
+
+        assertEquals(
+            listOf(activity.getString(R.string.verified_viewer_check_failed)),
+            card(activity).drop(1)
+        )
+    }
+
+    /** A response whose media cannot be read is not appended, and the media keeps its bytes. */
+    @Test
+    fun aResponseIsNotWrittenToMediaThatCannotBeRead() {
+        val activity = initiator { keystore -> every { keystore.getPublicKeyDER(KEY_ID, any(), any()) } returns DER }
+        select(activity, fileA)
+        generated(activity)
+        val error = "the stored signature is damaged"
+        every { XmpMetadataHelper.readSignature(any()) } throws IOException(error)
+
+        invoke(activity, "onResponseScanned", responseTo(HASH_A))
+
+        val expected = activity.getString(R.string.cosign_append_failed, error)
+        MainLooperWait.until("the failed append was never shown") {
+            shadowOf(Looper.getMainLooper()).idle()
+            texts(activity.window.decorView).any { it == expected }
+        }
+        assertEquals("nothing is appended", emptyList<String>(), synchronized(appended) { appended.toList() })
+        assertEquals("the media is unchanged", "A", fileA.readText())
+    }
+
+    /** The texts of the signatures card, its title first. */
+    private fun card(activity: CoSignActivity): List<String> =
+        texts(get(activity, "signaturesContainer") as View)
+
+    private fun texts(view: View): List<String> = when (view) {
+        is TextView -> listOf(view.text.toString())
+        is ViewGroup -> (0 until view.childCount).flatMap { texts(view.getChildAt(it)) }
+        else -> emptyList()
+    }
+
+    private fun dataOf(content: String) =ContentAuthenticityData(
         contentHash = if (content == "A") HASH_A else HASH_B,
         signatures = listOf<SignatureEntry>()
     )

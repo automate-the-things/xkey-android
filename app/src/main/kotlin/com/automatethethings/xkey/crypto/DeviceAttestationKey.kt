@@ -14,7 +14,6 @@
  */
 package com.automatethethings.xkey.crypto
 
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Log
@@ -64,16 +63,24 @@ import java.security.spec.ECGenParameterSpec
  * that could be replaced quietly would not be an identity. A factory reset or an
  * app reinstall clears the Keystore and has the same effect.
  *
+ * ## Alias
+ *
+ * The app's key is `DeviceAttestationKey()`, under [ALIAS]. The internal
+ * constructor takes another alias, so that a test that runs inside the app
+ * makes, rotates and deletes a key of its own there.
+ *
  * Thread safety: stateless beyond the Keystore handle; concurrent [sign] calls
  * each build their own [Signature].
  */
-class DeviceAttestationKey {
+class DeviceAttestationKey internal constructor(private val alias: String) {
+
+    constructor() : this(ALIAS)
 
     private val keyStore: KeyStore =
         KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
 
     /** Whether this install has already minted its Device Attestation Key. */
-    fun exists(): Boolean = keyStore.containsAlias(ALIAS)
+    fun exists(): Boolean = keyStore.containsAlias(alias)
 
     /**
      * The DAK's attestation chain, minting the key on first call.
@@ -89,10 +96,10 @@ class DeviceAttestationKey {
      *   nothing.
      */
     fun chain(): List<X509Certificate> {
-        if (!keyStore.containsAlias(ALIAS)) {
+        if (!keyStore.containsAlias(alias)) {
             return generate()
         }
-        val existing = keyStore.getCertificateChain(ALIAS)
+        val existing = keyStore.getCertificateChain(alias)
             ?.filterIsInstance<X509Certificate>()
             .orEmpty()
         if (existing.size < 2) {
@@ -101,7 +108,7 @@ class DeviceAttestationKey {
             // mint would have kept (attestedChain refuses it): neither is a DAK,
             // so there is nothing to preserve. Replace it.
             Log.w(TAG, "Device attestation key alias held no attestation chain; regenerating")
-            keyStore.deleteEntry(ALIAS)
+            keyStore.deleteEntry(alias)
             return generate()
         }
         return existing
@@ -140,7 +147,7 @@ class DeviceAttestationKey {
      */
     fun sign(message: ByteArray): ByteArray {
         chain()
-        val entry = keyStore.getEntry(ALIAS, null) as? KeyStore.PrivateKeyEntry
+        val entry = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
             ?: throw SigningException("device attestation key is not present")
         return try {
             Signature.getInstance(SIGNATURE_ALGORITHM).run {
@@ -161,9 +168,9 @@ class DeviceAttestationKey {
      * action, never as recovery from a transient error.
      */
     fun rotate(): List<X509Certificate> {
-        if (keyStore.containsAlias(ALIAS)) {
+        if (keyStore.containsAlias(alias)) {
             Log.w(TAG, "Rotating the device attestation key; every existing pairing is invalidated")
-            keyStore.deleteEntry(ALIAS)
+            keyStore.deleteEntry(alias)
         }
         return generate()
     }
@@ -177,25 +184,22 @@ class DeviceAttestationKey {
      */
     private fun generate(): List<X509Certificate> {
         val spec = {
-            KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_SIGN)
+            KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
                 .setAlgorithmParameterSpec(ECGenParameterSpec(EC_CURVE))
                 .setDigests(KeyProperties.DIGEST_SHA256)
                 .setAttestationChallenge(AttestTranscript.GENESIS_CHALLENGE)
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            // Only a StrongBox-unavailable failure takes the TEE path; any
-            // other failure propagates.
-            return StrongBoxFallback.generate(
-                strongBox = { attestedChain(spec().setIsStrongBoxBacked(true).build()) },
-                onUnavailable = { e ->
-                    Log.w(TAG, "StrongBox unavailable for the device attestation key, falling back to TEE", e)
-                    if (keyStore.containsAlias(ALIAS)) keyStore.deleteEntry(ALIAS)
-                },
-                tee = { attestedChain(spec().build()) }
-            )
-        }
-        return attestedChain(spec().build())
+        // Only a StrongBox-unavailable failure takes the TEE path; any
+        // other failure propagates.
+        return StrongBoxFallback.generate(
+            strongBox = { attestedChain(spec().setIsStrongBoxBacked(true).build()) },
+            onUnavailable = { e ->
+                Log.w(TAG, "StrongBox unavailable for the device attestation key, falling back to TEE", e)
+                if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+            },
+            tee = { attestedChain(spec().build()) }
+        )
     }
 
     private fun attestedChain(spec: KeyGenParameterSpec): List<X509Certificate> {
@@ -205,11 +209,11 @@ class DeviceAttestationKey {
         generator.initialize(spec)
         generator.generateKeyPair()
 
-        val chain = keyStore.getCertificateChain(ALIAS)
+        val chain = keyStore.getCertificateChain(alias)
             ?.filterIsInstance<X509Certificate>()
             .orEmpty()
         if (chain.size < 2) {
-            keyStore.deleteEntry(ALIAS)
+            keyStore.deleteEntry(alias)
             throw AttestationException(
                 "this device produced no attestation chain for its device attestation key, " +
                     "so hardware backing cannot be proven"

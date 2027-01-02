@@ -14,9 +14,10 @@
  */
 package com.automatethethings.xkey.protocol
 
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import org.bouncycastle.asn1.ASN1Encoding
 import org.bouncycastle.asn1.x509.Certificate as Asn1Certificate
-import java.security.MessageDigest
 
 /**
  * Derives the per-device pairing fingerprint bound to the **attested key**
@@ -59,7 +60,7 @@ object AttestedKeyFingerprint {
         val spkiDer = Asn1Certificate.getInstance(leafCertDer)
             .subjectPublicKeyInfo
             .getEncoded(ASN1Encoding.DER)
-        return MessageDigest.getInstance("SHA-256").digest(spkiDer)
+        return sha256(spkiDer)
     }
 
     /**
@@ -68,5 +69,5 @@ object AttestedKeyFingerprint {
      * back to 32 bytes for the wire.
      */
     fun hexOf(leafCertDer: ByteArray): String =
-        of(leafCertDer).joinToString("") { "%02x".format(it) }
+        of(leafCertDer).toLowerHex()
 }

@@ -56,10 +56,13 @@ class DesktopBackupDialogs(
     private val service: () -> XKeyGattService?
 ) {
 
+    // How an operation ended waits behind its progress notice.
+    private val messages = HeldMessages()
+
     /** Offers create or restore, or explains that no desktop is connected. */
     fun show() {
         if (connectedService() == null) {
-            Snackbar.make(root, R.string.sync_not_connected, Snackbar.LENGTH_LONG).show()
+            messages.show(Snackbar.make(root, R.string.sync_not_connected, Snackbar.LENGTH_LONG))
             return
         }
         MaterialAlertDialogBuilder(activity)
@@ -116,11 +119,11 @@ class DesktopBackupDialogs(
                 dialog.dismiss()
                 runWithNotice(R.string.desktop_backup_in_progress, secret, onRetry = null) { gatt ->
                     val result = gatt.createDesktopBackup(secret, include)
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         root,
                         activity.getString(R.string.desktop_backup_complete, result.backupId, result.itemCount),
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    ))
                 }
             }
         }
@@ -136,7 +139,7 @@ class DesktopBackupDialogs(
     private fun pickLatestAndRestore() {
         val gatt = connectedService()
         if (gatt == null) {
-            Snackbar.make(root, R.string.sync_not_connected, Snackbar.LENGTH_LONG).show()
+            messages.show(Snackbar.make(root, R.string.sync_not_connected, Snackbar.LENGTH_LONG))
             return
         }
         activity.lifecycleScope.launch {
@@ -149,10 +152,10 @@ class DesktopBackupDialogs(
                     showRestore(latest.backupId, DesktopBackupForm.listingNote(listing, latest.backupId))
                 }
                 DesktopBackupForm.LatestBackup.None ->
-                    Snackbar.make(root, R.string.desktop_backup_none_stored, Snackbar.LENGTH_LONG).show()
+                    messages.show(Snackbar.make(root, R.string.desktop_backup_none_stored, Snackbar.LENGTH_LONG))
                 is DesktopBackupForm.LatestBackup.Failed -> {
                     Log.w(TAG, "Could not read the stored backups", latest.error)
-                    Snackbar.make(root, latest.message, Snackbar.LENGTH_LONG).show()
+                    messages.show(Snackbar.make(root, latest.message, Snackbar.LENGTH_LONG))
                 }
             }
         }
@@ -233,7 +236,7 @@ class DesktopBackupDialogs(
         block: suspend (XKeyGattService) -> Unit
     ) {
         val notice = Snackbar.make(root, progress, Snackbar.LENGTH_INDEFINITE)
-        notice.show()
+        messages.show(notice)
         activity.lifecycleScope.launch {
             try {
                 val gatt = service() ?: throw IllegalStateException(activity.getString(R.string.sync_not_connected))
@@ -251,7 +254,7 @@ class DesktopBackupDialogs(
                 if (onRetry != null && DesktopBackupForm.canRetry(e)) {
                     failure.setAction(R.string.desktop_backup_retry) { onRetry() }
                 }
-                failure.show()
+                messages.show(failure)
             } finally {
                 secret.fill('\u0000')
                 notice.dismiss()
@@ -274,7 +277,7 @@ class DesktopBackupDialogs(
     private fun desktopGone(dialog: DialogInterface): Boolean {
         if (connectedService() != null) return false
         dialog.dismiss()
-        Snackbar.make(root, R.string.sync_not_connected, Snackbar.LENGTH_LONG).show()
+        messages.show(Snackbar.make(root, R.string.sync_not_connected, Snackbar.LENGTH_LONG))
         return true
     }
 

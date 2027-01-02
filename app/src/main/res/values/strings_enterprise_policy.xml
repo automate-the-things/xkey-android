@@ -25,6 +25,7 @@
     <string name="policy_refused_not_yet_valid">the policy is not valid yet.</string>
     <string name="policy_refused_expired">the policy has expired.</string>
     <string name="policy_refused_pin_mismatch">the policy\'s key does not match the configured key fingerprint.</string>
+    <string name="policy_refused_retired_key">the policy is signed with, or changes to, a key this phone no longer accepts. Ask your organization for one signed with its present key.</string>
     <string name="policy_refused_store_unreadable">the stored organization policy cannot be read.</string>
     <string name="policy_refused_store_write_failed">the policy could not be saved.</string>
 
@@ -34,6 +35,9 @@
     <string name="enterprise_policy_status_none">No organization policy</string>
     <string name="enterprise_policy_status_applied">%1$s (%2$s)\nSerial %3$d</string>
     <string name="enterprise_policy_status_unreadable">The stored organization policy cannot be read. It is treated as in force, not as absent.</string>
+    <!-- How PINs and vault passphrases are derived; also in the confirmation of an import -->
+    <string name="enterprise_policy_derivation_pbkdf2">PINs and vault passphrases: PBKDF2, required by your organization. Approved algorithm; the code that computes it is not a validated module</string>
+    <string name="enterprise_policy_derivation_argon2id">PINs and vault passphrases: Argon2id</string>
     <string name="enterprise_policy_import_button">Import policy file</string>
     <string name="enterprise_policy_scan_button">Scan policy QR</string>
 

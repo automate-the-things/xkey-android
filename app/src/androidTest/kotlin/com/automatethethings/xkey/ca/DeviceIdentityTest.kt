@@ -41,15 +41,20 @@ import java.security.Security
 import java.security.cert.X509Certificate
 import java.security.spec.ECGenParameterSpec
 import java.util.Date
+import java.util.UUID
 
 /**
  * Covers this device acting as an enrollee: producing an enrollment request an
  * external CA can judge, and adopting only a credential that actually fits it.
+ *
+ * The identity is one of the test's own: its keys and preferences carry an id
+ * made for this run, so [tearDown] deletes nothing the app holds.
  */
 @RunWith(AndroidJUnit4::class)
 class DeviceIdentityTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
+    private val ownName = "identity_test_${UUID.randomUUID()}"
     private lateinit var identity: DeviceIdentity
 
     @Before
@@ -57,13 +62,14 @@ class DeviceIdentityTest {
         if (Security.getProvider(BouncyCastleProvider.PROVIDER_NAME) == null) {
             Security.addProvider(BouncyCastleProvider())
         }
-        identity = DeviceIdentity(context)
+        identity = DeviceIdentity(context, aliasPrefix = "${ownName}_", prefsName = ownName)
         identity.reset()
     }
 
     @After
     fun tearDown() {
         identity.reset()
+        context.deleteSharedPreferences(ownName)
     }
 
     @Test

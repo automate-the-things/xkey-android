@@ -124,7 +124,7 @@ object TpmMakeCredential {
      * those of the template for the key's type and size:
      *
      *  - RSA 2048 and ECC P-256: SHA-256, AES-128
-     *  - RSA 3072 and ECC P-384: SHA-384, AES-256
+     *  - RSA 3072, RSA 4096 and ECC P-384: SHA-384, AES-256
      *  - ECC P-521:              SHA-512, AES-256
      *
      * Any other algorithm, key size or curve, or an ECC point that is not on
@@ -133,9 +133,9 @@ object TpmMakeCredential {
     fun ekProfile(ekPublicKey: PublicKey): EkProfile = when (ekPublicKey) {
         is RSAPublicKey -> when (val bits = ekPublicKey.modulus.bitLength()) {
             2048 -> EkProfile(TpmAlg.SHA256, 128)
-            3072 -> EkProfile(TpmAlg.SHA384, 256)
+            3072, 4096 -> EkProfile(TpmAlg.SHA384, 256)
             else -> throw TpmStructureException(
-                "unsupported RSA endorsement key size $bits: only 2048 and 3072 bits are accepted"
+                "unsupported RSA endorsement key size $bits: only 2048, 3072 and 4096 bits are accepted"
             )
         }
         is ECPublicKey -> when (eccCurve(ekPublicKey).jcaName) {

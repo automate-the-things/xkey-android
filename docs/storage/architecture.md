@@ -1,6 +1,7 @@
 # Storage architecture
 
-> **Status: REFERENCE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files, the ordinary preference files and the app's own files · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: what the app stores and where: the Room schema and its migrations, the DataStore files, the encrypted preference files, the ordinary preference files and the app's own files · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
 
 The app keeps its data in a Room database, in Jetpack DataStore files for
 settings, in EncryptedSharedPreferences files, in ordinary
@@ -225,7 +226,11 @@ usage counts and the sharing policy.
 
 Key types: `fido2`, `tls`, `signing`, `encryption`, `secret`, `hmac`, `ca`, `attestation`.
 
-Sources: `local`, `remote_ble`, `remote_usb`, `xkmsd`.
+Sources: `local`, `remote_ble`, `remote_usb`, `xkmsd`. A key a paired
+computer makes with `local.generateKey`, exportable or not, is stored as
+`remote_usb` when the request arrived over USB and as `remote_ble` when it
+arrived over Bluetooth or TCP, which has no value of its own. A row stored
+before this rule keeps `local`.
 
 Sharing policies: `PRIVATE` (default), `ALL_PEERS`, `SELECTED_PEERS`.
 `policy_revision` goes up on every policy change, so an approved policy write
@@ -332,7 +337,7 @@ Settings are kept in Jetpack DataStore:
 |------------|------|--------------|
 | `BiometricSettingsRepository` | `biometric_settings` | Auth mode, UV policy, time window, session length, attestation biometric policy, strict user verification |
 | `BootstrapSettingsRepository` | `bootstrap_settings` | Auto-bootstrap enable, method order, time limit per method, and each method's enable and server settings |
-| `TrustedComputingSettingsRepository` | `trusted_computing_settings` | Trusted computing enable, CA source and CA server, IDevID and full attestation requirements, trust new devices, import to the system store, CA subject fields |
+| `TrustedComputingSettingsRepository` | `trusted_computing_settings` | Trusted computing enable, CA source and CA server, device identity (LDevID) and full attestation requirements, trust new devices, import to the system store, CA subject fields, validity in days of the certificates for a desktop's TPM keys |
 | `UsbHsmSettingsRepository` | `usb_hsm_settings` | Native USB enable, ADB TCP enable |
 | `MediaSigningSettingsRepository` | `media_signing_settings` | Auto-sign enable, signing key ID, photo/video toggles, and the times that mark how far signing got |
 | `CredentialProviderSettingsRepository` | `credential_provider_settings` | Passkey provider enable/disable |
@@ -346,7 +351,7 @@ Settings are kept in Jetpack DataStore:
 |------|-------|
 | `xkey_noise_keys` | Noise_XX static key pair (X25519) |
 | `xkey_ed25519_keys` | Legacy software Ed25519 private keys from earlier builds. Nothing writes new entries. The app lists them and can delete them. It reads an entry only to derive its public key, to check which key a row names, and to hash it, to notice that the entry changed. Such a key never signs |
-| `xkey_paired_devices` | Paired desktops: device name, public key, BLE address, connection statistics, attestation state and settings, IDevID certificate and trust level; also grant revocations still to finish (`PairedDeviceRepository`) |
+| `xkey_paired_devices` | Paired desktops: device name, public key, BLE address, connection statistics, attestation state and settings, the device identity (LDevID) certificate this phone issued and trust level; also grant revocations still to finish (`PairedDeviceRepository`) |
 | `xkey_enrolled_devices` | Enrolled devices, and the last refusal recorded for a device (`EnrolledDeviceRepository`) |
 
 ## SharedPreferences files
