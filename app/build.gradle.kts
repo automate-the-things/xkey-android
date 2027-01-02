@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import groovy.json.JsonOutput
 import groovy.json.JsonSlurper
 import java.security.MessageDigest
@@ -609,7 +610,14 @@ tasks.cyclonedxDirectBom {
         )
         bom["components"] = (bom["components"] as List<*>) + component
 
-        val app = ((bom["metadata"] as Map<*, *>)["component"] as Map<*, *>)["bom-ref"]
+        // The app's own licence; scripts/licence-check.sh refuses an SBOM with another.
+        val metadata = LinkedHashMap<Any?, Any?>(bom["metadata"] as Map<*, *>)
+        val own = LinkedHashMap<Any?, Any?>(metadata["component"] as Map<*, *>)
+        own["licenses"] = listOf(mapOf("license" to mapOf("id" to "AGPL-3.0-only")))
+        metadata["component"] = own
+        bom["metadata"] = metadata
+
+        val app = own["bom-ref"]
         val (ofApp, others) = (bom["dependencies"] as List<*>).map { it as Map<*, *> }.partition { it["ref"] == app }
         val direct = ofApp.single()["dependsOn"] as List<*>
         bom["dependencies"] = listOf(linkedMapOf("ref" to app, "dependsOn" to direct + purl)) + others +

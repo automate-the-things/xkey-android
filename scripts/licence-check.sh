@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Checks every component of a CycloneDX JSON SBOM, nested ones included, against
 # a licence allowlist; docs/licence-allowlist describes the format at its top.
+# The SBOM's own component, the app, must state AGPL-3.0-only and nothing else.
 # Prints one line per dependency the list does not cover and exits 1. Whatever
 # it cannot read (either file, a list line, a licence expression) fails too.
 # Needs bash and jq, no network; `make licence-check` runs it.
@@ -22,6 +24,15 @@ if [ ! -f "${ALLOWLIST}" ] || [ ! -r "${ALLOWLIST}" ]; then report "${ALLOWLIST}
 # The shape first: from here on every component is an object with a version and
 # a licence, and every nested list is a list.
 "${SCRIPT_DIR}/sbom-check.sh" "${SBOM}" > /dev/null || exit 1
+
+# The app's own licence, metadata.component: that one identifier, and no other
+# licence or expression beside it.
+if ! own=$(jq -r '.metadata.component.licenses as $licences
+	| if $licences == [{license: {id: "AGPL-3.0-only"}}] then ""
+	  else "the licence of its own component is \($licences // "missing" | tojson), not AGPL-3.0-only" end' "${SBOM}"); then
+	report "${SBOM}" "its own component cannot be read"
+fi
+[ -z "${own}" ] || report "${SBOM}" "${own}"
 
 # The list as JSON: {bad: [message], ids: [id], entries: [{kind, who, licence}]}.
 if ! list=$(jq -n --rawfile text "${ALLOWLIST}" '
