@@ -14,6 +14,7 @@
  */
 package com.automatethethings.xkey.settings
 
+import com.automatethethings.xkey.bootstrap.EncryptedDns
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -148,8 +149,9 @@ class BootstrapSettingsDataTest {
         assertEquals(15, settings.timeoutSeconds)
         assertTrue(settings.daneEnabled)
         assertTrue(settings.daneRequireDnssec)
-        assertFalse(settings.daneDnsOverTls)
-        assertEquals("8.8.8.8:53", settings.daneDnsServer)
+        assertEquals(NameLookupChoice.TLS, settings.nameLookup)
+        assertEquals(emptyList<String>(), settings.dnsServers)
+        assertTrue(settings.areDnsServersValid())
         assertFalse(settings.noiseEnabled)
         assertFalse(settings.spkiEnabled)
         assertFalse(settings.directEnabled)
@@ -167,10 +169,19 @@ class BootstrapSettingsDataTest {
     @Test
     fun `constants match the go-xkms defaults`() {
         assertEquals(15, BootstrapSettingsData.DEFAULT_PER_METHOD_TIMEOUT_SECONDS)
-        assertEquals("8.8.8.8:53", BootstrapSettingsData.DEFAULT_DNS_SERVER)
+        assertEquals("8.8.8.8#dns.google", EncryptedDns.DEFAULT_SERVERS.first().toString())
         assertEquals(443, BootstrapSettingsData.DEFAULT_HTTPS_PORT)
         assertEquals(8445, BootstrapSettingsData.DEFAULT_NOISE_PORT)
         assertEquals(64, BootstrapSettingsData.HEX_KEY_LENGTH)
+    }
+
+    @Test
+    fun `dnsServersFrom splits at commas and line breaks and drops the blanks`() {
+        assertEquals(
+            listOf("192.0.2.1", "192.0.2.2#dns.example.com", "2001:db8::1"),
+            BootstrapSettingsData.dnsServersFrom(" 192.0.2.1 ,192.0.2.2#dns.example.com\r\n\n2001:db8::1,")
+        )
+        assertEquals(emptyList<String>(), BootstrapSettingsData.dnsServersFrom(" \n , "))
     }
 
     // -------------------------------------------------------------------------
@@ -431,8 +442,6 @@ class BootstrapSettingsDataTest {
     fun `per-method configs project the matching fields`() {
         val settings = BootstrapSettingsData(
             daneServerUrl = "https://dane:8443",
-            daneDnsServer = "1.1.1.1:53",
-            daneDnsOverTls = true,
             daneRequireDnssec = false,
             noiseServerAddr = "noise:8445",
             noiseServerStaticKey = "ab".repeat(32),
@@ -442,7 +451,7 @@ class BootstrapSettingsDataTest {
         )
 
         assertEquals(
-            DANEConfig("https://dane:8443", "1.1.1.1:53", dnsOverTls = true, requireDnssec = false),
+            DANEConfig("https://dane:8443", requireDnssec = false),
             settings.daneConfig
         )
         assertEquals(NoiseConfig("noise:8445", "ab".repeat(32)), settings.noiseConfig)
@@ -454,8 +463,6 @@ class BootstrapSettingsDataTest {
     fun `DANEConfig defaults match the settings defaults`() {
         val config = DANEConfig(serverUrl = "https://kms:8443")
 
-        assertEquals("8.8.8.8:53", config.dnsServer)
-        assertFalse(config.dnsOverTls)
         assertTrue("DNSSEC must be required unless explicitly relaxed", config.requireDnssec)
     }
 

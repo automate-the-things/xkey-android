@@ -37,18 +37,24 @@ import javax.net.ssl.SSLSocketFactory
 import kotlin.concurrent.schedule
 
 /**
- * A DNS server that is asked over TLS: an address, a port and, if given, the
- * name its certificate must carry. Without a name the certificate must carry
- * the address (RFC 8310 Section 8.1).
+ * A DNS server: an address and, if given, a port and the name its certificate
+ * must carry. It is asked over TLS, and without a name the certificate must then
+ * carry the address (RFC 8310 Section 8.1). Where the user chose the lookup in
+ * clear text ([NameLookup.plain]), the same server is asked without TLS.
  *
  * The address is always a literal, so that reaching the server needs no lookup.
  */
 class DnsTlsServer private constructor(
     private val addressText: String,
     private val addressBytes: ByteArray,
-    val port: Int,
+    private val givenPort: Int?,
     val name: String?
 ) {
+    /** The port it is asked on over TLS. */
+    val port: Int = givenPort ?: DEFAULT_PORT
+
+    private val plainPort: Int = givenPort ?: PLAIN_PORT
+
     /** The endpoint; the host string of its address is what the certificate is checked against. */
     internal fun socketAddress(): InetSocketAddress {
         val address = if (name == null) {
@@ -59,19 +65,31 @@ class DnsTlsServer private constructor(
         return InetSocketAddress(address, port)
     }
 
+    /** The endpoint of a lookup in clear text. */
+    internal fun plainSocketAddress(): InetSocketAddress =
+        InetSocketAddress(InetAddress.getByAddress(addressBytes), plainPort)
+
     /** The form [parse] reads: `address[:port][#name]`, without the default port. */
     override fun toString(): String {
-        val address = when {
-            port == DEFAULT_PORT -> addressText
-            ':' in addressText -> "[$addressText]:$port"
-            else -> "$addressText:$port"
-        }
+        val address = endpointText(port, DEFAULT_PORT)
         return if (name == null) address else "$address#$name"
+    }
+
+    /** The server as a lookup in clear text asks it: `address[:port]`, without port 53. */
+    internal fun plainText(): String = endpointText(plainPort, PLAIN_PORT)
+
+    private fun endpointText(port: Int, defaultPort: Int): String = when {
+        port == defaultPort -> addressText
+        ':' in addressText -> "[$addressText]:$port"
+        else -> "$addressText:$port"
     }
 
     companion object {
         /** DNS over TLS (RFC 7858 Section 3.1). */
         const val DEFAULT_PORT = 853
+
+        /** DNS in clear text (RFC 1035 Section 4.2). */
+        private const val PLAIN_PORT = 53
 
         private const val MAX_NAME_LENGTH = 253
         private val IPV4_NUMBER = Regex("0|[1-9][0-9]{0,2}")
@@ -102,16 +120,16 @@ class DnsTlsServer private constructor(
         internal fun of(address: InetAddress, port: Int, name: String): DnsTlsServer =
             DnsTlsServer(address.hostAddress.orEmpty().substringBefore('%'), address.address, port, name)
 
-        private fun splitPort(endpoint: String): Pair<String, Int> {
+        private fun splitPort(endpoint: String): Pair<String, Int?> {
             if (endpoint.startsWith("[")) {
                 val address = endpoint.substring(1).substringBefore(']', "")
                 require(':' in address) { "only an IPv6 address stands in brackets" }
                 val rest = endpoint.substringAfter(']')
-                return address to if (rest.isEmpty()) DEFAULT_PORT else port(rest)
+                return address to if (rest.isEmpty()) null else port(rest)
             }
             // More than one colon without brackets: an IPv6 address without a port.
             val colon = endpoint.indexOf(':')
-            if (colon < 0 || colon != endpoint.lastIndexOf(':')) return endpoint to DEFAULT_PORT
+            if (colon < 0 || colon != endpoint.lastIndexOf(':')) return endpoint to null
             return endpoint.substring(0, colon) to port(endpoint.substring(colon))
         }
 
@@ -184,6 +202,9 @@ internal class Deadline private constructor(private val endNanos: Long) {
     }
 
     val isPassed: Boolean get() = remainingMs() == 0
+
+    /** One of [parts] equal shares of the time that is left. */
+    fun share(parts: Int): Deadline = after(remainingMs().toLong() / parts)
 
     companion object {
         fun after(limitMs: Long): Deadline =

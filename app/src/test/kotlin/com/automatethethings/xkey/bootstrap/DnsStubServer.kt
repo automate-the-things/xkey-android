@@ -59,7 +59,7 @@ internal class DnsStubServer(
     /** The port both listeners share. */
     val port: Int
 
-    /** `host:port` for `daneDnsServer`. */
+    /** `host:port` of both listeners, as an entry for a DNS server has it. */
     val address: String
 
     init {
@@ -253,6 +253,35 @@ internal class DnsTlsStubServer(
                 DnsWire.replyTo(query, answers)
             }
         }
+
+        /**
+         * Answers each TLSA query with records that hold [records], passing its name to
+         * [asked], and the other queries with 127.0.0.1 for [host].
+         */
+        fun answeringTlsa(
+            host: String,
+            records: List<ByteArray>,
+            flags: Int = DnsWire.FLAGS_OK,
+            asked: (name: String) -> Unit = {}
+        ): (ByteArray) -> ByteArray? {
+            val addresses = answering(mapOf(host to listOf("127.0.0.1")))
+            return { query ->
+                if (DnsWire.queriedType(query) == DnsWire.TYPE_TLSA) {
+                    val name = DnsWire.queriedName(query)
+                    asked(name)
+                    DnsWire.replyTo(query, records.map { DnsAnswer(name, DnsWire.TYPE_TLSA, it) }, flags = flags)
+                } else {
+                    addresses(query)
+                }
+            }
+        }
+
+        /** The lookup over TLS at [port] of 127.0.0.1, where a server with [identity], made for [name], must answer. */
+        fun lookupAt(port: Int, identity: TestCertificate, name: String): NameLookup = NameLookup.overTls(
+            EncryptedDns(
+                listOf(DnsTlsServer.parse("127.0.0.1:$port#$name")), { null }, 20_000, trusting(identity.certificate)
+            )
+        )
 
         /** A client socket factory that trusts [certificates] and nothing else. */
         fun trusting(vararg certificates: X509Certificate): SSLSocketFactory {

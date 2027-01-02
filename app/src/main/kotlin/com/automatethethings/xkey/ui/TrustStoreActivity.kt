@@ -1125,7 +1125,7 @@ class TrustStoreActivity : AppCompatActivity() {
                             return@launch
                         }
 
-                        val client = BootstrapClient(settings)
+                        val client = BootstrapClient(settings, this@TrustStoreActivity)
                         val result = client.fetchWithMethod(selectedMethod)
 
                         val outcome = trustStoreRepository.importAll(
@@ -1232,11 +1232,11 @@ class TrustStoreActivity : AppCompatActivity() {
 
             } catch (e: CABundleFetchException) {
                 progressIndicator.visibility = View.GONE
-                messages.show(Snackbar.make(
-                    rootLayout,
-                    getString(R.string.trust_store_fetch_error, e.message),
-                    Snackbar.LENGTH_LONG
-                ))
+                messages.show(
+                    Snackbar.make(rootLayout, getString(R.string.trust_store_fetch_error, e.message), Snackbar.LENGTH_LONG)
+                        // What a failed DNS lookup says does not fit the usual two lines.
+                        .setTextMaxLines(8)
+                )
             } catch (e: Exception) {
                 progressIndicator.visibility = View.GONE
                 messages.show(Snackbar.make(

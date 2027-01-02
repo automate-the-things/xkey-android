@@ -15,7 +15,8 @@
 package com.automatethethings.xkey.truststore
 
 import android.util.Log
-import com.automatethethings.xkey.bootstrap.EncryptedDns
+import com.automatethethings.xkey.bootstrap.NameLookup
+import com.automatethethings.xkey.bootstrap.NameLookupException
 import com.automatethethings.xkey.bootstrap.TlsPolicy
 import com.automatethethings.xkey.bootstrap.TlsPolicy.narrowedToTls13
 import com.automatethethings.xkey.bootstrap.TlsPolicy.tls13Only
@@ -92,7 +93,7 @@ class CABundleFetchException(message: String, cause: Throwable? = null) : Except
  *
  * Example usage:
  * ```kotlin
- * val fetcher = CABundleFetcher()
+ * val fetcher = CABundleFetcher { NameLookup.of(settings, context) }
  * val result = fetcher.fetchBundle("https://ca.example.com")
  * result.certificates.forEach { cert ->
  *     println("Subject: ${cert.subjectDN}")
@@ -102,20 +103,23 @@ class CABundleFetchException(message: String, cause: Throwable? = null) : Except
  * @param httpClient The OkHttpClient instance used for HTTP requests. Its TLS
  *   connections are restricted to TLS 1.3 ([TlsPolicy]); the rest of it is used
  *   as supplied.
- * @param encryptedDns Gives the lookup to use for every name of one download, in
+ * @param lookup Gives the lookup to use for every name of one download, in
  *   place of [httpClient]'s own, or null to keep that. It is called once at the
  *   start of each download; if it throws, the download fails. A lookup that fails
  *   is the download's failure; the name is not looked up in another way.
  */
-class CABundleFetcher(
-    httpClient: OkHttpClient = defaultHttpClient(),
-    private val encryptedDns: (suspend () -> EncryptedDns?)? = null
+class CABundleFetcher internal constructor(
+    httpClient: OkHttpClient,
+    private val lookup: (suspend () -> NameLookup?)? = null
 ) {
+    /** A fetcher that looks each name up as [lookup] says at the start of the download. */
+    constructor(lookup: suspend () -> NameLookup) : this(defaultHttpClient(), lookup)
+
     /** Narrowed here, so that no path can use the client as it was supplied. */
     private val httpClient: OkHttpClient = httpClient.narrowedToTls13()
 
     companion object {
-        /** The client used when none is injected: TLS 1.3 only ([TlsPolicy]). */
+        /** The client the app uses: TLS 1.3 only ([TlsPolicy]). */
         internal fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
             .tls13Only()
             .connectTimeout(DEFAULT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
@@ -200,13 +204,15 @@ class CABundleFetcher(
     /** The client with the lookup to use, whose queries share one time limit. */
     private suspend fun clientForOneDownload(): OkHttpClient {
         val dns = try {
-            encryptedDns?.invoke()
+            lookup?.invoke()?.forOneRun(DEFAULT_TIMEOUT_SECONDS * 1000)
         } catch (e: CancellationException) {
             throw e
+        } catch (e: NameLookupException) {
+            throw CABundleFetchException("The CA bundle was not fetched: ${e.message}", e)
         } catch (e: Exception) {
             throw CABundleFetchException("The DNS servers to use could not be read", e)
         }
-        return httpClient.lookingUpThrough(dns?.forOneRun(DEFAULT_TIMEOUT_SECONDS * 1000))
+        return httpClient.lookingUpThrough(dns)
     }
 
     /**
