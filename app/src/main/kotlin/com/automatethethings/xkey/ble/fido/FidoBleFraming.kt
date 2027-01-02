@@ -110,7 +110,9 @@ object FidoBle {
  * Reassembles the frames a client writes to fidoControlPoint into messages.
  *
  * An error drops the message in progress; the caller answers the client with
- * [FidoBle.errorFrame] and the next message starts with a fresh CMD frame.
+ * [FidoBle.errorFrame] and the next message starts with a fresh CMD frame. A
+ * CANCEL in the middle of a message drops it too, but is no error: CANCEL is
+ * never answered itself (CTAP 2.3, section 11.4.8).
  */
 class FidoBleReassembler(private val maxMessageSize: Int = FidoBle.MAX_MESSAGE_SIZE) {
 
@@ -143,6 +145,10 @@ class FidoBleReassembler(private val maxMessageSize: Int = FidoBle.MAX_MESSAGE_S
     }
 
     private fun acceptCommand(frame: ByteArray): Result {
+        if (frame[0] == FidoBle.CMD_CANCEL) {
+            reset()
+            return Result.Complete(FidoBle.CMD_CANCEL, ByteArray(0))
+        }
         if (buffer != null) return fail(FidoBle.ERR_INVALID_SEQ)
         if (frame.size < 3) return fail(FidoBle.ERR_INVALID_LEN)
         val length = ((frame[1].toInt() and 0xFF) shl 8) or (frame[2].toInt() and 0xFF)

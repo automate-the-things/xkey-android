@@ -30,7 +30,9 @@ internal class MakeCredentialRequest(
     val userDisplayName: String?,
     /** The public-key credential ids to exclude, or null when there are none. */
     val excludeList: List<ByteArray>?,
-    val options: Map<String, Boolean>
+    val options: Map<String, Boolean>,
+    /** Whether the client asked for enterprise attestation, whatever the value. */
+    val enterpriseAttestation: Boolean
 )
 
 /** authenticatorGetAssertion, validated in full. */
@@ -61,8 +63,10 @@ internal class GetAssertionRequest(
  * An empty optional container of its expected type means the same as an
  * absent one (an empty allowList is discovery); one of another type, empty or
  * not, is CTAP2_ERR_CBOR_UNEXPECTED_TYPE. A credential descriptor or a
- * credential parameter whose type is not "public-key" is ignored, as CTAP 2.1
- * says, after it is checked: it names no credential and selects no algorithm.
+ * credential parameter whose type is not "public-key" is ignored, as CTAP 2.3
+ * says (sections 6.1.2 and 6.2.2), after it is checked: it names no credential
+ * and selects no algorithm. An option this authenticator does not know is
+ * treated as absent, whatever its value.
  */
 internal object Ctap2Requests {
 
@@ -73,6 +77,9 @@ internal object Ctap2Requests {
     const val MAX_CREDENTIAL_ID = 1023
 
     private const val PUBLIC_KEY = "public-key"
+
+    /** The option keys the two commands define. */
+    private val KNOWN_OPTIONS = setOf("rk", "up", "uv")
 
     fun makeCredential(request: ByteArray): MakeCredentialRequest {
         val params = decode(request)
@@ -92,8 +99,7 @@ internal object Ctap2Requests {
         val excludeList = params.descriptors(5L)?.takeIf { it.isNotEmpty() }
         params.extensions(6L)
         val options = params.options(7L)
-        refusePinUvAuth(params, 8L)
-        params.optionalUnsigned(9L)
+        refusePinUvAuth(params, param = 8L, protocol = 9L)
         params.optionalUnsigned(10L)
 
         if (algorithms.none { (type, alg) -> type == PUBLIC_KEY && alg == Ctap2.ALG_ES256.toLong() }) {
@@ -101,7 +107,8 @@ internal object Ctap2Requests {
         }
         if (options["up"] == false) fail(Ctap2.ERR_INVALID_OPTION)
         return MakeCredentialRequest(
-            clientDataHash, rpId, rpName, userHandle, userName, userDisplayName, excludeList, options
+            clientDataHash, rpId, rpName, userHandle, userName, userDisplayName, excludeList, options,
+            enterpriseAttestation = params.containsKey(10L)
         )
     }
 
@@ -113,8 +120,7 @@ internal object Ctap2Requests {
         val allowList = params.descriptors(3L)
         params.extensions(4L)
         val options = params.options(5L)
-        refusePinUvAuth(params, 6L)
-        params.optionalUnsigned(7L)
+        refusePinUvAuth(params, param = 6L, protocol = 7L)
 
         if (options["up"] == false) fail(Ctap2.ERR_UNSUPPORTED_OPTION)
         return GetAssertionRequest(rpId, clientDataHash, allowList, options)
@@ -147,9 +153,18 @@ internal object Ctap2Requests {
         return decoded as? Map<*, *> ?: fail(Ctap2.ERR_CBOR_UNEXPECTED_TYPE)
     }
 
-    /** No clientPin: any pinUvAuthParam fails verification. */
-    private fun refusePinUvAuth(params: Map<*, *>, key: Long) {
-        if (params.containsKey(key)) fail(Ctap2.ERR_PIN_AUTH_INVALID)
+    /**
+     * The phone has no PIN/UV auth protocol, so a request with a
+     * pinUvAuthParam is always refused: CTAP2_ERR_MISSING_PARAMETER when it
+     * names no protocol, otherwise CTAP1_ERR_INVALID_PARAMETER, because the
+     * one it names is not supported (CTAP 2.3, sections 6.1.2 and 6.2.2,
+     * step 2).
+     */
+    private fun refusePinUvAuth(params: Map<*, *>, param: Long, protocol: Long) {
+        params.optionalUnsigned(protocol)
+        val value = params.present(param) ?: return
+        if (value !is ByteArray) fail(Ctap2.ERR_CBOR_UNEXPECTED_TYPE)
+        fail(if (params.containsKey(protocol)) Ctap2.ERR_INVALID_PARAMETER else Ctap2.ERR_MISSING_PARAMETER)
     }
 
     /** One PublicKeyCredentialParameters entry: its type and its algorithm, both required. */
@@ -196,9 +211,10 @@ internal object Ctap2Requests {
         optionalTextKeyedMap(key)
     }
 
+    /** The options this authenticator knows; the others are as good as absent. */
     private fun Map<*, *>.options(key: Any): Map<String, Boolean> {
         val options = optionalTextKeyedMap(key) ?: return emptyMap()
-        return options.entries.associate { (name, value) ->
+        return options.entries.filter { it.key in KNOWN_OPTIONS }.associate { (name, value) ->
             name as String to (value as? Boolean ?: fail(Ctap2.ERR_CBOR_UNEXPECTED_TYPE))
         }
     }

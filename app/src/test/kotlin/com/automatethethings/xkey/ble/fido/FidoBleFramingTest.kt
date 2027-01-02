@@ -168,6 +168,21 @@ class FidoBleFramingTest {
         assertEquals(0, result.data.size)
     }
 
+    /** CTAP 2.3, section 11.4.8: CANCEL itself is never answered, so it is never an error. */
+    @Test
+    fun `a CANCEL frame in the middle of a message drops the message and is no error`() {
+        val reassembler = FidoBleReassembler()
+        val frames = FidoBle.fragment(FidoBle.CMD_MSG, message(30), maxFrameSize = 20)
+
+        reassembler.accept(frames[0])
+        val cancel = reassembler.accept(byteArrayOf(0xBE.toByte(), 0, 0))
+
+        assertEquals(FidoBle.CMD_CANCEL, (cancel as FidoBleReassembler.Result.Complete).command)
+        assertEquals(FidoBleReassembler.Result.Error(FidoBle.ERR_INVALID_SEQ), reassembler.accept(frames[1]))
+        assertEquals(FidoBleReassembler.Result.Incomplete, reassembler.accept(frames[0]))
+        assertArrayEquals(message(30), (reassembler.accept(frames[1]) as FidoBleReassembler.Result.Complete).data)
+    }
+
     @Test
     fun `an empty frame is refused with ERR_INVALID_LEN`() {
         val result = FidoBleReassembler().accept(ByteArray(0))

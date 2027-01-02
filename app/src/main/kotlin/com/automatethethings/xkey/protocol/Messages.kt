@@ -2180,8 +2180,9 @@ data class LocalAttestDeviceResult(
  * (go-xkms `pkg/pairingproto/verify_user.go`).
  *
  * The desktop asks for proof that this phone's user was verified **now**, before
- * it mints a CTAP 2.1 `pinUvAuthToken` "via UV". Like `local.attestDevice` the
- * request carries no channel binding and no purpose: the binding is derived from
+ * it mints a `pinUvAuthToken` "via UV" (CTAP 2.3, section 6.5.5.7.3). Like
+ * `local.attestDevice` the request carries no channel binding and no purpose:
+ * the binding is derived from
  * this device's own Noise session and the purpose is fixed to
  * [AttestTranscript.PURPOSE_VERIFY_USER].
  *

@@ -228,7 +228,7 @@ object CborEncoder {
     }
 
     /**
-     * Encode [value] as CTAP2 canonical CBOR (CTAP 2.1, "Message Encoding").
+     * Encode [value] as CTAP2 canonical CBOR (CTAP 2.3, section 8, "Message Encoding").
      *
      * Supports [Int], [Long], [ByteArray], [String], [Boolean], `null`,
      * [List] and [Map]. Integers use their shortest form, lengths are

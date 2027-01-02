@@ -195,11 +195,13 @@ class AndroidFidoCredentialBackend(
         return prompt.verify(rpId, registering)
     }
 
+    /** The owner sees the accounts newest first (CTAP 2.3, section 6.2.2, step 12). */
     override suspend fun chooseCredential(rpId: String, candidates: List<FidoCredential>): FidoCredential? {
         val prompt = userPrompt ?: return null
         if (!prompt.available) return null
-        val index = prompt.chooseAccount(rpId, candidates.mapIndexed { i, c -> accountName(c, i) }) ?: return null
-        return candidates.getOrNull(index)
+        val newestFirst = candidates.sortedByDescending { (it.selection as? SelectedPasskey)?.row?.createdAt }
+        val index = prompt.chooseAccount(rpId, newestFirst.mapIndexed { i, c -> accountName(c, i) }) ?: return null
+        return newestFirst.getOrNull(index)
     }
 
     override suspend fun sign(

@@ -184,6 +184,19 @@ class Ctap2AuthenticatorTest {
         assertEquals(false, (info!![4L] as Map<*, *>)["uv"])
     }
 
+    /** CTAP 2.3, section 6.4: a version is named only when all of it is there. */
+    @Test
+    fun `getInfo names FIDO_2_0 and no other version`() = runTest {
+        for (uv in listOf(true, false)) {
+            backend.userVerificationAvailable = uv
+
+            val (status, info) = call(Ctap2.CMD_GET_INFO, null)
+
+            assertEquals(Ctap2.OK, status)
+            assertEquals(listOf("FIDO_2_0"), info!![1L])
+        }
+    }
+
     @Test
     fun `an unknown command answers CTAP1_ERR_INVALID_COMMAND`() = runTest {
         assertEquals(Ctap2.ERR_INVALID_COMMAND, call(0x08, null).first)
@@ -278,6 +291,62 @@ class Ctap2AuthenticatorTest {
         assertArrayEquals(byteArrayOf(5), (body!![1L] as Map<*, *>)["id"] as ByteArray)
         assertArrayEquals(byteArrayOf(55), (body[4L] as Map<*, *>)["id"] as ByteArray)
         assertTrue(backend.offered.isEmpty())
+    }
+
+    /** CTAP 2.3, section 6.2.2, step 12: userSelected, response key 6. */
+    @Test
+    fun `userSelected is true after a choice on the phone and absent without one`() = runTest {
+        backend.add(byteArrayOf(1), rpId, user = byteArrayOf(41), name = "alice")
+        assertFalse(call(Ctap2.CMD_GET_ASSERTION, assertion()).second!!.containsKey(6L))
+
+        backend.add(byteArrayOf(2), rpId, user = byteArrayOf(42), name = "bob")
+        backend.choice = { it.last() }
+
+        assertEquals(true, call(Ctap2.CMD_GET_ASSERTION, assertion()).second!![6L])
+        val named = assertion(allow = listOf(byteArrayOf(1), byteArrayOf(2)))
+        assertFalse(call(Ctap2.CMD_GET_ASSERTION, named).second!!.containsKey(6L))
+    }
+
+    /** CTAP 2.3, section 6.2.2: the user approves (steps 6 and 9) before the account is chosen (step 12). */
+    @Test
+    fun `the owner approves before the accounts are shown`() = runTest {
+        backend.add(byteArrayOf(1), rpId, user = byteArrayOf(41), name = "alice")
+        backend.add(byteArrayOf(2), rpId, user = byteArrayOf(42), name = "bob")
+        backend.choice = { assertEquals(1, backend.checks); it.first() }
+
+        assertEquals(Ctap2.OK, call(Ctap2.CMD_GET_ASSERTION, assertion()).first)
+        assertEquals(1, backend.offered.size)
+
+        backend.userCheck = UserCheck.DECLINED
+        assertEquals(Ctap2.ERR_OPERATION_DENIED, call(Ctap2.CMD_GET_ASSERTION, assertion()).first)
+        assertEquals("no account shown to a user who declined", 1, backend.offered.size)
+    }
+
+    /** CTAP 2.3, section 6.2.2, steps 6 and 7. */
+    @Test
+    fun `a client that requires verification learns of no credentials only after it`() = runTest {
+        val uv = mapOf("uv" to true)
+
+        assertEquals(Ctap2.ERR_NO_CREDENTIALS, call(Ctap2.CMD_GET_ASSERTION, assertion(options = uv)).first)
+        assertEquals(1, backend.checks)
+
+        backend.userCheck = UserCheck.DECLINED
+        assertEquals(Ctap2.ERR_OPERATION_DENIED, call(Ctap2.CMD_GET_ASSERTION, assertion(options = uv)).first)
+        assertEquals(0L, backend.counter)
+    }
+
+    /** CTAP 2.3, section 6.2.2, step 4. */
+    @Test
+    fun `getAssertion with rk answers CTAP2_ERR_UNSUPPORTED_OPTION whatever its value`() = runTest {
+        backend.add(byteArrayOf(1), rpId)
+
+        for (rk in listOf(true, false)) {
+            val (status, body) = call(Ctap2.CMD_GET_ASSERTION, assertion(options = mapOf("rk" to rk)))
+            assertEquals(Ctap2.ERR_UNSUPPORTED_OPTION, status)
+            assertNull(body)
+        }
+        assertEquals(0, backend.checks)
+        assertEquals(0L, backend.counter)
     }
 
     /** Wrong-type values for an optional parameter: the other container, empty and not, and a scalar. */
@@ -403,15 +472,51 @@ class Ctap2AuthenticatorTest {
         assertEquals(0L, backend.counter)
     }
 
+    /** CTAP 2.3, step 5 of section 6.1.2 and step 4 of section 6.2.2. */
     @Test
-    fun `required user verification the phone cannot perform answers CTAP2_ERR_PIN_REQUIRED`() = runTest {
+    fun `required user verification getInfo does not offer answers CTAP2_ERR_INVALID_OPTION at once`() = runTest {
+        backend.add(byteArrayOf(1), rpId)
+        backend.userVerificationAvailable = false
+        val uv = mapOf("uv" to true)
+
+        for (strict in listOf(true, false)) {
+            backend.strictUserVerification = strict
+            assertEquals(Ctap2.ERR_INVALID_OPTION, call(Ctap2.CMD_GET_ASSERTION, assertion(options = uv)).first)
+            assertEquals(Ctap2.ERR_INVALID_OPTION, call(Ctap2.CMD_MAKE_CREDENTIAL, registration(options = uv)).first)
+        }
+
+        assertEquals("nothing prompted for", 0, backend.checks)
+        assertEquals("nothing looked up", 0, backend.lookups)
+        assertTrue(backend.created.isEmpty())
+        assertEquals(0L, backend.counter)
+    }
+
+    /** CTAP 2.3, step 11 of section 6.1.2 and step 6 of section 6.2.2. */
+    @Test
+    fun `a required verification that times out answers CTAP2_ERR_USER_ACTION_TIMEOUT, an approval CTAP2_ERR_OPERATION_DENIED`() = runTest {
+        backend.add(byteArrayOf(1), rpId)
+        backend.userCheck = UserCheck.TIMED_OUT
+        val uv = mapOf("uv" to true)
+
+        assertEquals(Ctap2.ERR_USER_ACTION_TIMEOUT, call(Ctap2.CMD_GET_ASSERTION, assertion(options = uv)).first)
+        assertEquals(Ctap2.ERR_USER_ACTION_TIMEOUT, call(Ctap2.CMD_MAKE_CREDENTIAL, registration(options = uv)).first)
+        assertEquals(Ctap2.ERR_OPERATION_DENIED, call(Ctap2.CMD_GET_ASSERTION, assertion()).first)
+        assertEquals(Ctap2.ERR_OPERATION_DENIED, call(Ctap2.CMD_MAKE_CREDENTIAL, registration()).first)
+
+        assertTrue(backend.created.isEmpty())
+        assertEquals(0L, backend.counter)
+    }
+
+    /** CTAP 2.3, section 6.2.2, step 6: there is no clientPin to fall back on, so not CTAP2_ERR_PUAT_REQUIRED. */
+    @Test
+    fun `required user verification the phone cannot perform answers CTAP2_ERR_OPERATION_DENIED`() = runTest {
         val id = byteArrayOf(1)
         backend.add(id, rpId)
         backend.userCheck = UserCheck.UNAVAILABLE
 
         val (status, body) = call(Ctap2.CMD_GET_ASSERTION, assertion(allow = listOf(id), options = mapOf("uv" to true)))
 
-        assertEquals(Ctap2.ERR_PIN_REQUIRED, status)
+        assertEquals(Ctap2.ERR_OPERATION_DENIED, status)
         assertNull(body)
         assertEquals(0L, backend.counter)
     }
@@ -431,14 +536,15 @@ class Ctap2AuthenticatorTest {
     }
 
     @Test
-    fun `a pinUvAuthParam is refused because the phone has no clientPin`() = runTest {
+    fun `a pinUvAuthParam is refused without a prompt because the phone supports no protocol for it`() = runTest {
         val id = byteArrayOf(1)
         backend.add(id, rpId)
 
         val (status, _) = call(Ctap2.CMD_GET_ASSERTION,
             assertion(allow = listOf(id), extra = mapOf(6 to ByteArray(16), 7 to 1)))
 
-        assertEquals(Ctap2.ERR_PIN_AUTH_INVALID, status)
+        assertEquals(Ctap2.ERR_INVALID_PARAMETER, status)
+        assertEquals(0, backend.checks)
         assertEquals(0L, backend.counter)
     }
 
@@ -529,6 +635,44 @@ class Ctap2AuthenticatorTest {
         assertEquals(1, backend.checks)
     }
 
+    /** CTAP 2.3, section 6.1.2, step 12: the wait for the user ends the same way however they answer. */
+    @Test
+    fun `an excluded credential is named even if the user declines, unless verification was required`() = runTest {
+        val id = byteArrayOf(3, 3)
+        backend.add(id, rpId)
+        val required = registration(exclude = listOf(id), options = mapOf("uv" to true))
+
+        for ((answer, refusal) in listOf(
+            UserCheck.DECLINED to Ctap2.ERR_OPERATION_DENIED,
+            UserCheck.TIMED_OUT to Ctap2.ERR_USER_ACTION_TIMEOUT
+        )) {
+            backend.userCheck = answer
+            assertEquals(Ctap2.ERR_CREDENTIAL_EXCLUDED,
+                call(Ctap2.CMD_MAKE_CREDENTIAL, registration(exclude = listOf(id))).first)
+            assertEquals("no verified user, no word of the credential", refusal,
+                call(Ctap2.CMD_MAKE_CREDENTIAL, required).first)
+        }
+        assertEquals("the user was asked each time", 4, backend.checks)
+
+        // Nobody was asked, so nothing is told.
+        backend.userCheck = UserCheck.UNAVAILABLE
+        assertEquals(Ctap2.ERR_OPERATION_DENIED,
+            call(Ctap2.CMD_MAKE_CREDENTIAL, registration(exclude = listOf(id))).first)
+        assertTrue(backend.created.isEmpty())
+    }
+
+    /** CTAP 2.3, section 6.1.2, step 9: no enterprise attestation, so the parameter is refused. */
+    @Test
+    fun `enterpriseAttestation answers CTAP1_ERR_INVALID_PARAMETER without a prompt`() = runTest {
+        for (value in 0..3) {
+            val (status, body) = call(Ctap2.CMD_MAKE_CREDENTIAL, registration() + mapOf<Any, Any?>(10 to value))
+            assertEquals(Ctap2.ERR_INVALID_PARAMETER, status)
+            assertNull(body)
+        }
+        assertEquals(0, backend.checks)
+        assertTrue(backend.created.isEmpty())
+    }
+
     @Test
     fun `an empty excludeList behaves as an absent one`() = runTest {
         backend.add(byteArrayOf(3, 3), rpId)
@@ -556,7 +700,7 @@ class Ctap2AuthenticatorTest {
             call(Ctap2.CMD_MAKE_CREDENTIAL, registration(options = mapOf("uv" to true))).first)
 
         backend.userCheck = UserCheck.UNAVAILABLE
-        assertEquals(Ctap2.ERR_PIN_REQUIRED,
+        assertEquals(Ctap2.ERR_OPERATION_DENIED,
             call(Ctap2.CMD_MAKE_CREDENTIAL, registration(options = mapOf("uv" to true))).first)
 
         assertTrue(backend.created.isEmpty())
@@ -574,14 +718,32 @@ class Ctap2AuthenticatorTest {
     fun `the authenticator reports a user action pending while it waits for the user`() = runTest {
         val id = byteArrayOf(1)
         backend.add(id, rpId)
-        var notified = 0
+        val waiting = mutableListOf<Boolean>()
 
         authenticator.handle(
             byteArrayOf(Ctap2.CMD_GET_ASSERTION.toByte()) + CborEncoder.encode(assertion(allow = listOf(id))),
-            onUserActionNeeded = { notified++ }
+            onWaitingForUser = { waiting += it }
         )
 
-        assertEquals(1, notified)
+        assertEquals(listOf(true), waiting)
+    }
+
+    /** CTAP 2.3, section 11.4.9: UP_NEEDED only while the user is waited for. */
+    @Test
+    fun `a registration no longer waits for the user once they approved`() = runTest {
+        val waiting = mutableListOf<Boolean>()
+
+        authenticator.handle(
+            byteArrayOf(Ctap2.CMD_MAKE_CREDENTIAL.toByte()) + CborEncoder.encode(registration()),
+            onWaitingForUser = { now ->
+                assertEquals("waiting starts before the prompt and ends after it", if (now) 0 else 1, backend.checks)
+                assertTrue(backend.created.isEmpty())
+                waiting += now
+            }
+        )
+
+        assertEquals(listOf(true, false), waiting)
+        assertEquals(1, backend.created.size)
     }
 
     private companion object {
