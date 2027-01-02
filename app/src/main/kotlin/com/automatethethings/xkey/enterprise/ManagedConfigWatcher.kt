@@ -28,7 +28,7 @@ class ManagedConfigWatcher(
     context: Context,
     private val source: ManagedConfigPolicySource,
     private val scope: CoroutineScope,
-    private val restrictions: () -> Bundle = defaultRestrictions(context.applicationContext),
+    private val restrictions: () -> Bundle = restrictionsOf(context.applicationContext),
 ) {
     private val appContext = context.applicationContext
     private val mutex = Mutex()
@@ -74,10 +74,11 @@ class ManagedConfigWatcher(
         }
     }
 
-    private companion object {
-        const val TAG = "ManagedConfigWatcher"
+    companion object {
+        private const val TAG = "ManagedConfigWatcher"
 
-        fun defaultRestrictions(context: Context): () -> Bundle = {
+        /** Reads the managed configuration of the app [context] belongs to, anew at each call. */
+        internal fun restrictionsOf(context: Context): () -> Bundle = {
             val manager = context.getSystemService(Context.RESTRICTIONS_SERVICE) as RestrictionsManager?
             manager?.applicationRestrictions ?: Bundle.EMPTY
         }
