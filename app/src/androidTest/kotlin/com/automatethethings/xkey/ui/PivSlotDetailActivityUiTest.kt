@@ -14,7 +14,6 @@
  */
 package com.automatethethings.xkey.ui
 
-import android.content.Context
 import android.content.Intent
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -28,9 +27,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.piv.PivAlgorithm
 import com.automatethethings.xkey.piv.PivSlot
-import com.automatethethings.xkey.piv.PivSlotDao
 import com.automatethethings.xkey.piv.PivSlotEntity
-import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.piv.RunPivRows
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertTrue
@@ -51,7 +49,8 @@ import java.util.Date
  *
  * Two slots are seeded: one with a public key and a real certificate, and one
  * bare row with neither. Between them they cover the populated and empty
- * branches of the public-key and certificate cards. Both rows are deleted in
+ * branches of the public-key and certificate cards. The set-up stops when one of
+ * the slots is in use, see [RunPivRows]. Both rows are deleted in
  * @After, and the retired slots used here are chosen so they do not collide with
  * the primary slots other suites depend on.
  *
@@ -67,14 +66,13 @@ import java.util.Date
 @RunWith(AndroidJUnit4::class)
 class PivSlotDetailActivityUiTest {
 
-    private lateinit var dao: PivSlotDao
+    private val rows = RunPivRows(ApplicationProvider.getApplicationContext(), POPULATED_SLOT, BARE_SLOT)
     private var publicKeyDer: ByteArray = ByteArray(0)
     private var certificateDer: ByteArray = ByteArray(0)
 
     @Before
     fun setUp() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        dao = XKeyDatabase.getInstance(context).pivSlotDao()
+        runBlocking { rows.claim() }
 
         val certificate = TestCertificates.selfSigned(
             alias = KEY_ALIAS,
@@ -85,7 +83,7 @@ class PivSlotDetailActivityUiTest {
         certificateDer = certificate.encoded
 
         runBlocking {
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = POPULATED_SLOT.hexId,
                     algorithm = ALGORITHM.name,
@@ -95,7 +93,7 @@ class PivSlotDetailActivityUiTest {
                     useCount = USE_COUNT
                 )
             )
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = BARE_SLOT.hexId,
                     algorithm = null,
@@ -107,11 +105,11 @@ class PivSlotDetailActivityUiTest {
 
     @After
     fun tearDown() {
-        runBlocking {
-            dao.deleteBySlotId(POPULATED_SLOT.hexId)
-            dao.deleteBySlotId(BARE_SLOT.hexId)
+        try {
+            runBlocking { rows.remove() }
+        } finally {
+            TestCertificates.deleteAlias(KEY_ALIAS)
         }
-        TestCertificates.deleteAlias(KEY_ALIAS)
     }
 
     // -----------------------------------------------------------------
@@ -156,7 +154,7 @@ class PivSlotDetailActivityUiTest {
      */
     @Test
     fun activity_finishesWhenTheSlotHasNoStoredRow() {
-        runBlocking { dao.deleteBySlotId(BARE_SLOT.hexId) }
+        runBlocking { rows.delete(BARE_SLOT) }
 
         val scenario = launch(BARE_SLOT.hexId)
 
@@ -244,7 +242,7 @@ class PivSlotDetailActivityUiTest {
     @Test
     fun publicKeyCard_fallsBackToEmptyWithoutPublicKeyBytes() {
         runBlocking {
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = BARE_SLOT.hexId,
                     algorithm = ALGORITHM.name,
