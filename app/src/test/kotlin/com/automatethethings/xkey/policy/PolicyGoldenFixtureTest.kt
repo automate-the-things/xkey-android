@@ -31,6 +31,7 @@ class PolicyGoldenFixtureTest {
         "storage_type",
         "extension_ssh",
         "api_explorer_enabled",
+        "pin_max_attempts",
         "x_golden_unknown",
     )
 
@@ -63,7 +64,6 @@ class PolicyGoldenFixtureTest {
             phoneAttestationBiometricPolicy = "strong",
             phoneAuthTimeWindowMax = Duration.ofSeconds(30),
             minPinLength = 8,
-            pinMaxAttempts = 5,
             phoneAllowDesktopBackup = false,
             phoneAllowKeyExport = false,
             phoneAllowedSharingPolicies = listOf("PRIVATE"),
@@ -105,6 +105,7 @@ class PolicyGoldenFixtureTest {
         assertTrue(members.containsKey("storage_type"))
         assertTrue(members.keys.any { it.startsWith("extension_") })
         assertTrue(members.keys.any { it.startsWith("api_explorer_") })
+        assertTrue(members.containsKey("pin_max_attempts"))
         assertTrue(members.containsKey("x_golden_unknown"))
 
         val without = JsonObject(members - desktopOnlyAndUnknownKeys.toSet())
