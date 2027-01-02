@@ -22,6 +22,7 @@ import com.automatethethings.xkey.crypto.SoftwareKeyStore
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
 import com.automatethethings.xkey.enterprise.ManagedConfigPolicySource
 import com.automatethethings.xkey.enterprise.ManagedConfigWatcher
+import com.automatethethings.xkey.enterprise.ManagedKeyName
 import com.automatethethings.xkey.enterprise.PolicyIntake
 import com.automatethethings.xkey.lock.AppLock
 import com.automatethethings.xkey.lock.AppLockGate
@@ -214,7 +215,7 @@ class XKeyApplication : Application() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         scope.launch {
             try {
-                val intake = PolicyIntake.of(EnterprisePolicyStoreHolder.get(app))
+                val intake = PolicyIntake.of(EnterprisePolicyStoreHolder.get(app), ManagedKeyName(app))
                 val source = ManagedConfigPolicySource(intake, ManagedConfigPolicySource.prefs(app))
                 ManagedConfigWatcher(app, source, scope).start()
             } catch (e: Exception) {

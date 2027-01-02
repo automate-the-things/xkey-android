@@ -25,6 +25,7 @@ import java.security.Provider
 import java.security.ProviderException
 import java.security.Security
 import java.security.cert.Certificate
+import java.util.Base64
 import java.util.Date
 import java.util.Enumeration
 import javax.crypto.Cipher
@@ -157,7 +158,8 @@ class EnterprisePolicyStoreTest {
         source: PolicySourceKind = PolicySourceKind.USER_IMPORT,
         managedPin: ByteArray? = null,
         offeredKey: ByteArray? = spki(soKey),
-    ): ApplyResult = runBlocking { applyPolicy(bytes, source, managedPin, offeredKey) }
+        managedName: ManagedKeyName = NO_MANAGED_KEY,
+    ): ApplyResult = runBlocking { applyPolicy(bytes, source, managedPin, managedName, offeredKey) }
 
     private fun EnterprisePolicyStore.serialInForce(): Long? =
         (effectivePolicy.value as? EffectivePolicy.Applied)?.policy?.policySerial
@@ -264,6 +266,64 @@ class EnterprisePolicyStoreTest {
         assertEquals(ApplyResult.Refused(RefusalReason.PIN_MISMATCH), result)
         assertFalse(file.exists())
     }
+
+    @Test
+    fun `a first key that the managed configuration does not name is refused and nothing is stored`() {
+        val named = managedName(soKey)
+        val store = store()
+
+        val refused = store.applyNow(sign(payload(1), otherKey), offeredKey = spki(otherKey), managedName = named)
+
+        assertEquals(ApplyResult.Refused(RefusalReason.PIN_MISMATCH), refused)
+        assertEquals(EffectivePolicy.None, store.effectivePolicy.value)
+        assertFalse(file.exists())
+        assertEquals(listOf("refused reason=PIN_MISMATCH source=USER_IMPORT serial=null"), sink.events)
+        assertEquals(ApplyResult.Applied::class, store.applyNow(sign(payload(1), soKey), managedName = named)::class)
+    }
+
+    @Test
+    fun `a first policy without its key stays refused NO_KEY where the key is named`() {
+        val whole = ManagedKeyName { managedKeyValues(key = Base64.getEncoder().encodeToString(spki(soKey))) }
+
+        val result = store().applyNow(sign(payload(1), soKey), offeredKey = null, managedName = whole)
+
+        assertEquals(ApplyResult.Refused(RefusalReason.NO_KEY), result)
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `with a pinned key the name is not read and changes nothing`() {
+        store().applyNow(sign(payload(1), soKey))
+        var reads = 0
+        val other = ManagedKeyName { managedKeyValues(pin = keyId(otherKey)).also { reads++ } }
+
+        val own = store().applyNow(sign(payload(2), soKey), offeredKey = null, managedName = other)
+        val named = store().applyNow(sign(payload(3), otherKey), offeredKey = spki(otherKey), managedName = other)
+
+        assertEquals(ApplyResult.Applied::class, own::class)
+        assertEquals(ApplyResult.Refused(RefusalReason.WRONG_KEY), named)
+        assertEquals(2L, store().serialInForce())
+        assertEquals(0, reads)
+    }
+
+    @Test
+    fun `a managed delivery replaces the pin where the configuration names its key`() {
+        store().applyNow(sign(payload(1), soKey))
+
+        val managed = store().applyNow(
+            sign(payload(2), otherKey),
+            source = PolicySourceKind.MANAGED_CONFIGURATION,
+            managedPin = pinOf(otherKey),
+            offeredKey = spki(otherKey),
+            managedName = managedName(otherKey),
+        )
+
+        assertEquals(ApplyResult.Applied::class, managed::class)
+        assertEquals(2L, store().serialInForce())
+    }
+
+    /** A managed configuration that names [key] by `so_key_pin`. */
+    private fun managedName(key: KeyPair) = ManagedKeyName { managedKeyValues(pin = keyId(key)) }
 
     @Test
     fun `a managed pin different from the stored pin wins`() {
@@ -431,7 +491,7 @@ class EnterprisePolicyStoreTest {
             stores.mapIndexed { i, store ->
                 launch(Dispatchers.Default) {
                     for (serial in (1L + i)..20L step stores.size.toLong()) {
-                        store.applyPolicy(sign(payload(serial), soKey), PolicySourceKind.USER_IMPORT, null, spki(soKey))
+                        store.applyPolicy(sign(payload(serial), soKey), PolicySourceKind.USER_IMPORT, null, NO_MANAGED_KEY, spki(soKey))
                     }
                 }
             }.joinAll()
@@ -1088,7 +1148,7 @@ class EnterprisePolicyStoreTest {
 
         assertEquals(
             PolicyPreview.Refused(RefusalReason.RETIRED_KEY, serial = 3, keyId = keyId(soKey)),
-            runBlocking { store.previewPolicy(bytes, null) }
+            runBlocking { store.previewPolicy(bytes, NO_MANAGED_KEY, null) }
         )
         assertEquals(emptyList<String>(), sink.events)
         assertEquals(ApplyResult.Refused(RefusalReason.RETIRED_KEY), store.applyNow(bytes))

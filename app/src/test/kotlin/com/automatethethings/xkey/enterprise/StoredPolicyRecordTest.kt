@@ -250,7 +250,7 @@ class StoredPolicyRecordTest {
         bytes: ByteArray,
         managedPin: ByteArray? = null,
         offeredKey: ByteArray? = null,
-    ): ApplyResult = runBlocking { applyPolicy(bytes, PolicySourceKind.USER_IMPORT, managedPin, offeredKey) }
+    ): ApplyResult = runBlocking { applyPolicy(bytes, PolicySourceKind.USER_IMPORT, managedPin, NO_MANAGED_KEY, offeredKey) }
 
     private fun EnterprisePolicyStore.serialInForce(): Long? =
         (effectivePolicy.value as? EffectivePolicy.Applied)?.policy?.policySerial
