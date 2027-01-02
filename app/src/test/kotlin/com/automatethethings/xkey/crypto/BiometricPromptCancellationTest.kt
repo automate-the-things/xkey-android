@@ -90,7 +90,10 @@ class BiometricPromptCancellationTest {
         activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
         mockkConstructor(BiometricPrompt::class)
         every { anyConstructed<BiometricPrompt>().authenticate(any<BiometricPrompt.PromptInfo>()) } answers {
-            events += "show ${shown.incrementAndGet()}"
+            // Record first, count last: a test that waits for the count reads
+            // [events] as soon as it changes. Only the session thread gets here.
+            events += "show ${shown.get() + 1}"
+            shown.incrementAndGet()
         }
         pool = Executors.newSingleThreadExecutor()
         scope = CoroutineScope(
