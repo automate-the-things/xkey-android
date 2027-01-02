@@ -40,11 +40,13 @@ import kotlinx.coroutines.runBlocking
  *
  * @param owner Who makes the keyring. A name with a random part belongs to one run;
  *   a fixed one also to a later run that carries on.
+ * @param createAtLaunch Makes and installs the keyring; true only when this call did both.
  * @param rows How many records of the sealed stores the app's database holds, by what they are.
  */
 internal class RunAppSeal(
     private val context: Context,
     private val owner: String,
+    private val createAtLaunch: (AppSealKeyring) -> Boolean = AppSeal::createAtLaunch,
     private val rows: suspend () -> Map<String, Int> = { rowsOf(XKeyDatabase.getInstance(context)) }
 ) {
     private val directory = File(context.noBackupFilesDir, XKeyApplication.APP_SEAL_DIR)
@@ -79,17 +81,21 @@ internal class RunAppSeal(
      * Makes the keyring as a start of the app with a screen lock does, and waits
      * until the app has noted every store as moved: a note written after [remove]
      * would make the records a person adds later unreadable.
+     *
+     * Only a keyring that this call made gets the mark of [owner]. When the call
+     * fails, what is on disk may be the app's, so it stays without a mark and the
+     * message says so.
      */
     fun create() {
         val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
         check(!directory.exists()) { "the app made a keyring after the test had looked for one" }
-        try {
-            check(AppSeal.createAtLaunch(AppSealKeyring(directory, bootCount = { bootCount }))) {
-                "the app has another keyring"
-            }
-        } finally {
-            markOwn()
+        val made = try {
+            createAtLaunch(AppSealKeyring(directory, bootCount = { bootCount }))
+        } catch (e: Exception) {
+            throw IllegalStateException("the keyring could not be made${leftUnmarked()}", e)
         }
+        check(made) { "the app has another keyring${leftUnmarked()}" }
+        markOwn()
         val deadline = SystemClock.uptimeMillis() + MOVE_TIMEOUT_MS
         while (!STORES.all(KeystoreAeadCipher::isMigrated)) {
             check(SystemClock.uptimeMillis() < deadline) { "the app did not move its stores under the keyring" }
@@ -109,19 +115,60 @@ internal class RunAppSeal(
      * @return Whether the keyring was deleted.
      */
     fun remove(): Boolean {
-        if (!isOwn()) return false
+        val reason = removeOrReason()
+        if (reason != null && isLeft()) Log.w(TAG, "the keyring in $directory stays, because $reason")
+        return reason == null
+    }
+
+    /** Deletes the keyring as [remove] says. Null when it did, and otherwise why it did not. */
+    private fun removeOrReason(): String? {
+        if (!isOwn()) return "it does not have the mark of $owner"
         val records = records()
-        if (records.isNotEmpty()) {
-            Log.w(TAG, "the keyring of the test stays, because the app now holds ${records.joinToString()}")
-            return false
-        }
+        if (records.isNotEmpty()) return "the app now holds ${records.joinToString()}"
         AppSealKeyring.uninstallForTest()
         check(directory.deleteRecursively()) { "could not delete the keyring of the test" }
         val notes = context.getSharedPreferences(MIGRATION_PREFS, Context.MODE_PRIVATE)
         check(notes.edit().remove(AppSealMigration.KEY_MIGRATED).commit()) { "could not delete the notes of the move" }
         KeystoreAeadCipher.clearMigratedForTest()
         check(mark.delete()) { "could not delete the mark of the test" }
-        return true
+        return null
+    }
+
+    /**
+     * Deletes the keyring [owner] made, as [remove] does, and then takes the screen
+     * lock of the test away with [clearLock]. Without the lock a keyring that is
+     * still on disk opens no more, so the lock stays as long as one is there.
+     *
+     * @throws IllegalStateException when the lock stays, saying what was kept and why.
+     */
+    fun putBack(clearLock: () -> Unit) {
+        val removal = runCatching { removeOrReason() }
+        val failure = removal.exceptionOrNull()
+        if (isLeft()) {
+            val reason = failure?.let { "deleting it failed with $it" } ?: removal.getOrNull()
+            throw IllegalStateException(
+                "The screen lock PIN of the test stays, because the keyring in $directory stays: $reason",
+                failure
+            )
+        }
+        try {
+            clearLock()
+        } catch (e: Throwable) {
+            failure?.let(e::addSuppressed)
+            throw e
+        }
+        failure?.let { throw it }
+    }
+
+    /** Whether a keyring, or a part of one, is on disk. A directory that cannot be listed counts as one. */
+    private fun isLeft(): Boolean = directory.exists() && directory.list()?.isEmpty() != true
+
+    /** What a message adds when a keyring is left that this run may not call its own. */
+    private fun leftUnmarked(): String = if (isLeft()) {
+        "; a keyring was left in $directory. It has no mark, because the test cannot tell whose it is, " +
+            "so the test does not delete it"
+    } else {
+        ""
     }
 
     private fun records(): List<String> {

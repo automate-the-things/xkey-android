@@ -1865,12 +1865,14 @@ class KeystoreManager(
             verifier.init(false, org.bouncycastle.crypto.util.PublicKeyFactory.createKey(publicKeyDer))
             verifier.update(data, 0, data.size)
             verifier.verifySignature(signature)
+        } else if (jcaAlgorithm == "Ed25519") {
+            // Not every Android version has a provider that reads an X.509 Ed25519 key.
+            val verifier = org.bouncycastle.crypto.signers.Ed25519Signer()
+            verifier.init(false, org.bouncycastle.crypto.util.PublicKeyFactory.createKey(publicKeyDer))
+            verifier.update(data, 0, data.size)
+            verifier.verifySignature(signature)
         } else {
-            val keyAlgorithm = when {
-                jcaAlgorithm == "Ed25519" -> "Ed25519"
-                jcaAlgorithm.uppercase().contains("RSA") -> "RSA"
-                else -> "EC"
-            }
+            val keyAlgorithm = if (jcaAlgorithm.uppercase().contains("RSA")) "RSA" else "EC"
             val publicKey = java.security.KeyFactory.getInstance(keyAlgorithm)
                 .generatePublic(java.security.spec.X509EncodedKeySpec(publicKeyDer))
             Signature.getInstance(jcaAlgorithm).run {

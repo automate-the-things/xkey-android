@@ -70,7 +70,8 @@ import org.junit.runner.RunWith
  * ([AppSealInstrumentedTest.PIN]): the app is not direct-boot aware, so it
  * never starts before the first unlock. The second run checks the app started
  * sealed for the reboot, unseals with the PIN, then turns the setting off,
- * deletes the keyring and removes the PIN.
+ * deletes the keyring and removes the PIN. When a keyring is still on disk then, the
+ * PIN that opens it stays too, and the run fails and says why.
  *
  * Each phase first looks whether it may run at all, and fails before it changes
  * anything: without `settings app`; the first when the app holds a keyring, a
@@ -104,7 +105,7 @@ class AppSealRebootInstrumentedTest {
             runBlocking { settings.updateSealOnReboot(true) }
             awaitCondition("the app did not take the setting") { AppSeal.sealOnReboot }
         } catch (e: Throwable) {
-            putBack()
+            runCatching { putBack() }.onFailure(e::addSuppressed)
             throw e
         }
     }
@@ -124,7 +125,12 @@ class AppSealRebootInstrumentedTest {
                 "Run the $PHASE_BEFORE phase first, as the procedure above says"
         }
         XKeyTestRunner.keepAppUnlocked = false
-        try {
+        val undoing = AutoCloseable {
+            XKeyTestRunner.keepAppUnlocked = true
+            AppSealInstrumentedTest.undo({ AppLock.machine.unlocked() }, { putBack() })
+        }
+        // A failure to put back is added to the failure of the test and does not replace it.
+        undoing.use {
             assertTrue("the app did not start sealed", AppSeal.isSealed)
             assertEquals(SealReason.REBOOT, AppSeal.state.reason)
 
@@ -139,10 +145,6 @@ class AppSealRebootInstrumentedTest {
                 Log.i(TAG, "PIN entered through $entry")
                 awaitCondition("the PIN did not unseal the app", PROMPT_TIMEOUT_MS) { !AppSeal.isSealed }
             }
-        } finally {
-            XKeyTestRunner.keepAppUnlocked = true
-            runCatching { AppLock.machine.unlocked() }
-            putBack()
         }
     }
 
@@ -156,14 +158,20 @@ class AppSealRebootInstrumentedTest {
 
     /**
      * Undoes what the before phase did. Each step runs even when an earlier one
-     * fails, so the device and the app are put back as far as they can be.
+     * fails, so the device and the app are put back as far as they can be. The PIN
+     * stays as long as a keyring is on disk.
      */
     private fun putBack() {
-        runCatching { runBlocking { settings.updateSealOnReboot(false) } }
-            .onFailure { Log.w(TAG, "could not turn seal on reboot off", it) }
-        runCatching { seal.remove() }
-            .onFailure { Log.w(TAG, "could not delete the keyring of the test", it) }
-        if (keyguard?.isDeviceSecure == true) shell("locksettings clear --old ${AppSealInstrumentedTest.PIN}")
+        AppSealInstrumentedTest.undo(
+            { runBlocking { settings.updateSealOnReboot(false) } },
+            {
+                seal.putBack {
+                    if (keyguard?.isDeviceSecure == true) {
+                        shell("locksettings clear --old ${AppSealInstrumentedTest.PIN}")
+                    }
+                }
+            },
+        )
     }
 
     private fun shell(command: String) {

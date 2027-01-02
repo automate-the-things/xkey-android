@@ -19,6 +19,8 @@ import com.automatethethings.xkey.oath.OathCredentialEntity
 import com.automatethethings.xkey.oath.OathCredentialWithCode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -71,6 +73,38 @@ class OathAdapterTest {
         val new = createOathItem(oathId = "github:user", secondsRemaining = 10)
 
         assertFalse(diffCallback.areContentsTheSame(old, new))
+    }
+
+    @Test
+    fun `areContentsTheSame compares the issuer, the account name and the period`() {
+        val old = createOathItem()
+
+        assertTrue(diffCallback.areContentsTheSame(old, createOathItem()))
+        assertFalse(diffCallback.areContentsTheSame(old, createOathItem(issuer = "GitLab")))
+        assertFalse(diffCallback.areContentsTheSame(old, createOathItem(issuer = null)))
+        assertFalse(diffCallback.areContentsTheSame(old, createOathItem(accountName = "bob@example.com")))
+        assertFalse(diffCallback.areContentsTheSame(old, createOathItem(periodSeconds = 60)))
+    }
+
+    // -------------------------------------------------------------------------
+    // DiffUtil: getChangePayload
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a new code or countdown of an unchanged credential has a change payload`() {
+        val old = createOathItem()
+
+        assertNotNull(diffCallback.getChangePayload(old, createOathItem(code = "654321")))
+        assertNotNull(diffCallback.getChangePayload(old, createOathItem(secondsRemaining = 29)))
+    }
+
+    @Test
+    fun `a changed issuer, account name or period has no change payload`() {
+        val old = createOathItem()
+
+        assertNull(diffCallback.getChangePayload(old, createOathItem(issuer = "GitLab", code = "654321")))
+        assertNull(diffCallback.getChangePayload(old, createOathItem(accountName = "bob@example.com", code = "654321")))
+        assertNull(diffCallback.getChangePayload(old, createOathItem(periodSeconds = 60, secondsRemaining = 60)))
     }
 
     // -------------------------------------------------------------------------

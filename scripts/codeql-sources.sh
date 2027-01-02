@@ -20,6 +20,7 @@ die() { echo "codeql-sources: $*" >&2; exit 1; }
 database=$1
 build=$2
 command -v jar > /dev/null || die "jar is not on PATH (it ships with the JDK)"
+jq -n --raw-output0 empty > /dev/null 2>&1 || die "jq 1.7 or later is needed: the jq on PATH is missing or does not know --raw-output0"
 [ -d "$database" ] || die "there is no CodeQL database at $database"
 [ -f "$database/src.zip" ] || die "the CodeQL database $database has no src.zip, the archive of its sources"
 [ -d "$build" ] || die "there is no native build folder at $build"

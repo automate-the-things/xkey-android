@@ -95,7 +95,6 @@ class PolicyPayloadTest {
                 attestationMode = "strict",
                 fido2AlwaysUv = true,
                 minPinLength = 8,
-                pinMaxAttempts = 5,
                 phoneTrustedBootKeys = listOf(bootKey),
                 phoneMaxIdleTimeout = Duration.ofMinutes(5),
                 locks = mapOf("lock_phone_transport_policy" to true),
@@ -157,7 +156,6 @@ class PolicyPayloadTest {
                 phoneAttestationBiometricPolicy = "strong",
                 phoneAuthTimeWindowMax = Duration.ofSeconds(30),
                 minPinLength = 8,
-                pinMaxAttempts = 5,
                 phoneAllowDesktopBackup = false,
                 phoneAllowKeyExport = false,
                 phoneAllowedSharingPolicies = listOf("PRIVATE"),
@@ -422,9 +420,7 @@ class PolicyPayloadTest {
         for (key in booleans) {
             for (bad in listOf("\"true\"", "1", "0", "[]", "{}")) assertRefusedWith(key to bad)
         }
-        for (key in listOf("min_pin_length", "pin_max_attempts")) {
-            for (bad in listOf("\"8\"", "true", "[8]", "0", "-1", "2147483648")) assertRefusedWith(key to bad)
-        }
+        for (bad in listOf("\"8\"", "true", "[8]", "0", "-1", "2147483648")) assertRefusedWith("min_pin_length" to bad)
         for (key in listOf("organization_name", "attestation_mode", "phone_attestation_biometric_policy")) {
             for (bad in listOf("7", "true", "[\"strict\"]", "{}")) assertRefusedWith(key to bad)
         }
@@ -470,6 +466,15 @@ class PolicyPayloadTest {
         assertEquals(17L, noisy.policySerial)
         // Desktop-only keys are ignored whatever their type.
         assertEquals(read(base), readWith("allowed_backends" to "\"tpm2\"", "storage_type" to "{}"))
+    }
+
+    @Test
+    fun `pin_max_attempts is a field of the desktop, ignored whatever its value or type`() {
+        val key = "pin_max_attempts"
+        val without = readWith("min_pin_length" to "8")
+        for (value in listOf("5", "0", "-1", "2147483648", "\"5\"", "true", "[5]", "{}", "null")) {
+            assertEquals(value, without, readWith("min_pin_length" to "8", key to value))
+        }
     }
 
     @Test

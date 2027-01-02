@@ -72,7 +72,9 @@ import java.util.UUID
  * screen lock PIN in its setup and removes it after, which it never does on
  * a phone (it skips unless the device is an emulator with no screen lock).
  * It fails, before it changes anything, when the app holds a keyring or a sealed
- * record, and it deletes the keyring it makes at its end ([RunAppSeal]).
+ * record, and it deletes the keyring it makes at its end ([RunAppSeal]). When a
+ * keyring is still on disk then, the PIN that opens it stays too, and the test fails
+ * and says why.
  *
  * Seal from the app bar, a paired request is refused with "App is sealed",
  * unseal with the PIN on the system credential screen through UiAutomator,
@@ -105,21 +107,13 @@ class AppSealInstrumentedTest {
     @After
     fun tearDown() {
         // Closing the activity can fail, and then the keyring and the PIN still have to go.
-        try {
-            scenario?.close()
-        } finally {
-            XKeyTestRunner.keepAppUnlocked = true
-            AppLock.machine.unlocked()
-            if (pinSet) {
-                // Removing the PIN destroys the key that opens a sealed keyring, so
-                // the keyring goes first.
-                try {
-                    seal.remove()
-                } finally {
-                    shell("locksettings clear --old $PIN")
-                }
-            }
-        }
+        // JUnit reports what fails here beside the failure of the test.
+        undo(
+            { scenario?.close() },
+            { XKeyTestRunner.keepAppUnlocked = true },
+            { AppLock.machine.unlocked() },
+            { if (pinSet) seal.putBack { shell("locksettings clear --old $PIN") } },
+        )
     }
 
     @Test
@@ -244,6 +238,17 @@ class AppSealInstrumentedTest {
         private fun shellToEnd(command: String) {
             val output = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
             ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+        }
+
+        /**
+         * Runs every step, also when an earlier one failed. Throws the first failure
+         * then, with the later ones added to it.
+         */
+        fun undo(vararg steps: () -> Unit) {
+            val failures = steps.mapNotNull { runCatching(it).exceptionOrNull() }
+            val first = failures.firstOrNull() ?: return
+            failures.drop(1).forEach(first::addSuppressed)
+            throw first
         }
 
         /** True on the Android emulator, never on a phone. */
