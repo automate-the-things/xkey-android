@@ -16,7 +16,6 @@ package com.automatethethings.xkey.ui
 
 import android.app.Activity
 import android.app.Instrumentation
-import android.content.Context
 import android.view.View
 import android.widget.TextView
 import androidx.test.core.app.ActivityScenario
@@ -30,9 +29,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.piv.PivAlgorithm
 import com.automatethethings.xkey.piv.PivSlot
-import com.automatethethings.xkey.piv.PivSlotDao
 import com.automatethethings.xkey.piv.PivSlotEntity
-import com.automatethethings.xkey.storage.XKeyDatabase
+import com.automatethethings.xkey.piv.RunPivRows
 import kotlinx.coroutines.runBlocking
 import org.hamcrest.Matchers.allOf
 import org.junit.After
@@ -61,23 +59,27 @@ import java.util.Date
  * - The whole card (not just its button) navigating to the slot detail screen
  * - The hero badge minted for a populated primary slot
  *
- * Every seeded slot row and Keystore alias is removed in @After.
+ * The set-up stops when one of the slots is in use, see [RunPivRows]. Every
+ * seeded slot row and Keystore alias is removed in @After.
  */
 @RunWith(AndroidJUnit4::class)
 class PivFlowTest {
 
-    private lateinit var dao: PivSlotDao
+    private val rows = RunPivRows(
+        ApplicationProvider.getApplicationContext(),
+        VALID_SLOT, EXPIRING_SLOT, EXPIRED_SLOT, UNPARSEABLE_SLOT, PRIMARY_SLOT
+    )
+    private var intentsStarted = false
 
     @Before
     fun setUp() {
+        runBlocking { rows.claim() }
         Intents.init()
+        intentsStarted = true
         // Keep card taps from actually launching the detail screen.
         intending(hasComponent(PivSlotDetailActivity::class.java.name)).respondWith(
             Instrumentation.ActivityResult(Activity.RESULT_OK, null)
         )
-
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        dao = XKeyDatabase.getInstance(context).pivSlotDao()
 
         val now = System.currentTimeMillis()
         seedSlot(
@@ -106,7 +108,7 @@ class PivFlowTest {
             )
         )
         runBlocking {
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = UNPARSEABLE_SLOT.hexId,
                     algorithm = ALGORITHM.name,
@@ -114,7 +116,7 @@ class PivFlowTest {
                     hasKey = true
                 )
             )
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = PRIMARY_SLOT.hexId,
                     algorithm = ALGORITHM.name,
@@ -126,14 +128,14 @@ class PivFlowTest {
 
     @After
     fun tearDown() {
-        runBlocking {
-            listOf(VALID_SLOT, EXPIRING_SLOT, EXPIRED_SLOT, UNPARSEABLE_SLOT, PRIMARY_SLOT)
-                .forEach { dao.deleteBySlotId(it.hexId) }
+        try {
+            runBlocking { rows.remove() }
+        } finally {
+            listOf(VALID_ALIAS, EXPIRING_ALIAS, EXPIRED_ALIAS).forEach {
+                TestCertificates.deleteAlias(it)
+            }
+            if (intentsStarted) Intents.release()
         }
-        listOf(VALID_ALIAS, EXPIRING_ALIAS, EXPIRED_ALIAS).forEach {
-            TestCertificates.deleteAlias(it)
-        }
-        Intents.release()
     }
 
     // ---------------------------------------------------------------
@@ -283,7 +285,7 @@ class PivFlowTest {
 
     private fun seedSlot(slot: PivSlot, certificate: X509Certificate) {
         runBlocking {
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = slot.hexId,
                     algorithm = ALGORITHM.name,

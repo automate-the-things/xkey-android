@@ -404,22 +404,22 @@ internal class RunPivSlot(private val slot: PivSlot) {
         check(left.isEmpty()) { "could not delete $left" }
     }
 
-    /** Runs [step] and keeps what it throws, so that the next step runs too. */
-    private inline fun MutableList<Throwable>.noteFailureOf(step: () -> Unit) {
-        runCatching(step).onFailure { add(it) }
-    }
-
-    /** Throws the first failure, with the later ones added to it. */
-    private fun List<Throwable>.throwFirst() {
-        val first = firstOrNull() ?: return
-        drop(1).forEach(first::addSuppressed)
-        throw first
-    }
-
     private fun publicKey(): ByteArray? = keyStore.getCertificate(slot.keystoreAlias)?.publicKey?.encoded
 
     companion object {
         /** How the name of a folder starts that [manager] makes in the cache of the app. */
         const val FOLDER_PREFIX = "xkey-test-piv-"
     }
+}
+
+/** Runs [step] and keeps what it throws, so that the next step of a clean-up runs too. */
+internal inline fun MutableList<Throwable>.noteFailureOf(step: () -> Unit) {
+    runCatching(step).onFailure { add(it) }
+}
+
+/** Throws the first failure, with the later ones added to it. */
+internal fun List<Throwable>.throwFirst() {
+    val first = firstOrNull() ?: return
+    drop(1).forEach(first::addSuppressed)
+    throw first
 }

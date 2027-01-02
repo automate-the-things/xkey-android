@@ -187,9 +187,7 @@ class ProtocolIntegrationTest {
                 }
             softwareKeyStore.delete("itest-shared-sym-$runId")
 
-            if (pivSlotClaimed && pivSlot.holdsOwnKey()) {
-                PivKeyManager(db.pivSlotDao()).deleteKey(PivSlot.AUTHENTICATION)
-            }
+            if (pivSlotClaimed) pivSlot.remove(db.pivSlotDao())
 
             db.contactDao().getAll()
                 .filter { it.source == "shared" && it.name == sharedKeyLabel }
