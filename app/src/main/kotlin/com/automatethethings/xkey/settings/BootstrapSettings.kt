@@ -634,7 +634,7 @@ public class BootstrapSettingsRepository internal constructor(
                 ),
                 AuditLogger.changeOf("noiseServerStaticKey", old.noiseServerStaticKey, settings.noiseServerStaticKey),
                 AuditLogger.changeOf("spkiPinSha256", old.spkiPinSha256, settings.spkiPinSha256)
-            )
+            ) + nameLookupChanges(old, mapPreferencesToSettings(preferences))
         }
         return true
     }
@@ -683,7 +683,8 @@ public class BootstrapSettingsRepository internal constructor(
     }
 
     /**
-     * Update how names are looked up.
+     * Update how names are looked up. A changed choice and changed servers are
+     * one audit entry each.
      *
      * @param nameLookup The choice, for every method.
      * @param dnsServers The DNS servers, each as `address[:port][#name]`, or empty
@@ -698,12 +699,27 @@ public class BootstrapSettingsRepository internal constructor(
         dnsServers: List<String>? = null
     ): Boolean {
         val stored = dnsServers?.let { storedDnsServers(it) ?: return false }
-        dataStore.edit { preferences ->
+        AuditLogger.editAuditedSettings(dataStore) { preferences ->
+            val old = mapPreferencesToSettings(preferences)
             nameLookup?.let { preferences[KEY_NAME_LOOKUP] = it.name }
             stored?.let { preferences[KEY_DNS_SERVERS] = it }
+            nameLookupChanges(old, mapPreferencesToSettings(preferences))
         }
         return true
     }
+
+    /** The audit entries for a write that changed the name lookup or its servers from [old] to [new]. */
+    private fun nameLookupChanges(
+        old: BootstrapSettingsData,
+        new: BootstrapSettingsData
+    ): List<Pair<String, AuditLogger.SettingChange>> = listOfNotNull(
+        AuditLogger.changeOf("nameLookup", old.nameLookup.name, new.nameLookup.name),
+        AuditLogger.changeOf(
+            "dnsServers",
+            old.dnsServers.joinToString(DNS_SERVER_SEPARATOR),
+            new.dnsServers.joinToString(DNS_SERVER_SEPARATOR)
+        )
+    )
 
     /** The text [servers] are stored as, or null if they are refused. */
     private fun storedDnsServers(servers: List<String>): String? {
