@@ -49,7 +49,7 @@ import java.security.SecureRandom
  * attestation object is checked in the unit test
  * `AttestationObjectCborLengthTest`.
  *
- * Everything seeded here is removed in [tearDown].
+ * Everything seeded here is removed in [tearDown], with the audit rows about it.
  */
 @RunWith(AndroidJUnit4::class)
 @SdkSuppress(minSdkVersion = Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
@@ -63,6 +63,7 @@ class CredentialHandlerResidueTest {
     private lateinit var keystoreManager: KeystoreManager
     private lateinit var credentialDao: CredentialMetadataDao
     private lateinit var keyDao: KeyDao
+    private lateinit var passkeys: RunPasskeys
 
     /** Credentials seeded by the running test, removed in [tearDown]. */
     private val seededCredentialIds = linkedSetOf<String>()
@@ -82,18 +83,14 @@ class CredentialHandlerResidueTest {
         val database = XKeyDatabase.getInstance(context)
         credentialDao = database.credentialMetadataDao()
         keyDao = database.keyDao()
+        passkeys = RunPasskeys(context)
     }
 
     @After
     fun tearDown() {
-        if (!this::credentialDao.isInitialized) return
-        runBlocking {
-            for (credentialId in seededCredentialIds) {
-                runCatching { keystoreManager.deleteKey(credentialId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) }
-                credentialDao.deleteByCredentialId(credentialId)
-                keyDao.deleteByKeyId(credentialId)
-            }
-        }
+        // Assigned last in setUp: without it no test ran, and there is nothing to remove.
+        if (!this::passkeys.isInitialized) return
+        passkeys.removeSeeded(seededCredentialIds)
         seededCredentialIds.clear()
     }
 
@@ -169,7 +166,7 @@ class CredentialHandlerResidueTest {
         val credentialId = seedCredential(rpId, "user@example.com")
 
         // The metadata row survives; the key does not.
-        runBlocking { keystoreManager.deleteKey(credentialId, com.automatethethings.xkey.crypto.UserKeyKind.CREDENTIAL) }
+        passkeys.deleteKey(credentialId)
 
         try {
             runBlocking {
@@ -201,6 +198,8 @@ class CredentialHandlerResidueTest {
     private fun seedCredential(rpId: String, userName: String): String {
         val rawId = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val credentialId = CredentialRequestFixtures.encodeUrl(rawId)
+        // Before the key is made, so that a key whose rows were never stored is removed too.
+        seededCredentialIds += credentialId
         val publicKeyCose = runBlocking {
             keystoreManager.generateKeyWithAuthDuration(
                 credentialId = credentialId,
@@ -208,7 +207,6 @@ class CredentialHandlerResidueTest {
                 requireStrongBox = false
             )
         }
-        seededCredentialIds += credentialId
 
         runBlocking {
             credentialDao.insert(
