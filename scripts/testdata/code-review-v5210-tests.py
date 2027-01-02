@@ -1,5 +1,5 @@
 """code-review.yml v5.21.0 and code-review-claude.yml v1.3.6: the review guards
-(Tenant order; owner ruling 2029, code only).
+(code only).
 
 Behavioural: the not-code split, the designed exit, the daily Codex budget,
 the model pin, code-review-claude.yml's wait step and its route check are read
@@ -13,12 +13,12 @@ checked as text, at the line that decides it.
      entry that is not a file object is code (fail closed). cr_not_code_re
      adds a repository's review_not_code_paths only on GitHub.
   R2 the second review: A a mixed head's held or sensitive not-code files
-     need the Tenant App (CR_HELD, cr_sensitive); B generated files only on a
+     need the second approver (CR_HELD, cr_sensitive); B generated files only on a
      generated_verified check green at the head; C data under a source tree
      is code; D go.sum hashes, foreign pseudo-versions, package.json tags.
   A  a head with no code file: approved only once CI Gate is green (the
      check comes before nocode=true, and a pending gate is a designed exit),
-     with the ruling's body; one InfoSec's guard holds waits for an
+     with the no-code body; one the workflow-change guard holds waits for an
      allowlisted approval (skip=infosec-hold) and no model.
   M  a mixed head: the review reads the code files only (the pathspec
      exclusions and the code-only tier).
@@ -119,6 +119,12 @@ def srvname(path):
     return path.replace("/", "_").replace("?", "_").replace("=", "_")
 
 
+def b64(text):
+    """The forge's contents and blobs answers wrap base64 at 60 characters; jq's @base64d refuses a newline."""
+    raw = base64.b64encode(text.encode()).decode()
+    return "".join(raw[i:i + 60] + "\n" for i in range(0, len(raw), 60))
+
+
 def split(files, base=None, head=None, ext=None, ext_code=None, trees=True, truncated=False, blobs=None, facts=True,
           gen=None, checks=None, held=False):
     """cr_split over FILES with cr_not_code_re and cr_facts against the stub forge. base/head: {path: (mode, content)}
@@ -135,11 +141,11 @@ def split(files, base=None, head=None, ext=None, ext_code=None, trees=True, trun
             if trees:
                 json.dump({"tree": tree, "truncated": truncated}, open(os.path.join(srv, srvname(f"git/trees/{commit}?recursive=1")), "w"))
             for p, (m, c) in t.items():
-                json.dump({"content": base64.b64encode(c.encode()).decode(), "encoding": "base64"},
+                json.dump({"content": b64(c), "encoding": "base64"},
                           open(os.path.join(srv, srvname(f"git/blobs/{sha(side, p)}")), "w"))
         if ext is not None or gen is not None:
             data = {k: v for k, v in (("review_not_code_paths", ext), ("generated_verified", gen)) if v is not None}
-            json.dump({"content": base64.b64encode(json.dumps(data).encode()).decode()},
+            json.dump({"content": b64(json.dumps(data))},
                       open(os.path.join(srv, srvname(f"contents/.github/ci-template-data.json?ref={BASE}")), "w"))
         for name, runs in (checks or {}).items():
             json.dump({"check_runs": runs}, open(os.path.join(srv, srvname(
@@ -167,6 +173,29 @@ def one(f, **kw):
                                    else "not" if s == {"code": [], "not": [f], "hold": []}
                                    else "hold" if s == {"code": [], "not": [], "hold": [f]} else s)
 
+
+# v5.26.4 (#487): one argument or environment string holds at most 128 KB on Linux; 3000 files (the list's maximum) with
+# long paths are split all the same. Of the dependency manifests the first 20 are read, the rest is held.
+LONG = "/".join(["a-long-directory-name-%d" % i for i in range(7)])
+many = ([{"filename": f"{LONG}/m{i:04d}/go.mod", "status": "modified"} for i in range(1000)]
+        + [{"filename": f"{LONG}/c{i:04d}/main.go", "status": "modified"} for i in range(1000)]
+        + [{"filename": f"{LONG}/d{i:04d}/Makefile", "status": "modified"} for i in range(1000)])
+MODT = "module m\ngo 1.22\nrequire x.io/y v1.0.0\n"
+names3 = [f["filename"] for f in many]
+mods = names3[:1000]
+check("F the long list: its deps alone are over 128 KB", len(json.dumps({m: "hold" for m in mods})) > 131072)
+TB = {n: ("100644", MODT if n in mods[:20] else "") for n in names3}
+TH = {n: ("100644", MODT.replace("v1.0.0", "v1.0.1") if n in mods[:20] else "") for n in names3}
+s = split(many, base=TB, head=TH)
+check("F 3000 files with long paths are split: 20 version bumps and the Makefiles not code, the other manifests held",
+      s is not None and sorted(c["filename"] for c in s["code"]) == sorted(names3[20:2000]) and s["hold"] == mods[20:]
+      and sorted(s["not"]) == sorted(mods[:20] + names3[2000:]), s and {k: len(v) for k, v in s.items()})
+s = split(many[:1000] + many[2000:], base=TB, head=TH)
+check("F the same without a source file: no code, the manifests held",
+      s is not None and s["code"] == [] and s["hold"] == mods[20:] and len(s["not"]) == 1020, s and {k: len(v) for k, v in s.items()})
+s = split(many[:1000], base=TB, head=TH, held=True)
+check("F cr_held over 980 held files with long paths: the first 20, a list a later program can take",
+      s is not None and s["held"] == mods[20:40], str(s)[-300:])
 
 NOT_CODE = [".github/workflows/ci.yml", ".gitea/workflows/ci.yml", "Makefile", "GNUmakefile", "build/rules.mk",
             "Dockerfile", "docker/Dockerfile.builder", "Containerfile", "LICENSE", "LICENSE.apache", "NOTICE", "AUTHORS",
@@ -440,7 +469,8 @@ check("A the held head is in the daily record (who=hold, its PR)",
 
 # M: the mixed head.
 check("M the Claude wait takes the not-code sections out of the diff and computes the tier from code alone",
-      "v1.3.6 (ruling 2029): the code files alone set the tier" in CLL and "v1.3.6 (ruling 2029 (c))" in CLL)
+      re.search(r"# (v1\.3\.6 \(ruling 2029\): t|T)he code files alone set the tier", CLL) is not None
+      and re.search(r"# (v1\.3\.6 \(ruling 2029 \(c\)\)|A not-code file's section is taken out)", CLL) is not None)
 check("M the Codex review's diff carries pathspec exclusions", re.search(r":\(exclude[,)]|:!", WF) is not None)
 # M, run: both reviewers' diffs, made in a real repository, leave every not-code file out and keep every code file.
 _cx = re.search(r"\n(              printf -- '- The change: git diff %s %s -- \.' \"\$base\" \"\$EVENT_SHA\"\n"
@@ -491,7 +521,7 @@ def wf_fn(name):
     return textwrap.dedent(m.group(1)) if m else ""
 
 
-_cib = re.search(r"\n(          if \[ \"\$FORGE\" = github \]; then\n            gha \"/commits/\$EVENT_SHA/check-runs\?check_name=CI%20Gate.*?\n          fi\n)", WF, re.S)
+_cib = re.search(r"\n(          if \[ \"\$FORGE\" = github \]; then\n(?:            \( umask 077; [^\n]*gha\.hdr\" \)\n)?            gha \"/commits/\$EVENT_SHA/check-runs\?check_name=CI%20Gate.*?\n          fi\n)", WF, re.S)
 check("G1 the review step's CI Gate block is found", _cib is not None)
 
 
@@ -505,7 +535,7 @@ def ci_block(runs, live_head, draft=False, stable="120"):
                   + 'gha() { cat "$WORK/runs"; }\napi() { cat "$WORK/pr"; }\nsleep() { echo "SLEPT $1"; }\n'
                   + textwrap.dedent(_cib.group(1) if _cib else "") + "\necho ROUND-STARTS")
         rc, out = bash(script, {"FORGE": "github", "WORK": d, "EVENT_SHA": "a" * 40, "PR_NUM": "7", "GITHUB_OUTPUT": d + "/out",
-                                "REVIEW_STABLE_SECONDS": stable, "CODEX_MASTER": d + "/master"}, d)
+                                "REVIEW_STABLE_SECONDS": stable, "CODEX_MASTER": d + "/master", "ACTIONS_TOKEN": "t"}, d)
         o = open(d + "/out").read() if os.path.exists(d + "/out") else ""
     return rc, out, o
 
