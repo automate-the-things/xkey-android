@@ -1,4 +1,5 @@
 # code-review-on-ci-template: v1.1.3 -- re-run a pull request's Codex review when its CI completes green
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # v1.0.0 (code-review.yml v5.17.0, owner ruling 1856: frontier calls once
 # per head on a green gate; B3): code-review.yml reads CI Gate once before a

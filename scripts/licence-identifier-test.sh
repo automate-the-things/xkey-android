@@ -112,6 +112,8 @@ put d.xml '<?xml version="1.0" encoding="utf-8"?>' '<!-- Dual-licensed AGPL-3.0 
 put e.xml '<a/>'
 put Dockerfile '# syntax=docker/dockerfile:1' 'FROM scratch'
 put f.yml '# a comment' 'a: 1'
+put h.yml '# ci-template: v1.90.0 - the workflow' 'a: 1'
+put i.yml '# automerge v13.8: the workflow' 'a: 1'
 printf 'a=1' > "${REPO}/g.properties"
 chmod 755 "${REPO}/c.sh"
 run
@@ -128,6 +130,8 @@ check "writes: after an XML declaration" eq "$(content d.xml)" \
 check "writes: XML without a declaration" eq "$(content e.xml)" "$(text "<!-- ${LINE} -->" '<a/>')"
 check "writes: after a parser directive" eq "$(content Dockerfile)" "$(text '# syntax=docker/dockerfile:1' "# ${LINE}" 'FROM scratch')"
 check "writes: above a comment" eq "$(content f.yml)" "$(text "# ${LINE}" '# a comment' 'a: 1')"
+check "writes: after a template's version" eq "$(content h.yml)" "$(text '# ci-template: v1.90.0 - the workflow' "# ${LINE}" 'a: 1')"
+check "writes: after a version without a colon" eq "$(content i.yml)" "$(text '# automerge v13.8: the workflow' "# ${LINE}" 'a: 1')"
 check "writes: adds no line feed at the end" eq "$(content g.properties; echo .)" "$(text "# ${LINE}" 'a=1.')"
 git -C "${REPO}" add -A
 run
