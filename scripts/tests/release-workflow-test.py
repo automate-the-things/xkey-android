@@ -1026,6 +1026,10 @@ class ReleaseOnPushTest(unittest.TestCase):
              {3: "v0.1.1-alpha"}, []),
             ("code and documentation in one commit", [(code, "red"), (docs + code, "green")], {2: "v0.1.1-alpha"}, []),
             ("empty diff", [(code, "red"), ([], "green")], {2: "v0.1.1-alpha"}, []),
+            ("the notices the app packs", [(code, "red"), ([ReleaseWorkflowTest.NOTICES_PATH], "green")], {2: "v0.1.1-alpha"}, []),
+            ("the notices and documentation", [(code, "red"), ([ReleaseWorkflowTest.NOTICES_PATH, *docs], "green")],
+             {2: "v0.1.1-alpha"}, []),
+            ("the licence allowlist", [(code, "red"), (["docs/licence-allowlist"], "green")], {2: "v0.1.1-alpha"}, []),
         ]
         for name, commits, tagged, reported in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
@@ -1122,6 +1126,10 @@ class ReleaseOnPushTest(unittest.TestCase):
     def test_documentation_pattern_is_the_one_of_ci(self):
         ci = re.findall(r"(?m)^  DOCS_ONLY_PATTERN: ('[^'\n]+')$", (WORKFLOWS / "ci.yml").read_text())
         own = re.findall(r"(?m)^ +DOCS_ONLY_PATTERN=('[^'\n]+')", self.workflow)
+        self.assertEqual(len(ci), 1)
+        self.assertEqual(own, ci)
+        ci = re.findall(r"(?m)^ +APP_INPUT_PATTERN=('[^'\n]+')", (WORKFLOWS / "ci.yml").read_text())
+        own = re.findall(r"(?m)^ +APP_INPUT_PATTERN=('[^'\n]+')", self.workflow)
         self.assertEqual(len(ci), 1)
         self.assertEqual(own, ci)
 
@@ -1358,6 +1366,20 @@ class CiReleaseSelectionTest(unittest.TestCase):
                 self.assertEqual(outputs["release_paths"], release_paths)
                 self.assertEqual(self.build_selected(outputs), release_paths == "true")
 
+    def test_notices_alone_are_app_input(self):
+        for paths, docs_only in [
+            (["app/src/main/res/raw/third_party_notices.md"], "false"),
+            (["README.md", "app/src/main/res/raw/third_party_notices.md"], "false"),
+            (["docs/licence-allowlist"], "false"),
+            (["README.md", "app/src/test/resources/argon2-kat/README.md", "docs/a.png"], "true"),
+        ]:
+            with self.subTest(paths=paths):
+                outputs = self.select(*paths)
+                self.assertEqual(outputs["docs_only"], docs_only)
+                self.assertEqual(outputs["release_paths"], "false" if docs_only == "true" else "true")
+                if docs_only == "false":
+                    self.assertTrue(self.build_selected(outputs))
+
     def test_build_job_runs_for_code_or_release_paths(self):
         build = self.workflow.split("\n  build:\n", 1)[1].split("\n    steps:\n", 1)[0]
         condition = re.search(r"^    if: (.*)$", build, re.M).group(1)
@@ -1388,6 +1410,14 @@ class CiReleaseCheckTest(unittest.TestCase):
             ("gradle/libs.versions.toml", True),
             ("gradle/wrapper/gradle-wrapper.properties", True),
             ("build/docker/devcontainer/Dockerfile", True),
+            ("app/src/main/res/raw/third_party_notices.md", True),
+            ("docs/licence-allowlist", True),
+            ("scripts/licence-check.sh", True),
+            ("scripts/licence-check-test.sh", False),
+            ("scripts/licences.jq", True),
+            ("scripts/notices.sh", True),
+            ("scripts/notices.init.gradle", True),
+            ("scripts/licence-texts/known.tsv", True),
             (".github/workflows/ci.yml", False),
             ("app/src/main/kotlin/Main.kt", False),
             ("docs/SPEC.md", False),

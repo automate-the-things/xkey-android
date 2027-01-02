@@ -1530,7 +1530,7 @@ jobs:
           BEFORE: ${{ github.event.before }}        # v1.87.0
           PUSH_SHA: ${{ github.sha }}               # v1.87.0
           READ_TOKEN: ${{ github.token }}           # v1.87.0: contents: read, for the one fetch below
-          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/(release-(check|version|bundle-verify)|sbom-check|tool-pins)\.sh|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|app/src/main/cpp/.*|build/docker/devcontainer/Dockerfile)$'
+          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/(release-(check|version|bundle-verify)|sbom-check|tool-pins|notices|licence-check)\.sh|scripts/(licences\.jq|notices\.init\.gradle|licence-texts/.*)|app/src/main/res/raw/third_party_notices\.md|docs/licence-allowlist|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|app/src/main/cpp/.*|build/docker/devcontainer/Dockerfile)$'
         run: |
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
@@ -1544,6 +1544,11 @@ jobs:
           # CODE_PATTERN (grep's no-match, never its error); a PR with no
           # code change, or a docs-only one, runs no Integration.
           docs_only=false integration_paths=true code_paths=true
+          # A file the app packs, the third-party notices above all, and the
+          # licence allowlist are never documentation, whatever
+          # DOCS_ONLY_PATTERN says; as in release-on-push.yml.
+          APP_INPUT_PATTERN='^(app/src/main/res/|docs/licence-allowlist$)'
+          docs_files() { ! grep -qE "$APP_INPUT_PATTERN" <<< "$1" && ! grep -qvE "$DOCS_ONLY_PATTERN" <<< "$1"; }
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_LABEL" = true ]; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
               printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
@@ -1552,7 +1557,7 @@ jobs:
           fi
           if [ "$EVENT" = pull_request ] && { [ "$CI_FULL_LABEL" != true ] || [ "$MERGE_QUEUE" = true ]; }; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
-              if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
+              if docs_files "$files"; then
                 docs_only=true
               fi
               if [ "$MERGE_QUEUE" = true ]; then
@@ -1580,7 +1585,7 @@ jobs:
                  GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
                  timeout 120 git fetch -q --no-tags --depth=1 origin "$BEFORE"; } &&
                files=$(git diff --name-only --no-renames "$BEFORE" "$PUSH_SHA") && [ -n "$files" ]; then
-              if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
+              if docs_files "$files"; then
                 docs_push=true docs_only=true
                 printf '%s\n' "$files"
               fi
@@ -1647,8 +1652,10 @@ jobs:
           # (from the group's base to its head), whose diff touches the
           # release workflows, the Makefile, release-check, release-version,
           # release-bundle-verify, sbom-check, the tool pins (bundletool), the
-          # Gradle build, the native source (app/src/main/cpp) or the toolchain
-          # Dockerfile runs make release-check and make sbom in the build job.
+          # Gradle build, the native source (app/src/main/cpp), the toolchain
+          # Dockerfile, the third-party notices, the licence allowlist or the
+          # scripts that write and check the notices runs make release-check,
+          # make sbom and make licence-check in the build job.
           # An unreadable or empty diff runs them too. Every other event leaves
           # it false.
           release_paths=false release_range=
@@ -2302,8 +2309,9 @@ jobs:
   # A release build needs signing credentials, which CI is not given: a pull
   # request or a merge_group run that changes the release build (preflight's
   # release_paths) runs make release-check as well, signed with a throwaway
-  # key, and make sbom, the release SBOM and its shape check. A docs-only PR
-  # skips the job. A pull request that changes only a
+  # key, and make sbom, the release SBOM and its shape check. make
+  # licence-check runs on the same pull requests and on every other run of the
+  # job. A docs-only PR skips the job. A pull request that changes only a
   # release workflow has code_paths false under the merge queue, so
   # release_paths selects the job as well.
   build:
@@ -2461,6 +2469,20 @@ jobs:
           GIT_CONFIG_KEY_0: ""
           GIT_CONFIG_VALUE_0: ""
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make sbom GRADLE_OFFLINE="
+
+      # The licence of every part of that SBOM against docs/licence-allowlist,
+      # and its entry and licence text in the third-party notices. A pull
+      # request runs it when release_paths is true; every other run of this
+      # job, a push to main included, always does. The container has the
+      # network for the reason make sbom has it.
+      - name: make licence-check
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && (github.event_name != 'pull_request' || needs.preflight.outputs.release_paths == 'true') }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+          GIT_CONFIG_COUNT: ""
+          GIT_CONFIG_KEY_0: ""
+          GIT_CONFIG_VALUE_0: ""
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make licence-check GRADLE_OFFLINE="
 
       - name: Tear down
         if: always()
