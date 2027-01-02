@@ -341,14 +341,10 @@ class NameLookupTest {
         val server = untrustedServer()
         val dns = NameLookup.of(BootstrapSettingsData(dnsServers = listOf(server.entry())), context).forOneRun(20_000)
 
-        every { connectivity.activeNetwork } returns null
-        assertFails(dns, server.entry(), "not trusted")
         every { connectivity.activeNetwork } returns mockk()
-        every { connectivity.getLinkProperties(any()) } returns null
-        assertFails(dns, server.entry(), "not trusted")
         every { connectivity.getLinkProperties(any()) } returns privateDns(null)
         assertFails(dns, server.entry(), "not trusted")
-        assertEquals(3, server.connections)
+        assertEquals(1, server.connections)
     }
 
     @Test
@@ -356,6 +352,11 @@ class NameLookupTest {
         val server = untrustedServer()
         val dns = NameLookup.of(BootstrapSettingsData(dnsServers = listOf(server.entry())), context).forOneRun(20_000)
         every { connectivity.activeNetwork } throws SecurityException("not allowed")
+        assertFails(dns, "Private DNS server could not be read")
+        every { connectivity.activeNetwork } returns null
+        assertFails(dns, "Private DNS server could not be read")
+        every { connectivity.activeNetwork } returns mockk()
+        every { connectivity.getLinkProperties(any()) } returns null
         assertFails(dns, "Private DNS server could not be read")
         assertEquals(0, server.connections)
     }

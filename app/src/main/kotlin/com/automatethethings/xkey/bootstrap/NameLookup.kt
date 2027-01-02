@@ -95,8 +95,9 @@ class NameLookup private constructor(private val lookupUntil: (limitMs: Long) ->
 
         /**
          * The lookup the user chose in [settings]. DNS over TLS asks the server the
-         * phone's Private DNS names now, at each lookup, and only without one the
-         * servers of [settings]. A list of servers that cannot be read fails each
+         * phone's Private DNS names now, at each lookup, and only if it names none the
+         * servers of [settings]. If it cannot be read, as without an active network,
+         * the lookup fails. A list of servers that cannot be read fails each
          * run that would ask them, so that nobody else is asked in their place.
          */
         fun of(settings: BootstrapSettingsData, context: Context): NameLookup =
@@ -119,11 +120,18 @@ class NameLookup private constructor(private val lookupUntil: (limitMs: Long) ->
         internal suspend fun stored(context: Context): NameLookup =
             of(BootstrapSettingsRepository(context).getSettings(), context)
 
-        /** The host name the phone's Private DNS is set to, or null if it names none. */
+        /**
+         * The host name the phone's Private DNS is set to, or null if it names none.
+         * A phone whose network cannot be read does not tell, which is a failure and
+         * not "none": the servers of the setting must not stand in for a host that
+         * may be named there.
+         */
         private fun privateDnsHost(context: Context): String? {
             val connectivity = context.getSystemService(ConnectivityManager::class.java)
-            val network = connectivity.activeNetwork ?: return null
-            return connectivity.getLinkProperties(network)?.privateDnsServerName
+            val network = connectivity.activeNetwork ?: throw IOException("there is no active network")
+            val properties = connectivity.getLinkProperties(network)
+                ?: throw IOException("the properties of the active network cannot be read")
+            return properties.privateDnsServerName
         }
 
         private const val UNREADABLE_SERVERS =
