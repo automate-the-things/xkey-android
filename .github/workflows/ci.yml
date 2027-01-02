@@ -1,4 +1,5 @@
 # ci-template: v1.90.0 — canonical CI for all first-party Go repos.
+# SPDX-License-Identifier: AGPL-3.0-only
 # v1.90.0: two changes under CI_RUNNER_POOL=balanced, because every run waited
 # for a hosted runner to start while our own units were idle. (1) The light
 # jobs (Preflight, Template Harness, Gitleaks, CI Gate, Queue sweep) run on a

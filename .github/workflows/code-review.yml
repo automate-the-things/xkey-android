@@ -1,4 +1,5 @@
 # code-review-template: v5.24.0 -- the code review in Gitea or GitHub CI for a pull request
+# SPDX-License-Identifier: AGPL-3.0-only
 # that changes code (on Gitea, one that carries `code-review` and `task:ready`), routed by its labels through
 # route-labels (labels.md §2). Codex on the `codex` runner reviews every
 # such PR (v5.17.0, owner ruling 1856: the GPU host is out of the CI review

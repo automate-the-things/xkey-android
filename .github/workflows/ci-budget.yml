@@ -1,4 +1,5 @@
 # ci-budget-template: v1.4 — the CI time budget, measured after every green CI
+# SPDX-License-Identifier: AGPL-3.0-only
 # v1.4 (owner order 12-11): under `report` no issue is opened, updated or
 # closed. The failure-issue job runs only when CI_BUDGET_MODE is `enforce`;
 # an over-budget run still shows in the `CI Budget` check (neutral), the

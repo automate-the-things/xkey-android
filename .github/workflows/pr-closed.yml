@@ -1,4 +1,5 @@
 # pr-closed-template: v1 — cancel a closed pull request's runs. Copy to
+# SPDX-License-Identifier: AGPL-3.0-only
 # .github/workflows/pr-closed.yml.
 # v1 (2026-12-04, Tenant Agent order 12:40Z, ci-template v1.81): GitHub does
 # not cancel a pull request's runs when it is closed or merged, so a queued

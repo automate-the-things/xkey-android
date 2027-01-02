@@ -1,4 +1,5 @@
 # code-review-claude-template: v1.3.9 -- Claude reviews a pull request when the review route chooses Claude, or while Codex is unavailable
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # v1.3.9 (code-review.yml v5.24.0): a scoped round needs the same base: the
 # earlier verdict's marker names its base commit and branch, and a marker

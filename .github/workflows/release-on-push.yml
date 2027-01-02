@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Release on push (#647): every push of code to main whose CI run ends green
 # gets an -alpha tag and a signed pre-release.
 #

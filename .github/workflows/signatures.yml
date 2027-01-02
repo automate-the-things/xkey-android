@@ -1,4 +1,5 @@
 # signatures-template: v2.3 (ci-template v1.87.0) — the commit signature gate.
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # v2.3: a push to main that changes documentation only starts no run. The
 # pull request run (pull_request_target) still checks every pull request, a

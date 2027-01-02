@@ -1,4 +1,5 @@
 # failure-issue-template: v1.2 — ONE issue per failed workflow per repository,
+# SPDX-License-Identifier: AGPL-3.0-only
 # closed by the workflow's next green run. Copy to
 # .github/workflows/failure-issue.yml.
 # v1 (2026-12-04, ci-template v1.81, Tenant Agent order 12:40Z; reworked on
