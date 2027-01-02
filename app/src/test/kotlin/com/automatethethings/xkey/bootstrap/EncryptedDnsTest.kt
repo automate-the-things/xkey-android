@@ -766,7 +766,12 @@ class EncryptedDnsTest {
         val server = stub(respond = respond)
         val dns = dns(entry(server.port))
         val failure = assertThrows("$case is refused", EncryptedDnsException::class.java) { dns.lookup(HOST) }
-        assertEquals(case, "DNS server ${entry(server.port)} sent an answer that cannot be used", failure.message)
+        assertEquals(
+            case,
+            "DNS server ${entry(server.port)} sent an answer that cannot be used. " +
+                "Another DNS server or the phone's resolver can be chosen in Settings",
+            failure.message
+        )
         assertEquals(case, 1, server.connections)
     }
 
