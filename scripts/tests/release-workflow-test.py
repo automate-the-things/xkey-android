@@ -294,6 +294,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
 
     IMAGE = "sha256:" + "d" * 64
     SBOM_PATH = "app/build/reports/sbom/xkey-release.cdx.json"
+    NOTICES_PATH = "app/src/main/res/raw/third_party_notices.md"
 
     def sbom_step(self):
         """The whole SBOM step, its env: included."""
@@ -331,7 +332,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
         """Run the SBOM step after a signing step, with the real launcher and a stubbed docker.
 
         SBOM_TEXT replaces the SBOM the container writes, SBOM_FILE=none|link writes none or a
-        symlink, MAKE_STATUS is the exit status of make in the container."""
+        symlink, NOTICES_FILE=none|link does the same for the notices of the tagged commit,
+        MAKE_STATUS is the exit status of make in the container."""
         work = Path(tmp)
         src, runner, bin_dir = work / "src", work / "runner", work / "bin"
         release = runner / "release"
@@ -340,11 +342,19 @@ class ReleaseWorkflowTest(unittest.TestCase):
         for name in ("release-version.sh", "in-toolchain-image.sh", "sbom-check.sh"):
             (src / "scripts" / name).write_text((ROOT / "scripts" / name).read_text())
             (src / "scripts" / name).chmod(0o755)
+        notices = src / self.NOTICES_PATH
+        notices.parent.mkdir(parents=True)
+        if overrides.get("NOTICES_FILE") == "link":
+            notices.symlink_to("other.md")
+        elif overrides.get("NOTICES_FILE") != "none":
+            notices.write_text("the notices of the tagged commit\n")
         for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "tagged"]):
             subprocess.run(["git", *args], cwd=src, env=GIT_ENV, check=True, capture_output=True, timeout=10)
         # What the signing step leaves in the checkout.
-        (src / "app/build").mkdir(parents=True)
+        (src / "app/build").mkdir(parents=True, exist_ok=True)
         (src / "app/build/signing-leftover").write_text("leftover\n")
+        if notices.is_file():
+            notices.write_text("changed in the checkout\n")
         (release / "app.apk").write_text("signed APK fixture")
         (release / "SHA256SUMS").write_text(hashlib.sha256(b"signed APK fixture").hexdigest() + "  app.apk\n")
         stub(bin_dir / "make", f'[[ "$*" == "-s toolchain-image-id" ]] && echo {self.IMAGE}\n')
@@ -385,7 +395,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
             # v0.1.1-alpha.2 is versionCode 1001002.
             self.assertEqual(create[-4:], [
                 self.IMAGE, "sh", "-c",
-                "make sbom GRADLE_OFFLINE= SBOM_VERSION_NAME=0.1.1-alpha.2 SBOM_VERSION_CODE=1001002"])
+                "make licence-check GRADLE_OFFLINE= SBOM_VERSION_NAME=0.1.1-alpha.2 SBOM_VERSION_CODE=1001002"])
             self.assertEqual(create[create.index("--network") + 1], "bridge")
             self.assertFalse({"-v", "--mount"} & set(create), "no directory of the runner is mounted")
             # The container gets the commit's own files, not what signing left beside them.
@@ -395,7 +405,11 @@ class ReleaseWorkflowTest(unittest.TestCase):
             release = runner / "release"
             name = "xkey-android-v0.1.1-alpha.2.cdx.json"
             digest = hashlib.sha256((release / name).read_bytes()).hexdigest()
-            self.assertEqual((release / "SHA256SUMS").read_text(), before + f"{digest}  {name}\n")
+            notices = release / "third-party-notices-v0.1.1-alpha.2.md"
+            self.assertEqual(notices.read_text(), "the notices of the tagged commit\n")
+            notices_digest = hashlib.sha256(notices.read_bytes()).hexdigest()
+            self.assertEqual((release / "SHA256SUMS").read_text(),
+                             before + f"{digest}  {name}\n{notices_digest}  {notices.name}\n")
             self.assertEqual((release / "app.apk").read_text(), "signed APK fixture")
 
     def test_no_release_without_a_good_sbom(self):
@@ -407,6 +421,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
             ("a symlink", {"SBOM_FILE": "link"}, "is not a regular file"),
             ("another version", {"SBOM_TEXT": good % '"0.1.1-alpha"'}, 'names version "0.1.1-alpha", not 0.1.1-alpha.2'),
             ("no version", {"SBOM_TEXT": good % "null"}, "names version null, not 0.1.1-alpha.2"),
+            ("no notices", {"NOTICES_FILE": "none"}, "notices of v0.1.1-alpha.2 are not a regular file"),
+            ("notices that are a symlink", {"NOTICES_FILE": "link"}, "notices of v0.1.1-alpha.2 are not a regular file"),
             ("no components", {"SBOM_TEXT": '{"bomFormat":"CycloneDX","metadata":{"component":{"version":'
                                             '"0.1.1-alpha.2"}},"components":[]}'}, "failed its check"),
             ("not JSON", {"SBOM_TEXT": "<html>"}, "failed its check"),
@@ -469,6 +485,7 @@ class ReleaseWorkflowTest(unittest.TestCase):
             apk = work / f"xkey-android-{tag}.apk"
             aab = work / f"xkey-android-{tag}.aab"
             sbom = work / f"xkey-android-{tag}.cdx.json"
+            notices = work / f"third-party-notices-{tag}.md"
             signer = work / "signer-cert-sha256.txt"
             log = work / "gh.log"
             stub(work / "gh", 'printf "%s\\n" "$*" >> "$GH_LOG"\n'
@@ -486,20 +503,24 @@ class ReleaseWorkflowTest(unittest.TestCase):
                 (f"refs/tags/{tag}", sha, True, "", False),
                 (f"refs/tags/{tag}", sha, "aab", digest, False),
                 (f"refs/tags/{tag}", sha, "sbom", digest, False),
+                (f"refs/tags/{tag}", sha, "notices", digest, False),
             ]
             for ref, target, intact, signer_text, succeeds in cases:
                 with self.subTest(ref=ref, target=target, intact=intact, signer=signer_text):
                     apk.write_bytes(b"signed APK fixture")
                     aab.write_bytes(b"signed AAB fixture")
                     sbom.write_text("SBOM fixture")
+                    notices.write_text("notices fixture")
                     signer.write_text(signer_text + "\n")
                     with (work / "SHA256SUMS").open("w") as checksums:
-                        subprocess.run(["sha256sum", apk.name, aab.name, signer.name, sbom.name], cwd=work,
-                                       check=True, timeout=10, stdout=checksums)
+                        subprocess.run(["sha256sum", apk.name, aab.name, signer.name, sbom.name, notices.name],
+                                       cwd=work, check=True, timeout=10, stdout=checksums)
                     if intact == "aab":
                         aab.write_bytes(b"corrupted")
                     elif intact == "sbom":
                         sbom.write_text("corrupted")
+                    elif intact == "notices":
+                        notices.write_text("corrupted")
                     elif not intact:
                         apk.write_bytes(b"corrupted")
                     log.write_text("")
@@ -509,8 +530,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
                     self.assertEqual("release create" in calls, succeeds)
                     self.assertNotIn("--method", calls)
                     if succeeds:
-                        self.assertIn(f"release create {tag} {apk.name} {aab.name} {sbom.name} SHA256SUMS"
-                                      " signer-cert-sha256.txt", calls)
+                        self.assertIn(f"release create {tag} {apk.name} {aab.name} {sbom.name} {notices.name}"
+                                      " SHA256SUMS signer-cert-sha256.txt", calls)
                         self.assertIn("--verify-tag --prerelease", calls)
                         self.assertIn(f"Signer certificate SHA-256: {digest}", calls)
                         apk_sha = subprocess.run(["sha256sum", apk.name], cwd=work, capture_output=True,
@@ -520,6 +541,8 @@ class ReleaseWorkflowTest(unittest.TestCase):
                         self.assertIn(f"AAB SHA-256: {aab_sha}", calls)
                         sbom_sha = hashlib.sha256(sbom.read_bytes()).hexdigest()
                         self.assertIn(f"SBOM SHA-256: {sbom_sha}", calls)
+                        notices_sha = hashlib.sha256(notices.read_bytes()).hexdigest()
+                        self.assertIn(f"Third-party notices SHA-256: {notices_sha}", calls)
                     if intact is not True or ref != f"refs/tags/{tag}":
                         self.assertEqual(calls, "")
 
@@ -528,7 +551,9 @@ class ReleasePublishExistingTest(unittest.TestCase):
     TAG = "v0.1.0-alpha.42"
     SHA = "a" * 40
     SBOM = f"xkey-android-{TAG}.cdx.json"
-    ASSETS = (f"xkey-android-{TAG}.apk", f"xkey-android-{TAG}.aab", "signer-cert-sha256.txt", SBOM, "SHA256SUMS")
+    NOTICES = f"third-party-notices-{TAG}.md"
+    ASSETS = (f"xkey-android-{TAG}.apk", f"xkey-android-{TAG}.aab", "signer-cert-sha256.txt", SBOM, NOTICES,
+              "SHA256SUMS")
 
     def publish(self, releases, assets=(), uploaded=(), extra=(), **overrides):
         """Run the publish step against a stubbed gh; returns (result, gh release calls).
@@ -605,6 +630,7 @@ class ReleasePublishExistingTest(unittest.TestCase):
             ("published without SHA256SUMS", "false", self.held(*self.ASSETS[:-1])),
             ("published without the App Bundle", "false", self.held(self.ASSETS[0], *self.ASSETS[2:])),
             ("published without the SBOM", "false", self.held(*(a for a in self.ASSETS if a != self.SBOM))),
+            ("published without the notices", "false", self.held(*(a for a in self.ASSETS if a != self.NOTICES))),
             ("published, APK not uploaded", "false",
              self.held(self.ASSETS[0], state="starter") + self.held(*self.ASSETS[1:])),
         ]
@@ -764,14 +790,15 @@ class ReleaseOnPushTest(unittest.TestCase):
         return f"ref=refs/tags/{tag} -f sha={sha}"
 
     @staticmethod
-    def published(*tags, draft="false", state="uploaded", bundle=False, sbom=False):
+    def published(*tags, draft="false", state="uploaded", bundle=False, sbom=False, notices=False):
         """The release listing: one line per asset, `tag draft asset-state asset-name`.
 
-        bundle, sbom: list the App Bundle, the SBOM too, last."""
+        bundle, sbom, notices: list the App Bundle, the SBOM, the notices too, last."""
         return [f"{t} {draft} {state} {name}" for t in tags
                 for name in (f"xkey-android-{t}.apk", "SHA256SUMS", "signer-cert-sha256.txt",
                              *([f"xkey-android-{t}.aab"] if bundle else []),
-                             *([f"xkey-android-{t}.cdx.json"] if sbom else []))]
+                             *([f"xkey-android-{t}.cdx.json"] if sbom else []),
+                             *([f"third-party-notices-{t}.md"] if notices else []))]
 
     def test_version_bump(self):
         cases = [
@@ -1138,20 +1165,27 @@ class ReleaseOnPushTest(unittest.TestCase):
                 if name == "resume limit":
                     self.assertIn("::warning::Tag v0.1.1-alpha is unpublished after 3", result.stdout)
 
-    def test_resume_requires_bundle_and_sbom_only_of_a_tag_that_builds_them(self):
+    def test_resume_requires_bundle_sbom_and_notices_only_of_a_tag_that_builds_them(self):
         tag = "v0.1.1-alpha"
-        # The real file, so that renaming the bundle or the SBOM there fails this test.
+        # The real file, so that renaming the bundle, the SBOM or the notices there fails this test.
         real = (WORKFLOWS / "release.yml").read_text()
-        no_sbom = real.replace("$TAG.cdx.json", "$TAG.other")
+        no_notices = real.replace("notices-$TAG.md", "notices-$TAG.other")
+        no_sbom = no_notices.replace("$TAG.cdx.json", "$TAG.other")
         neither = no_sbom.replace(".aab", ".other")
         three, bundle = self.published(tag), self.published(tag, bundle=True)
-        sbom, full = self.published(tag, sbom=True), self.published(tag, bundle=True, sbom=True)
+        both = self.published(tag, bundle=True, sbom=True)
+        full = self.published(tag, bundle=True, sbom=True, notices=True)
         cases = [
-            ("bundle missing", real, sbom, True),
-            ("bundle not uploaded", real, sbom + self.published(tag, state="starter", bundle=True)[3:], True),
-            ("SBOM missing", real, bundle, True),
-            ("SBOM not uploaded", real, bundle + self.published(tag, state="starter", sbom=True)[3:], True),
-            ("all five published", real, full, False),
+            ("bundle missing", real, self.published(tag, sbom=True, notices=True), True),
+            ("bundle not uploaded", real, self.published(tag, sbom=True, notices=True)
+             + self.published(tag, state="starter", bundle=True)[3:], True),
+            ("SBOM missing", real, self.published(tag, bundle=True, notices=True), True),
+            ("SBOM not uploaded", real, self.published(tag, bundle=True, notices=True)
+             + self.published(tag, state="starter", sbom=True)[3:], True),
+            ("notices missing", real, both, True),
+            ("notices not uploaded", real, both + self.published(tag, state="starter", notices=True)[3:], True),
+            ("all six published", real, full, False),
+            ("release.yml without notices", no_notices, both, False),
             ("no release.yml at the tag", None, three, False),
             ("release.yml without an SBOM", no_sbom, bundle, False),
             ("release.yml without an SBOM, bundle missing", no_sbom, three, True),
@@ -1159,13 +1193,13 @@ class ReleaseOnPushTest(unittest.TestCase):
         ]
         for name, release_yml, releases, resumes in cases:
             with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
-                # The newest commit builds both: only the tag's own file counts.
+                # The newest commit builds them all: only the tag's own file counts.
                 files = {2: real} if release_yml is None else {1: release_yml, 2: real + "\n"}
                 repo, shas, _ = self.git_repo(tmp, [["v0.1.0-alpha"], [tag], ["v0.1.2-alpha"]], release_yml=files)
                 result, calls = self.reconcile(
                     tmp, repo, shas[2], ci_runs=[f"{s} success push main" for s in shas],
                     releases=self.published("v0.1.0-alpha") + releases
-                    + self.published("v0.1.2-alpha", bundle=True, sbom=True))
+                    + self.published("v0.1.2-alpha", bundle=True, sbom=True, notices=True))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(self.posts(calls), [])
                 self.assertEqual(self.dispatches(calls), [tag] if resumes else [])
