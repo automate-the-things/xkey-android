@@ -94,9 +94,8 @@ class AppSealInstrumentedTest {
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         assumeFalse("a screen lock is already set; it is never replaced", keyguard?.isDeviceSecure == true)
         seal.requireNothingHeld()
-        shell("locksettings set-pin $PIN")
         pinSet = true
-        awaitCondition("the test PIN was not set") { keyguard?.isDeviceSecure == true }
+        setPin()
         XKeyTestRunner.keepAppUnlocked = false
         // The app started before the test's PIN existed, so it made no keyring.
         seal.create()
@@ -111,7 +110,7 @@ class AppSealInstrumentedTest {
             { scenario?.close() },
             { XKeyTestRunner.keepAppUnlocked = true },
             { AppLock.machine.unlocked() },
-            { if (pinSet) seal.putBack { shell("locksettings clear --old $PIN") } },
+            { if (pinSet) seal.putBack(::clearPin) },
         )
     }
 
@@ -179,10 +178,6 @@ class AppSealInstrumentedTest {
         }
     }
 
-    private fun shell(command: String) {
-        instrumentation.uiAutomation.executeShellCommand(command).close()
-    }
-
     /** How [enterCredential] put the PIN into the credential screen. */
     enum class CredentialEntry {
         /** Set as the text of the screen's PIN field. */
@@ -233,10 +228,31 @@ class AppSealInstrumentedTest {
             return windows.any { it.root?.packageName == SYSTEM_UI }
         }
 
-        /** Runs a shell command and waits for it to finish by reading its output to the end. */
-        private fun shellToEnd(command: String) {
+        /** Sets [PIN] as the screen lock and waits until the device has one. */
+        fun setPin() {
+            val answer = shellToEnd("locksettings set-pin $PIN")
+            awaitCondition(describe = { "the test PIN was not set; locksettings said: $answer" }) { hasScreenLock() }
+        }
+
+        /** Takes the screen lock [PIN] away and waits until the device has none. */
+        fun clearPin() {
+            val answer = shellToEnd("locksettings clear --old $PIN")
+            awaitCondition(
+                describe = {
+                    "the device still has a screen lock, so the next seal test cannot run; locksettings said: $answer"
+                }
+            ) { !hasScreenLock() }
+        }
+
+        private fun hasScreenLock(): Boolean {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            return checkNotNull(context.getSystemService(KeyguardManager::class.java)) { "no keyguard" }.isDeviceSecure
+        }
+
+        /** Runs a shell command and waits for it to finish by reading its output to the end, which it returns. */
+        private fun shellToEnd(command: String): String {
             val output = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
-            ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+            return ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }.decodeToString().trim()
         }
 
         /**
