@@ -1185,7 +1185,6 @@ class SettingsActivity : AppCompatActivity() {
 
         timeoutRow.addView(timeoutSpinner)
         methodsContainer.addView(timeoutRow)
-        addNameLookupSettings(methodsContainer)
 
         // Run Bootstrap Now button with progress indicator
         val bootstrapActionContainer = LinearLayout(this).apply {
@@ -1298,6 +1297,10 @@ class SettingsActivity : AppCompatActivity() {
         methodsContainer.addView(bootstrapActionContainer)
 
         contentPadding.addView(methodsContainer)
+
+        // Always shown: a CA download the user starts looks its server up this way too.
+        contentPadding.addView(createDivider())
+        addNameLookupSettings(contentPadding)
 
         cardContent.addView(contentPadding)
         card.addView(cardContent)
