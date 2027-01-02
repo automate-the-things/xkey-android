@@ -71,8 +71,6 @@ class BootstrapSettingsRepositoryTest {
             perMethodTimeoutSeconds = 30,
             daneEnabled = false,
             daneServerUrl = "https://dane.example.test:8443",
-            daneDnsServer = "1.1.1.1:53",
-            daneDnsOverTls = true,
             daneRequireDnssec = false,
             noiseEnabled = true,
             noiseServerAddr = "noise.example.test:8445",
@@ -81,7 +79,9 @@ class BootstrapSettingsRepositoryTest {
             spkiServerUrl = "https://spki.example.test:8443",
             spkiPinSha256 = "cd".repeat(32),
             directEnabled = true,
-            directServerUrl = "https://direct.example.test:8443"
+            directServerUrl = "https://direct.example.test:8443",
+            nameLookup = NameLookupChoice.PHONE,
+            dnsServers = listOf("192.0.2.1:53", "192.0.2.2#dns.example.test")
         )
 
         repository.updateSettings(written)
@@ -161,8 +161,6 @@ class BootstrapSettingsRepositoryTest {
         repository.updateDaneSettings(
             enabled = true,
             serverUrl = "https://dane.example.test:8443",
-            dnsServer = "9.9.9.9:53",
-            dnsOverTls = true,
             requireDnssec = false
         )
 
@@ -170,9 +168,18 @@ class BootstrapSettingsRepositoryTest {
 
         val settings = repository.getSettings()
         assertEquals("https://other.example.test:8443", settings.daneServerUrl)
-        assertEquals("9.9.9.9:53", settings.daneDnsServer)
-        assertTrue(settings.daneDnsOverTls)
+        assertTrue(settings.daneEnabled)
         assertFalse(settings.daneRequireDnssec)
+    }
+
+    @Test
+    fun updateNameLookupSettings_writesOnlyTheSuppliedFields() = runBlocking {
+        assertTrue(repository.updateNameLookupSettings(NameLookupChoice.PLAIN, listOf("192.0.2.1:53")))
+        assertTrue(repository.updateNameLookupSettings(NameLookupChoice.TLS))
+
+        val settings = repository.getSettings()
+        assertEquals(NameLookupChoice.TLS, settings.nameLookup)
+        assertEquals(listOf("192.0.2.1:53"), settings.dnsServers)
     }
 
     @Test

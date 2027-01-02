@@ -132,7 +132,8 @@ class BootstrapSettingsRepositoryJvmTest {
         assertEquals(BootstrapSettingsData.DEFAULT_PER_METHOD_TIMEOUT_SECONDS, settings.perMethodTimeoutSeconds)
         assertTrue(settings.daneEnabled)
         assertTrue(settings.daneRequireDnssec)
-        assertEquals(BootstrapSettingsData.DEFAULT_DNS_SERVER, settings.daneDnsServer)
+        assertEquals(NameLookupChoice.TLS, settings.nameLookup)
+        assertEquals(emptyList<String>(), settings.dnsServers)
         assertEquals("", settings.noiseServerStaticKey)
         assertEquals("", settings.spkiPinSha256)
         assertEquals(BootstrapSettingsData.DEFAULT, settings)
@@ -150,8 +151,6 @@ class BootstrapSettingsRepositoryJvmTest {
             perMethodTimeoutSeconds = 60,
             daneEnabled = false,
             daneServerUrl = "https://kms.example.com:8443",
-            daneDnsServer = "192.0.2.53:53",
-            daneDnsOverTls = true,
             daneRequireDnssec = false,
             noiseEnabled = true,
             noiseServerAddr = "kms.example.com:8445",
@@ -177,8 +176,6 @@ class BootstrapSettingsRepositoryJvmTest {
         repository.updateDaneSettings(
             enabled = false,
             serverUrl = "https://dane.example.com",
-            dnsServer = "192.0.2.1:853",
-            dnsOverTls = true,
             requireDnssec = false
         )
         repository.updateNoiseSettings(enabled = true, serverAddr = "noise.example.com:8445", serverStaticKey = NOISE_KEY)
@@ -193,8 +190,6 @@ class BootstrapSettingsRepositoryJvmTest {
                 perMethodTimeoutSeconds = 30,
                 daneEnabled = false,
                 daneServerUrl = "https://dane.example.com",
-                daneDnsServer = "192.0.2.1:853",
-                daneDnsOverTls = true,
                 daneRequireDnssec = false,
                 noiseEnabled = true,
                 noiseServerAddr = "noise.example.com:8445",
@@ -617,7 +612,7 @@ class BootstrapSettingsRepositoryJvmTest {
         repository.updateDaneSettings(requireDnssec = true, serverUrl = "https://dane.example.com")
         repository.updateSpkiSettings(pinSha256 = "", enabled = true)
         repository.updateNoiseSettings(serverStaticKey = "", enabled = true)
-        repository.updateDaneSettings(dnsOverTls = true)
+        repository.updateNameLookupSettings(NameLookupChoice.PLAIN, DNS_SERVERS)
 
         assertEquals(emptyList<AuditLogEntity>(), inserted)
     }

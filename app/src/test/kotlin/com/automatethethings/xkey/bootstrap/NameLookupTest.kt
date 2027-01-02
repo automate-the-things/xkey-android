@@ -14,6 +14,14 @@
  */
 package com.automatethethings.xkey.bootstrap
 
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import com.automatethethings.xkey.settings.BootstrapSettingsData
+import com.automatethethings.xkey.settings.NameLookupChoice
+import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.every
+import io.mockk.mockk
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -27,13 +35,18 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 
 /**
- * The lookup in clear text against loopback DNS servers, and the one by the
- * phone's resolver. Each failure has to be a [NameLookupException].
+ * The lookup in clear text against loopback DNS servers, the one by the phone's
+ * resolver, and the choice between the forms by the settings. Each failure has
+ * to be a [NameLookupException].
  */
 class NameLookupTest {
+
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
 
     private val open = mutableListOf<AutoCloseable>()
 
@@ -205,6 +218,84 @@ class NameLookupTest {
         open.add(AutoCloseable { release.countDown() })
         val dns = NameLookup.phone(Dns { release.await(); emptyList() }).forOneRun(300)
         assertFails(dns, "phone's resolver did not answer in time")
+    }
+
+    // ------------------------------------------------- the lookup of the settings
+
+    private val connectivity = mockk<ConnectivityManager>()
+    private val context = mockk<Context> {
+        every { getSystemService(ConnectivityManager::class.java) } returns connectivity
+    }
+
+    private fun privateDns(host: String?) = mockk<LinkProperties> { every { privateDnsServerName } returns host }
+
+    /** A server over TLS that the platform does not trust, so that a connection to it shows that it was asked. */
+    private fun untrustedServer(): DnsTlsStubServer {
+        val identity = TestPki.selfSigned("dns.example.test", dnsNames = listOf("dns.example.test"))
+        return DnsTlsStubServer(identity, respond = zoneAnswer).also(open::add)
+    }
+
+    private fun DnsTlsStubServer.entry() = "127.0.0.1:$port#dns.example.test"
+
+    @Test
+    fun privateDnsServer_isReadFromTheActiveNetworkAtEachLookup() {
+        val server = untrustedServer()
+        val settings = BootstrapSettingsData(dnsServers = listOf(server.entry()))
+        val dns = NameLookup.of(settings, context).forOneRun(20_000)
+
+        // A host that is none shows that it was read: the lookup stops there.
+        every { connectivity.activeNetwork } returns mockk()
+        every { connectivity.getLinkProperties(any()) } returns privateDns("first host")
+        assertFails(dns, "Private DNS server 'first host'")
+        every { connectivity.getLinkProperties(any()) } returns privateDns("second host")
+        assertFails(dns, "Private DNS server 'second host'")
+        assertEquals("the server of the setting is not asked", 0, server.connections)
+    }
+
+    @Test
+    fun withoutAPrivateDnsServer_theServersOfTheSettingAreAsked() {
+        val server = untrustedServer()
+        val dns = NameLookup.of(BootstrapSettingsData(dnsServers = listOf(server.entry())), context).forOneRun(20_000)
+
+        every { connectivity.activeNetwork } returns null
+        assertFails(dns, server.entry(), "not trusted")
+        every { connectivity.activeNetwork } returns mockk()
+        every { connectivity.getLinkProperties(any()) } returns null
+        assertFails(dns, server.entry(), "not trusted")
+        every { connectivity.getLinkProperties(any()) } returns privateDns(null)
+        assertFails(dns, server.entry(), "not trusted")
+        assertEquals(3, server.connections)
+    }
+
+    @Test
+    fun privateDnsServerThatCannotBeRead_failsTheLookup() {
+        val server = untrustedServer()
+        val dns = NameLookup.of(BootstrapSettingsData(dnsServers = listOf(server.entry())), context).forOneRun(20_000)
+        every { connectivity.activeNetwork } throws SecurityException("not allowed")
+        assertFails(dns, "Private DNS server could not be read")
+        assertEquals(0, server.connections)
+    }
+
+    @Test
+    fun unreadableStoredServer_failsNamingTheSettingAndAsksNobody() {
+        val server = stub { query, _ -> zoneAnswer(query) }
+        val phone = NameLookup.phone(Dns { throw AssertionError("the phone's resolver was asked") })
+        listOf(NameLookupChoice.TLS, NameLookupChoice.PLAIN).forEach { choice ->
+            val settings = BootstrapSettingsData(nameLookup = choice, dnsServers = listOf(server.address, "no address"))
+            val noPrivateDns = { throw AssertionError("Private DNS was read") }
+            val lookup = NameLookup.of(settings, noPrivateDns, phone)
+            val failure = assertThrows(NameLookupException::class.java) { lookup.forOneRun(5_000).lookup(HOST) }
+            assertTrue(failure.message, failure.message!!.contains("the setting \"DNS servers\""))
+        }
+        assertTrue(asked.isEmpty())
+    }
+
+    @Test
+    fun plainChoice_asksTheServersOfTheSetting() {
+        val server = stub { query, _ -> zoneAnswer(query) }
+        val settings = BootstrapSettingsData(nameLookup = NameLookupChoice.PLAIN, dnsServers = listOf(server.address))
+        assertEquals(listOf("192.0.2.10", "2001:db8:0:0:0:0:0:10"), NameLookup.of(settings, context).forOneRun(5_000).find())
+        assertEquals(2, asked.size)
     }
 
     private companion object {

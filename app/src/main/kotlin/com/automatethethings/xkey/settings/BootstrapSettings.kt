@@ -154,14 +154,10 @@ public enum class BootstrapTimeout(public val seconds: Int) {
  * DANE bootstrap configuration.
  *
  * @property serverUrl Base URL for DANE bootstrap (e.g., "https://kms.example.com:8443").
- * @property dnsServer DNS resolver address (e.g., "8.8.8.8:53").
- * @property dnsOverTls Enable DNS-over-TLS (DoT) on port 853.
  * @property requireDnssec Require DNSSEC validation for DANE.
  */
 public data class DANEConfig(
     val serverUrl: String,
-    val dnsServer: String = "8.8.8.8:53",
-    val dnsOverTls: Boolean = false,
     val requireDnssec: Boolean = true
 )
 
@@ -246,8 +242,6 @@ public data class DirectConfig(
  * @property perMethodTimeoutSeconds Timeout for each individual method attempt.
  * @property daneEnabled Whether DANE/TLSA bootstrap is enabled.
  * @property daneServerUrl Base URL for DANE bootstrap (e.g., "https://kms.example.com:8443").
- * @property daneDnsServer DNS resolver address (e.g., "8.8.8.8:53").
- * @property daneDnsOverTls Enable DNS-over-TLS (DoT) on port 853.
  * @property daneRequireDnssec Require DNSSEC validation for DANE (always recommended).
  * @property noiseEnabled Whether Noise_NK bootstrap is enabled.
  * @property noiseServerAddr Noise bootstrap server address (e.g., "kms.example.com:8445").
@@ -271,8 +265,6 @@ public data class BootstrapSettingsData(
     // DANE settings
     val daneEnabled: Boolean = true,
     val daneServerUrl: String = "",
-    val daneDnsServer: String = DEFAULT_DNS_SERVER,
-    val daneDnsOverTls: Boolean = false,
     val daneRequireDnssec: Boolean = true,
 
     // Noise settings
@@ -430,8 +422,6 @@ public data class BootstrapSettingsData(
     public val daneConfig: DANEConfig
         get() = DANEConfig(
             serverUrl = daneServerUrl,
-            dnsServer = daneDnsServer,
-            dnsOverTls = daneDnsOverTls,
             requireDnssec = daneRequireDnssec
         )
 
@@ -462,9 +452,6 @@ public data class BootstrapSettingsData(
     public companion object {
         /** Default per-method timeout in seconds (matches go-xkms). */
         public const val DEFAULT_PER_METHOD_TIMEOUT_SECONDS: Int = 15
-
-        /** Default DNS server address (Google Public DNS). */
-        public const val DEFAULT_DNS_SERVER: String = "8.8.8.8:53"
 
         /** How many DNS servers can be set. */
         public const val MAX_DNS_SERVERS: Int = 4
@@ -618,8 +605,6 @@ public class BootstrapSettingsRepository internal constructor(
             // DANE settings
             preferences[KEY_DANE_ENABLED] = settings.daneEnabled
             preferences[KEY_DANE_SERVER_URL] = settings.daneServerUrl
-            preferences[KEY_DANE_DNS_SERVER] = settings.daneDnsServer
-            preferences[KEY_DANE_DNS_OVER_TLS] = settings.daneDnsOverTls
             preferences[KEY_DANE_REQUIRE_DNSSEC] = settings.daneRequireDnssec
 
             // Noise settings
@@ -735,23 +720,17 @@ public class BootstrapSettingsRepository internal constructor(
      *
      * @param enabled Whether DANE bootstrap is enabled.
      * @param serverUrl Base URL for DANE bootstrap.
-     * @param dnsServer DNS resolver address (e.g., "8.8.8.8:53").
-     * @param dnsOverTls Enable DNS-over-TLS.
      * @param requireDnssec Require DNSSEC validation.
      */
     public suspend fun updateDaneSettings(
         enabled: Boolean? = null,
         serverUrl: String? = null,
-        dnsServer: String? = null,
-        dnsOverTls: Boolean? = null,
         requireDnssec: Boolean? = null
     ) {
         AuditLogger.editAuditedSetting(dataStore, "daneRequireDnssec") { preferences ->
             val oldValue = mapPreferencesToSettings(preferences).daneRequireDnssec
             enabled?.let { preferences[KEY_DANE_ENABLED] = it }
             serverUrl?.let { preferences[KEY_DANE_SERVER_URL] = it }
-            dnsServer?.let { preferences[KEY_DANE_DNS_SERVER] = it }
-            dnsOverTls?.let { preferences[KEY_DANE_DNS_OVER_TLS] = it }
             requireDnssec?.let { preferences[KEY_DANE_REQUIRE_DNSSEC] = it }
             auditedChange(oldValue.toString(), requireDnssec?.toString())
         }
@@ -923,9 +902,6 @@ public class BootstrapSettingsRepository internal constructor(
             // DANE settings
             daneEnabled = preferences[KEY_DANE_ENABLED] ?: true,
             daneServerUrl = preferences[KEY_DANE_SERVER_URL] ?: "",
-            daneDnsServer = preferences[KEY_DANE_DNS_SERVER]
-                ?: BootstrapSettingsData.DEFAULT_DNS_SERVER,
-            daneDnsOverTls = preferences[KEY_DANE_DNS_OVER_TLS] ?: false,
             daneRequireDnssec = preferences[KEY_DANE_REQUIRE_DNSSEC] ?: true,
 
             // Noise settings
@@ -959,8 +935,6 @@ public class BootstrapSettingsRepository internal constructor(
         // DANE keys
         val KEY_DANE_ENABLED = booleanPreferencesKey("dane_enabled")
         val KEY_DANE_SERVER_URL = stringPreferencesKey("dane_server_url")
-        val KEY_DANE_DNS_SERVER = stringPreferencesKey("dane_dns_server")
-        val KEY_DANE_DNS_OVER_TLS = booleanPreferencesKey("dane_dns_over_tls")
         val KEY_DANE_REQUIRE_DNSSEC = booleanPreferencesKey("dane_require_dnssec")
 
         // Noise keys

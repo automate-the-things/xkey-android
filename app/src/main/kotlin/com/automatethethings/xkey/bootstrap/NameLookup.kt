@@ -14,6 +14,11 @@
  */
 package com.automatethethings.xkey.bootstrap
 
+import android.content.Context
+import android.net.ConnectivityManager
+import com.automatethethings.xkey.settings.BootstrapSettingsData
+import com.automatethethings.xkey.settings.BootstrapSettingsRepository
+import com.automatethethings.xkey.settings.NameLookupChoice
 import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
@@ -61,7 +66,8 @@ class NameLookup private constructor(private val lookupUntil: (limitMs: Long) ->
     /**
      * The lookup for one run, with one deadline for all that is asked through it:
      * [limitMs] from now. It is an [EncryptedDns] for the lookup over TLS and for
-     * no other. Each failure is a [NameLookupException].
+     * no other. Each failure is a [NameLookupException], which is thrown here
+     * already if the servers of the setting cannot be read.
      */
     internal fun forOneRun(limitMs: Long): Dns = lookupUntil(limitMs)
 
@@ -86,6 +92,42 @@ class NameLookup private constructor(private val lookupUntil: (limitMs: Long) ->
             val lookups = PlatformLookups(resolve = resolver::lookup)
             return NameLookup { PhoneDns(lookups, Deadline.after(it)) }
         }
+
+        /**
+         * The lookup the user chose in [settings]. DNS over TLS asks the server the
+         * phone's Private DNS names now, at each lookup, and only without one the
+         * servers of [settings]. A list of servers that cannot be read fails each
+         * run that would ask them, so that nobody else is asked in their place.
+         */
+        fun of(settings: BootstrapSettingsData, context: Context): NameLookup =
+            of(settings, { privateDnsHost(context) }, phone())
+
+        /** As [of], with the phone's Private DNS server given by [privateDnsHost] and [phone] for its resolver. */
+        internal fun of(settings: BootstrapSettingsData, privateDnsHost: () -> String?, phone: NameLookup): NameLookup {
+            if (settings.nameLookup == NameLookupChoice.PHONE) return phone
+            if (!settings.areDnsServersValid()) return NameLookup { throw NameLookupException(UNREADABLE_SERVERS) }
+
+            val servers = settings.dnsServers.map(DnsTlsServer::parse)
+            return if (settings.nameLookup == NameLookupChoice.PLAIN) {
+                plain(servers)
+            } else {
+                overTls(EncryptedDns(servers, privateDnsHost, settings.timeoutSeconds * 1000L))
+            }
+        }
+
+        /** The lookup the settings of the app hold now. */
+        internal suspend fun stored(context: Context): NameLookup =
+            of(BootstrapSettingsRepository(context).getSettings(), context)
+
+        /** The host name the phone's Private DNS is set to, or null if it names none. */
+        private fun privateDnsHost(context: Context): String? {
+            val connectivity = context.getSystemService(ConnectivityManager::class.java)
+            val network = connectivity.activeNetwork ?: return null
+            return connectivity.getLinkProperties(network)?.privateDnsServerName
+        }
+
+        private const val UNREADABLE_SERVERS =
+            "the setting \"DNS servers\" holds an entry that cannot be read, so no server was asked"
 
         /** The one instance of the app, so that all downloads share its places. */
         private val phoneLookups = PlatformLookups(resolve = Dns.SYSTEM::lookup)
