@@ -1,4 +1,5 @@
 # code-review-on-ci-template: v1.2.0 -- start a pull request's review that waited: for its CI, or for the next day
+# SPDX-License-Identifier: AGPL-3.0-only
 #
 # code-review.yml reads CI Gate once before a Codex review and, when it is not
 # green, ends with `[ci-gate]` in the guard's error or notice and spends

@@ -73,7 +73,7 @@ check "other_identifier_fails: a second identifier" has "${OUT}" "src/B.kt: the 
 
 # A new file without the line fails in every language, and --check writes nothing.
 fresh
-for file in A.kt b/build.gradle.kts C.java c.c c.h init.gradle s.sh p.py w.yml w.yaml l.toml g.properties r.pro l.map \
+for file in A.kt b/build.gradle.kts C.java c.c c.h init.gradle s.sh p.py w.yml w.yaml l.toml q.jq g.properties r.pro l.map \
 	CMakeLists.txt Makefile Dockerfile r.xml "a name.kt"; do
 	put "${file}" 'content'
 	run --check

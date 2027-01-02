@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5260-tests.py -- the regression tests for code-review.yml
 v5.26.0, code-review-on-ci.yml v1.1.4 and code-review-claude.yml v1.3.13
 (handbook issue #339).
