@@ -29,6 +29,7 @@ import com.automatethethings.xkey.credential.PasskeySignCounter
 import com.automatethethings.xkey.enterprise.DesktopPushPolicySource
 import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
+import com.automatethethings.xkey.enterprise.ManagedKeyName
 import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.MalformedResultException
@@ -484,7 +485,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 )::requiresApprovedAlgorithms
             ),
             pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao()),
-            desktopPushPolicySource = DesktopPushPolicySource(EnterprisePolicyStoreHolder.get(this)),
+            desktopPushPolicySource = DesktopPushPolicySource(EnterprisePolicyStoreHolder.get(this), ManagedKeyName(this)),
             trustedComputingSettings = { trustedComputingSettingsRepository.getSettings() }
         )
 

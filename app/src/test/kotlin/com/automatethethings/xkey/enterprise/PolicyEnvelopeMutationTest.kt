@@ -50,6 +50,7 @@ class PolicyEnvelopeMutationTest {
         storedSerial = null,
         now = now,
         retiredKeyIds = emptySet(),
+        namedKey = NamedKey.None,
     )
 
     private fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }

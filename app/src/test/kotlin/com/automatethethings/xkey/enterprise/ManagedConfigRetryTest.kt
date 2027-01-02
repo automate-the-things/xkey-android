@@ -63,7 +63,7 @@ class ManagedConfigRetryTest {
     private fun syncAt(now: String, bundle: Bundle): ApplyResult? {
         val file = File(temp.root, EnterprisePolicyStore.FILE_NAME)
         val store = EnterprisePolicyStore(file, Clock.fixed(Instant.parse(now), ZoneOffset.UTC), audit)
-        val source = ManagedConfigPolicySource(PolicyIntake.of(store, audit), ManagedConfigPolicySource.prefs(context))
+        val source = ManagedConfigPolicySource(PolicyIntake.of(store, NO_MANAGED_KEY, audit), ManagedConfigPolicySource.prefs(context))
         return runBlocking { source.syncRestrictions(bundle) }
     }
 

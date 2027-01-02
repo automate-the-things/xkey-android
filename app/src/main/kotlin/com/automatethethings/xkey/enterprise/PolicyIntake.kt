@@ -76,15 +76,21 @@ class PolicyIntake(
 
         private val MEMBERS = setOf("payload", "alg", "kid", "sig")
 
-        /** An intake in front of [store]: the only place that names the store's import and preview calls. */
+        /**
+         * An intake in front of [store]: the only place that names the store's
+         * import and preview calls. [managedName] goes to the store with every
+         * delivery, whichever carrier brings it, and has no default, so no
+         * caller leaves out the key the managed configuration names.
+         */
         fun of(
             store: EnterprisePolicyStore,
+            managedName: ManagedKeyName,
             audit: PolicyAuditSink = PolicyAuditSink.Default,
             trustAnchor: TrustAnchorSource = StoredPinTrustAnchor,
         ): PolicyIntake = PolicyIntake(
-            { bytes, kind, pin, key, origin -> store.applyPolicy(bytes, kind, pin, key, origin) },
+            { bytes, kind, pin, key, origin -> store.applyPolicy(bytes, kind, pin, managedName, key, origin) },
             audit,
-            { bytes, key -> store.previewPolicy(bytes, key) },
+            { bytes, key -> store.previewPolicy(bytes, managedName, key) },
             trustAnchor,
         )
 

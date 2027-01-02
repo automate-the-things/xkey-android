@@ -16,6 +16,7 @@ package com.automatethethings.xkey.enterprise
 
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.appcompat.app.AlertDialog
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -151,7 +152,9 @@ class AppLockPolicyImportRequestTest {
     fun aUserImportAllowingRequestsWhileLockedLetsALockedReadReachItsHandler() {
         val store = policyStore.store
         val pinned = runBlocking {
-            store.applyPolicy(policy(1, allow = false), PolicySourceKind.MANAGED_CONFIGURATION, null, spki(soKey))
+            store.applyPolicy(
+                policy(1, allow = false), PolicySourceKind.MANAGED_CONFIGURATION, null, ManagedKeyName { Bundle() }, spki(soKey)
+            )
         }
         assertTrue("pinned: $pinned", pinned is ApplyResult.Applied)
         awaitCondition("serial 1 should refuse requests while locked") {

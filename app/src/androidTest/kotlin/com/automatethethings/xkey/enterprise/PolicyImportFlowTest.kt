@@ -16,6 +16,7 @@ package com.automatethethings.xkey.enterprise
 
 import android.content.Context
 import android.content.Intent
+import android.os.Bundle
 import androidx.appcompat.app.AlertDialog
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
@@ -82,7 +83,9 @@ class PolicyImportFlowTest {
         val serial2 = sign(payload(2), soKey)
         val store = policy.store
         val pinned = runBlocking {
-            store.applyPolicy(serial1, PolicySourceKind.MANAGED_CONFIGURATION, null, spki(soKey))
+            store.applyPolicy(
+                serial1, PolicySourceKind.MANAGED_CONFIGURATION, null, ManagedKeyName { Bundle() }, spki(soKey)
+            )
         }
         assertTrue("pinned: $pinned", pinned is ApplyResult.Applied)
 

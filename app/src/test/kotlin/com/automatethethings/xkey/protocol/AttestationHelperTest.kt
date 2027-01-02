@@ -28,6 +28,7 @@ import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
+import com.automatethethings.xkey.enterprise.NO_MANAGED_KEY
 import com.automatethethings.xkey.enterprise.PolicySourceKind
 import com.automatethethings.xkey.enterprise.PolicyTestSigner
 import com.automatethethings.xkey.enterprise.appliedPolicy
@@ -754,6 +755,7 @@ class AttestationHelperTest {
                     PolicyTestSigner.sign(payload, key),
                     PolicySourceKind.USER_IMPORT,
                     managedPin = null,
+                    managedName = NO_MANAGED_KEY,
                     offeredKey = PolicyTestSigner.spki(key)
                 )
             }

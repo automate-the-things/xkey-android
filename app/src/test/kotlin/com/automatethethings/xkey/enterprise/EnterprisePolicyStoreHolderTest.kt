@@ -119,6 +119,7 @@ class EnterprisePolicyStoreHolderTest {
             PolicyTestSigner.sign(payload, soKey),
             PolicySourceKind.USER_IMPORT,
             managedPin = null,
+            managedName = NO_MANAGED_KEY,
             offeredKey = PolicyTestSigner.spki(soKey)
         )
     }

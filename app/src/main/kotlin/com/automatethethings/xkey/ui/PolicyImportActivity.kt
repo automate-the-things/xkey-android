@@ -19,6 +19,7 @@ import com.automatethethings.xkey.R
 import com.automatethethings.xkey.enterprise.ApplyResult
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
+import com.automatethethings.xkey.enterprise.ManagedKeyName
 import com.automatethethings.xkey.enterprise.PolicyDelivery
 import com.automatethethings.xkey.enterprise.PolicyIntake
 import com.automatethethings.xkey.enterprise.PolicyPreview
@@ -88,7 +89,9 @@ class PolicyImportActivity : AppCompatActivity() {
             is PolicyImportReader.ReadResult.Bytes -> read.bytes
         }
         val intake = try {
-            intakeForTest ?: withContext(Dispatchers.IO) { PolicyIntake.of(EnterprisePolicyStoreHolder.get(applicationContext)) }
+            intakeForTest ?: withContext(Dispatchers.IO) {
+                PolicyIntake.of(EnterprisePolicyStoreHolder.get(applicationContext), ManagedKeyName(applicationContext))
+            }
         } catch (e: Exception) {
             Log.w(TAG, "Policy store unavailable: ${e.javaClass.simpleName}")
             return showRefusal(RefusalReason.STORE_UNREADABLE)
