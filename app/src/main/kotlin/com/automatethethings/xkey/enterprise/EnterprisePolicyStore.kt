@@ -1,7 +1,6 @@
 package com.automatethethings.xkey.enterprise
 
 import android.content.Context
-import android.os.SystemClock
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.policy.CanonicalJson
@@ -118,16 +117,18 @@ sealed interface ApplyResult {
  *   The app has one, [KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX]; a
  *   test on a device gives another, so it neither reads nor deletes the app's
  *   keys. Neither of two prefixes in use may begin with the other.
- * @param elapsedRealtime Milliseconds since boot, which limit how often an
- *   unreadable record is read again. Unlike [clock], no change of the phone's
- *   time moves it.
+ * @param monotonicMillis Milliseconds from a fixed but arbitrary start, which
+ *   limit how often an unreadable record is read again. Unlike [clock], it
+ *   never goes back and no change of the phone's time moves it. It may stand
+ *   still while the phone sleeps, which only makes the pause between two reads
+ *   longer.
  */
 class EnterprisePolicyStore internal constructor(
     private val file: File,
     private val clock: Clock,
     private val audit: PolicyAuditSink,
     private val aliasPrefix: String,
-    private val elapsedRealtime: () -> Long = SystemClock::elapsedRealtime,
+    private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     /** The store kept in [file], under the app's own key names. */
     constructor(
@@ -158,7 +159,7 @@ class EnterprisePolicyStore internal constructor(
     /** The Keystore [keyStore] opened; used only under [mutex]. */
     private var openedKeyStore: KeyStore? = null
 
-    /** When the last [load] started, by [elapsedRealtime], or null before the first; used only under [mutex]. */
+    /** When the last [load] started, by [monotonicMillis], or null before the first; used only under [mutex]. */
     private var lastLoadAt: Long? = null
 
     /** Opened on first use, inside [load], so a Keystore that fails reads as unreadable. */
@@ -208,7 +209,7 @@ class EnterprisePolicyStore internal constructor(
         try {
             if (loaded != Loaded.Broken) return
             val last = lastLoadAt
-            if (last != null && elapsedRealtime() - last < READ_AGAIN_AFTER_MS) return
+            if (last != null && monotonicMillis() - last < READ_AGAIN_AFTER_MS) return
             loaded = load()
             state.value = effectiveOf(loaded)
         } finally {
@@ -314,7 +315,7 @@ class EnterprisePolicyStore internal constructor(
      * Keystore, so the next one, an apply's too, opens it anew.
      */
     private fun load(): Loaded {
-        lastLoadAt = elapsedRealtime()
+        lastLoadAt = monotonicMillis()
         return readRecord().also { if (it == Loaded.Broken) openedKeyStore = null }
     }
 

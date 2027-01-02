@@ -135,7 +135,8 @@ wizard run per machine.
   succeeds, so a Keystore that failed once does not lock a phone, with or
   without a policy, until the app restarts. A damaged record fails every read
   and stays refused. After a failed read, a use starts a new one only when five
-  seconds have passed; until then the policy stays unreadable.
+  seconds have passed, in which time the phone sleeps may not count; until
+  then the policy stays unreadable.
 - **Removal.** Only by wiping the app (clear data or uninstall), which also
   destroys every Keystore key the app holds. A user cannot drop to personal
   mode and keep the keys, which is stronger than the desktop, where deleting

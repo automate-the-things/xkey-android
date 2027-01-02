@@ -52,6 +52,33 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
+/**
+ * The store in a plain JVM test, where a call of an Android class throws: the
+ * many such tests whose code asks for the policy in force get a store that
+ * reads its record, so nothing it uses by default may need Android.
+ */
+class EnterprisePolicyStorePlainJvmTest {
+
+    @get:Rule
+    val temp = TemporaryFolder()
+
+    @Before
+    fun setUp() {
+        FakeAndroidKeyStore.install()
+        FakeAndroidKeyStore.clear()
+    }
+
+    @After
+    fun tearDown() = FakeAndroidKeyStore.clear()
+
+    @Test
+    fun `a store with its default clock reads that there is no policy`() {
+        val store = EnterprisePolicyStore(File(temp.root, EnterprisePolicyStore.FILE_NAME))
+
+        assertEquals(EffectivePolicy.None, store.effectivePolicy.value)
+    }
+}
+
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
 class EnterprisePolicyStoreTest {
@@ -641,11 +668,11 @@ class EnterprisePolicyStoreTest {
             override fun withZone(zone: ZoneId?) = this
             override fun instant() = phoneTime
         }
-        var sinceBoot = 1_000L
+        var millis = 1_000L
         var opened = 0
         withKeystore(ThrowingKeystoreProvider(failOnLoad = true) { opened++ }) {
             val store = EnterprisePolicyStore(
-                file, phoneClock, sink, KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX, elapsedRealtime = { sinceBoot }
+                file, phoneClock, sink, KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX, monotonicMillis = { millis }
             )
             assertEquals("the first read", 1, opened)
 
@@ -653,15 +680,15 @@ class EnterprisePolicyStoreTest {
                 phoneTime = Instant.parse(time)
                 repeat(3) { store.readAgainIfUnreadable() }
             }
-            sinceBoot += 4_999
+            millis += 4_999
             store.readAgainIfUnreadable()
             assertEquals("inside the five seconds", 1, opened)
 
-            sinceBoot += 1
+            millis += 1
             repeat(3) { store.readAgainIfUnreadable() }
             assertEquals("after the five seconds", 2, opened)
 
-            sinceBoot += 4_999
+            millis += 4_999
             store.readAgainIfUnreadable()
             assertEquals("the second read starts five seconds more", 2, opened)
             assertEquals(EffectivePolicy.Unreadable, store.effectivePolicy.value)
@@ -708,7 +735,7 @@ class EnterprisePolicyStoreTest {
             // Its clock stands still, so no read it makes later can be due to time that passed.
             val second = threads.submit<EnterprisePolicyStore> {
                 EnterprisePolicyStore(
-                    file, clock, sink, KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX, elapsedRealtime = { 0L }
+                    file, clock, sink, KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX, monotonicMillis = { 0L }
                 )
             }.get(30, TimeUnit.SECONDS)
             assertFalse("made while the apply still runs", apply.isDone)

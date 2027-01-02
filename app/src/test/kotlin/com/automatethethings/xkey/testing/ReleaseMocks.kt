@@ -1,5 +1,6 @@
 package com.automatethethings.xkey.testing
 
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
 import io.mockk.MockKGateway
 import io.mockk.clearAllMocks
 import io.mockk.clearAllStubsFromMemory
@@ -52,8 +53,14 @@ class ReleaseMocks : ExternalResource() {
  * test thread, and once its stub is removed every later `mockkObject` of the
  * same object finds the count but no stub. Such a mock fails the tear-down,
  * naming the object, instead of breaking a later test class.
+ *
+ * It also drops the store [EnterprisePolicyStoreHolder] keeps, first, so that
+ * happens when the tear-down fails too. That store lives as long as the
+ * test JVM, and one that could not read its record is read again only after a
+ * pause: left in place, it would be unreadable for the next test class as well.
  */
 fun releaseMocks() {
+    EnterprisePolicyStoreHolder.resetForTest()
     unmockkAll()
     val leftBehind = objectAndStaticMocksStillActive()
     clearAllMocks()
