@@ -109,6 +109,10 @@ app has a read without a prompt. `phone_vault_factor_roots` is read and checked,
 and not used until the app enforces `key_with_pin`; until then a policy with
 `vault_factor_rule` `key_with_pin` is refused.
 
+`pin_max_attempts` is a field of the desktop. The phone stops reading it with
+[#997](https://github.com/automate-the-things/xkey-android/issues/997); its own
+lockout after wrong PINs does not depend on the policy, before or after that.
+
 A known field with the wrong type, or a `phone_` field the app does not know,
 makes the app refuse the whole policy. Other unknown fields are ignored. A number
 that is not a 64-bit integer, or a member name used twice in one object, makes
