@@ -59,6 +59,9 @@ enum class RefusalReason {
     /** The offered key's SHA-256 is not the managed pin. */
     PIN_MISMATCH,
 
+    /** The signing key, or the next key the policy names, is one the phone has moved away from. */
+    RETIRED_KEY,
+
     /** The store holds a record it cannot open, so the pin and serial cannot be checked. Store only. */
     STORE_UNREADABLE,
 
@@ -74,7 +77,7 @@ enum class RefusalReason {
     val mayPassLater: Boolean
         get() = when (this) {
             NOT_YET_VALID, EXPIRED, STORE_UNREADABLE, STORE_WRITE_FAILED -> true
-            BAD_FORMAT, BAD_ALG, BAD_SIGNATURE, WRONG_KEY, NO_KEY, LOW_SERIAL, PIN_MISMATCH -> false
+            BAD_FORMAT, BAD_ALG, BAD_SIGNATURE, WRONG_KEY, NO_KEY, LOW_SERIAL, PIN_MISMATCH, RETIRED_KEY -> false
         }
 }
 
@@ -94,8 +97,16 @@ sealed interface VerifyResult {
         val replacedPin: PinnedKey? = null,
     ) : VerifyResult
 
-    /** The policy was refused; [serial] is its `policy_serial` when the payload was read that far. */
-    data class Refused(val reason: RefusalReason, val serial: Long? = null) : VerifyResult
+    /**
+     * The policy was refused; [serial] is its `policy_serial` when the payload
+     * was read that far. [keyId] is the retired key of a
+     * [RefusalReason.RETIRED_KEY], null for every other reason.
+     */
+    data class Refused(
+        val reason: RefusalReason,
+        val serial: Long? = null,
+        val keyId: String? = null,
+    ) : VerifyResult
 }
 
 /**
@@ -120,6 +131,12 @@ object PolicyEnvelopeVerifier {
      * (its `next_so_key_spki`). With neither (first import), the key is
      * [offeredKey].
      *
+     * A key in [retiredKeyIds], the [PinnedKey.keyId] of every key the phone
+     * has moved away from, does not come back: as the signing key it is refused
+     * before the signature is checked, as the policy's next key after it. A
+     * stored [pin] that this policy's managed pin replaces counts as retired
+     * for the next key, because both moves are one step.
+     *
      * Only after the signature verifies is the payload read, so an unsigned
      * file never reaches the payload parser. A payload whose app lock fields
      * [AppLockPolicy.from] refuses is refused as a whole. Then the serial must
@@ -132,6 +149,7 @@ object PolicyEnvelopeVerifier {
         offeredKey: ByteArray?,
         storedSerial: Long?,
         now: Instant,
+        retiredKeyIds: Set<String>,
     ): VerifyResult {
         val envelope = when (val parsed = parseEnvelope(bytes)) {
             is Parsed.Ok -> parsed.envelope
@@ -149,6 +167,7 @@ object PolicyEnvelopeVerifier {
             offeredKey == null -> return VerifyResult.Refused(RefusalReason.NO_KEY)
             else -> PinnedKey(offeredKey)
         }
+        if (key.keyId in retiredKeyIds) return VerifyResult.Refused(RefusalReason.RETIRED_KEY, keyId = key.keyId)
         if (envelope.kid != key.keyId) return VerifyResult.Refused(RefusalReason.WRONG_KEY)
         if (!PolicySignature.verify(envelope, key.spkiDer)) return VerifyResult.Refused(RefusalReason.BAD_SIGNATURE)
 
@@ -161,14 +180,17 @@ object PolicyEnvelopeVerifier {
         if (next != null && !PolicySignature.isP256Spki(next)) {
             return VerifyResult.Refused(RefusalReason.BAD_FORMAT, policy.policySerial)
         }
+        val replacedPin = pin?.takeIf { managedPin != null && it.keyId != key.keyId }
+        val rotatedTo = next?.let(::PinnedKey)?.takeIf { it.keyId != key.keyId }
+        if (rotatedTo != null && (rotatedTo.keyId in retiredKeyIds || rotatedTo.keyId == replacedPin?.keyId)) {
+            return VerifyResult.Refused(RefusalReason.RETIRED_KEY, policy.policySerial, rotatedTo.keyId)
+        }
         if (storedSerial != null && policy.policySerial <= storedSerial) {
             return VerifyResult.Refused(RefusalReason.LOW_SERIAL, policy.policySerial)
         }
         if (now.isBefore(policy.notBefore)) return VerifyResult.Refused(RefusalReason.NOT_YET_VALID, policy.policySerial)
         if (!now.isBefore(policy.expires)) return VerifyResult.Refused(RefusalReason.EXPIRED, policy.policySerial)
 
-        val rotatedTo = next?.let(::PinnedKey)?.takeIf { it.keyId != key.keyId }
-        val replacedPin = pin?.takeIf { managedPin != null && it.keyId != key.keyId }
         return VerifyResult.Accepted(policy, key, rotatedTo, replacedPin)
     }
 

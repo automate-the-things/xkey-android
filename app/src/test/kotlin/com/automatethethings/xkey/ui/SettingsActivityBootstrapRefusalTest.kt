@@ -21,7 +21,10 @@ import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CompoundButton
 import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.Spinner
 import android.widget.TextView
 import androidx.lifecycle.lifecycleScope
 import androidx.test.core.app.ActivityScenario
@@ -35,6 +38,7 @@ import com.automatethethings.xkey.bootstrap.MethodAttemptError
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
+import com.automatethethings.xkey.settings.NameLookupChoice
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
@@ -61,8 +65,9 @@ import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowDialog
 
 /**
- * A SPKI pin or Noise static key that is not 64 hex characters is refused by
- * the repository; the settings screen must tell the user and keep the old value.
+ * A SPKI pin or Noise static key that is not 64 hex characters, and DNS servers
+ * that cannot be read, are refused by the repository; the settings screen must
+ * tell the user and keep the old value.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -171,6 +176,118 @@ class SettingsActivityBootstrapRefusalTest {
     fun `the Noise refusal says the stored server address and key are unchanged`() {
         val message = context.getString(R.string.bootstrap_noise_key_refused)
         assertTrue(message, message.contains("stored server address and key are unchanged"))
+    }
+
+    @Test
+    fun `refused DNS servers show a message and store nothing`() {
+        val message = context.getString(R.string.bootstrap_dns_servers_refused)
+        val label = context.getString(R.string.bootstrap_dns_servers_label)
+        runBlocking { repository.updateNameLookupSettings(dnsServers = listOf("192.0.2.1")) }
+        listOf(
+            "dns.example.test",
+            "192.0.2.2, 192.0.2.3:0",
+            "192.0.2.1,192.0.2.2,192.0.2.3,192.0.2.4,192.0.2.5"
+        ).forEach { typed ->
+            ScreenWork.onScreen<SettingsActivity> { scenario ->
+                assertTrue("no refusal message shown for $typed", enter(scenario, label, typed, message) { false })
+                assertEquals(listOf("192.0.2.1"), runBlocking { repository.getSettings() }.dnsServers)
+            }
+        }
+    }
+
+    @Test
+    fun `DNS servers separated by commas and line breaks are stored in their order`() {
+        val message = context.getString(R.string.bootstrap_dns_servers_refused)
+        val servers = listOf("192.0.2.1#dns.example.test", "[2001:db8::1]:8853", "192.0.2.2")
+        val typed = "${servers[0]} , ${servers[1]}\n${servers[2]}\n"
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
+            val refused = enter(scenario, context.getString(R.string.bootstrap_dns_servers_label), typed, message) {
+                it.dnsServers == servers
+            }
+            assertFalse("a refusal is shown", refused)
+            assertEquals(servers, runBlocking { repository.getSettings() }.dnsServers)
+        }
+    }
+
+    @Test
+    fun `the name lookup shown is the stored one and a choice is stored`() {
+        val tls = context.getString(R.string.bootstrap_name_lookup_tls_desc)
+        val plain = context.getString(R.string.bootstrap_name_lookup_plain_desc)
+        val phone = context.getString(R.string.bootstrap_name_lookup_phone_desc)
+        val proxy = context.getString(R.string.bootstrap_name_lookup_proxy_desc)
+        runBlocking {
+            repository.updateSettings(
+                BootstrapSettingsData(
+                    autoBootstrapEnabled = true,
+                    nameLookup = NameLookupChoice.PLAIN,
+                    dnsServers = listOf("192.0.2.1", "192.0.2.2")
+                )
+            )
+        }
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
+            scenario.onActivity { activity ->
+                assertTrue("settings never finished loading", waitUntil { !isInitializing(activity) })
+                idleMainLooper()
+                val servers = editTextWithLabel(activity, context.getString(R.string.bootstrap_dns_servers_label))
+                val choice = views(activity.window.decorView).filterIsInstance<Spinner>()
+                    .single { it.contentDescription == context.getString(R.string.bootstrap_name_lookup_label) }
+                assertEquals("192.0.2.1\n192.0.2.2", servers.text.toString())
+                assertEquals(
+                    listOf(
+                        R.string.bootstrap_name_lookup_tls,
+                        R.string.bootstrap_name_lookup_plain,
+                        R.string.bootstrap_name_lookup_phone
+                    ).map(context::getString),
+                    (0 until choice.count).map { choice.getItemAtPosition(it) }
+                )
+                assertEquals(1, choice.selectedItemPosition)
+                assertTrue("$plain $proxy" in shownTexts(activity))
+
+                fun choose(position: Int, stored: NameLookupChoice, text: String) {
+                    choice.setSelection(position)
+                    assertTrue(
+                        "$stored is not stored",
+                        waitUntil { runBlocking { repository.getSettings() }.nameLookup == stored }
+                    )
+                    assertTrue("$text $proxy" in shownTexts(activity))
+                    assertEquals("the servers are shown", stored != NameLookupChoice.PHONE, servers.isShown)
+                }
+                choose(2, NameLookupChoice.PHONE, phone)
+                choose(0, NameLookupChoice.TLS, tls)
+                choose(1, NameLookupChoice.PLAIN, plain)
+            }
+            assertEquals(listOf("192.0.2.1", "192.0.2.2"), runBlocking { repository.getSettings() }.dnsServers)
+        }
+    }
+
+    @Test
+    fun `the DANE section has no DNS server and no switch for DNS over TLS`() {
+        runBlocking { repository.updateDaneSettings(enabled = true) }
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
+            scenario.onActivity { activity ->
+                assertTrue("settings never finished loading", waitUntil { !isInitializing(activity) })
+                val section = field<LinearLayout>(activity, "daneConfigContainer")
+                assertEquals(
+                    listOf(field<EditText>(activity, "editTextDaneServerUrl")),
+                    views(section).filterIsInstance<EditText>().toList()
+                )
+                assertEquals(
+                    listOf(field<CompoundButton>(activity, "switchDaneDnssec")),
+                    views(section).filterIsInstance<CompoundButton>().toList()
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `the texts tell who learns the name of the server and where DANE does not run`() {
+        val plain = context.getString(R.string.bootstrap_name_lookup_plain_desc)
+        val phone = context.getString(R.string.bootstrap_name_lookup_phone_desc)
+        assertTrue(plain, plain.contains("The network sees the name of the server"))
+        assertTrue(phone, phone.contains("The phone decides which DNS server is asked and whether that is encrypted"))
+        listOf(plain, phone).forEach { assertTrue(it, it.contains("DANE does not run")) }
+        val proxy = context.getString(R.string.bootstrap_name_lookup_proxy_desc)
+        assertTrue(proxy, proxy.contains("the proxy learns the name of the server"))
     }
 
     private fun <T> field(activity: SettingsActivity, name: String): T =

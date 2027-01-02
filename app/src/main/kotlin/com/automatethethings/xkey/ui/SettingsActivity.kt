@@ -77,6 +77,7 @@ import com.automatethethings.xkey.settings.BiometricSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapTimeout
+import com.automatethethings.xkey.settings.NameLookupChoice
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
@@ -315,8 +316,6 @@ class SettingsActivity : AppCompatActivity() {
     private var checkboxDane: CheckBox? = null
     private var daneConfigContainer: LinearLayout? = null
     private var editTextDaneServerUrl: EditText? = null
-    private var editTextDaneDnsServer: EditText? = null
-    private var switchDaneDot: MaterialSwitch? = null
     private var switchDaneDnssec: MaterialSwitch? = null
     private var checkboxNoise: CheckBox? = null
     private var noiseConfigContainer: LinearLayout? = null
@@ -330,6 +329,11 @@ class SettingsActivity : AppCompatActivity() {
     private var directConfigContainer: LinearLayout? = null
     private var editTextDirectServerUrl: EditText? = null
     private var spinnerBootstrapTimeout: Spinner? = null
+    private var spinnerNameLookup: Spinner? = null
+    private var nameLookupText: TextView? = null
+    private var shownNameLookup = NameLookupChoice.TLS
+    private var dnsServersContainer: LinearLayout? = null
+    private var editTextDnsServers: EditText? = null
 
     // PIN Management UI elements
     private var soPinStatusText: TextView? = null
@@ -419,6 +423,7 @@ class SettingsActivity : AppCompatActivity() {
         buildPinManagementSection(rootLinearLayout)
         buildAppLockSection(rootLinearLayout)
         buildEnterprisePolicySection(rootLinearLayout, messages)
+        buildLicencesSection(rootLinearLayout)
     }
 
     /** Removes [view] from its parent, if it still has one. */
@@ -1018,27 +1023,6 @@ class SettingsActivity : AppCompatActivity() {
                 }
             })
 
-            container.addView(createLabeledEditText(
-                label = getString(R.string.bootstrap_dns_server_hint),
-                hint = "8.8.8.8:53"
-            ).also { edit ->
-                editTextDaneDnsServer = edit
-                edit.setOnFocusChangeListener { _, hasFocus ->
-                    if (!hasFocus && !isInitializing) saveCurrentDaneConfig()
-                }
-            })
-
-            container.addView(createSettingRowWithSwitch(
-                title = getString(R.string.bootstrap_dane_dot),
-                description = null,
-                compact = true
-            ).also { (_, switch) ->
-                switchDaneDot = switch
-                switch.setOnCheckedChangeListener { _, _ ->
-                    if (!isInitializing) saveCurrentDaneConfig()
-                }
-            }.first)
-
             container.addView(createSettingRowWithSwitch(
                 title = getString(R.string.bootstrap_dane_dnssec),
                 description = null,
@@ -1202,6 +1186,7 @@ class SettingsActivity : AppCompatActivity() {
 
         timeoutRow.addView(timeoutSpinner)
         methodsContainer.addView(timeoutRow)
+        addNameLookupSettings(methodsContainer)
 
         // Run Bootstrap Now button with progress indicator
         val bootstrapActionContainer = LinearLayout(this).apply {
@@ -1250,7 +1235,7 @@ class SettingsActivity : AppCompatActivity() {
                             return@launch
                         }
 
-                        val client = BootstrapClient(settings)
+                        val client = BootstrapClient(settings, this@SettingsActivity)
                         val result = client.fetchCABundle()
 
                         val outcome = trustStoreRepository.importAll(
@@ -1291,11 +1276,10 @@ class SettingsActivity : AppCompatActivity() {
                                     .setTextMaxLines(Int.MAX_VALUE)
                             )
                         } else {
-                            messages.show(Snackbar.make(
-                                card,
-                                "Bootstrap failed: $methodErrors",
-                                Snackbar.LENGTH_LONG
-                            ))
+                            messages.show(
+                                Snackbar.make(card, "Bootstrap failed: $methodErrors", Snackbar.LENGTH_LONG)
+                                    .setTextMaxLines(Int.MAX_VALUE)
+                            )
                         }
                     } catch (e: Exception) {
                         messages.show(Snackbar.make(
@@ -1319,6 +1303,85 @@ class SettingsActivity : AppCompatActivity() {
         cardContent.addView(contentPadding)
         card.addView(cardContent)
         parent.addView(card)
+    }
+
+    /** Adds how the server of a CA download is looked up, for all bootstrap methods, and the DNS servers to ask. */
+    private fun addNameLookupSettings(parent: LinearLayout) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        row.addView(TextView(this).apply {
+            text = getString(R.string.bootstrap_name_lookup_label)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        row.addView(CountedSpinner(this).apply {
+            spinnerNameLookup = this
+            contentDescription = getString(R.string.bootstrap_name_lookup_label)
+            adapter = ArrayAdapter(
+                this@SettingsActivity,
+                android.R.layout.simple_spinner_item,
+                NameLookupChoice.entries.map { getString(nameLookupLabel(it)) }
+            ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isInitializing) return
+                    val choice = NameLookupChoice.entries[position]
+                    // The selection made while loading is reported after it, and is no choice of the user.
+                    if (choice == shownNameLookup) return
+                    showNameLookup(choice)
+                    lifecycleScope.launch {
+                        bootstrapSettingsRepository.updateNameLookupSettings(nameLookup = choice)
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        })
+        parent.addView(row)
+        parent.addView(createExplanationText("").also { nameLookupText = it })
+
+        val servers = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        dnsServersContainer = servers
+        servers.addView(TextView(this).apply {
+            text = getString(R.string.bootstrap_dns_servers_label)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+        })
+        servers.addView(createExplanationText(getString(R.string.bootstrap_dns_servers_desc)))
+        servers.addView(createLabeledEditText(
+            label = getString(R.string.bootstrap_dns_servers_label),
+            hint = getString(R.string.bootstrap_dns_servers_hint)
+        ).also { edit ->
+            editTextDnsServers = edit
+            edit.setSingleLine(false)
+            edit.inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            edit.setOnFocusChangeListener { _, hasFocus ->
+                if (!hasFocus && !isInitializing) saveCurrentDnsServers()
+            }
+        })
+        parent.addView(servers)
+        showNameLookup(shownNameLookup)
+    }
+
+    private fun nameLookupLabel(choice: NameLookupChoice): Int = when (choice) {
+        NameLookupChoice.TLS -> R.string.bootstrap_name_lookup_tls
+        NameLookupChoice.PLAIN -> R.string.bootstrap_name_lookup_plain
+        NameLookupChoice.PHONE -> R.string.bootstrap_name_lookup_phone
+    }
+
+    /** Shows what [choice] means, and the DNS servers where they are asked. */
+    private fun showNameLookup(choice: NameLookupChoice) {
+        shownNameLookup = choice
+        val text = when (choice) {
+            NameLookupChoice.TLS -> R.string.bootstrap_name_lookup_tls_desc
+            NameLookupChoice.PLAIN -> R.string.bootstrap_name_lookup_plain_desc
+            NameLookupChoice.PHONE -> R.string.bootstrap_name_lookup_phone_desc
+        }
+        nameLookupText?.text = getString(text) + " " + getString(R.string.bootstrap_name_lookup_proxy_desc)
+        dnsServersContainer?.visibility = if (choice == NameLookupChoice.PHONE) View.GONE else View.VISIBLE
     }
 
     // -------------------------------------------------------------------------
@@ -1488,7 +1551,7 @@ class SettingsActivity : AppCompatActivity() {
                     }
                     trustedComputingSettingsRepository.updateXkmsEndpoint(url)
 
-                    val client = BootstrapClient(settings)
+                    val client = BootstrapClient(settings, this@SettingsActivity)
                     val result = client.fetchCABundle()
 
                     val outcome = trustStoreRepository.importAll(
@@ -3021,8 +3084,6 @@ class SettingsActivity : AppCompatActivity() {
         lifecycleScope.launch {
             bootstrapSettingsRepository.updateDaneSettings(
                 serverUrl = editTextDaneServerUrl?.text?.toString()?.trim(),
-                dnsServer = editTextDaneDnsServer?.text?.toString()?.trim()?.ifBlank { BootstrapSettingsData.DEFAULT_DNS_SERVER },
-                dnsOverTls = switchDaneDot?.isChecked,
                 requireDnssec = switchDaneDnssec?.isChecked
             )
         }
@@ -3050,6 +3111,16 @@ class SettingsActivity : AppCompatActivity() {
             // A refused pin writes nothing; the typed text stays so the user can correct it.
             if (!saved) {
                 messages.show(Snackbar.make(binding.root, getString(R.string.bootstrap_spki_pin_refused), Snackbar.LENGTH_LONG))
+            }
+        }
+    }
+
+    private fun saveCurrentDnsServers() {
+        val servers = BootstrapSettingsData.dnsServersFrom(editTextDnsServers?.text?.toString().orEmpty())
+        lifecycleScope.launch {
+            // A refused entry writes nothing; the typed text stays so the user can correct it.
+            if (!bootstrapSettingsRepository.updateNameLookupSettings(dnsServers = servers)) {
+                messages.show(Snackbar.make(binding.root, getString(R.string.bootstrap_dns_servers_refused), Snackbar.LENGTH_LONG))
             }
         }
     }
@@ -3248,16 +3319,16 @@ class SettingsActivity : AppCompatActivity() {
         checkboxNoise,
         checkboxSpki,
         checkboxDirect,
-        switchDaneDot,
         switchDaneDnssec,
         editTextDaneServerUrl,
-        editTextDaneDnsServer,
         editTextNoiseServerAddress,
         editTextNoiseStaticKey,
         editTextSpkiServerUrl,
         editTextSpkiPinSha256,
         editTextDirectServerUrl,
-        spinnerBootstrapTimeout
+        spinnerBootstrapTimeout,
+        spinnerNameLookup,
+        editTextDnsServers
     )
 
     /**
@@ -3337,8 +3408,6 @@ class SettingsActivity : AppCompatActivity() {
         checkboxDane?.isChecked = bootstrapSettings.daneEnabled
         daneConfigContainer?.visibility = if (bootstrapSettings.daneEnabled) View.VISIBLE else View.GONE
         editTextDaneServerUrl?.setText(bootstrapSettings.daneServerUrl)
-        editTextDaneDnsServer?.setText(bootstrapSettings.daneDnsServer)
-        switchDaneDot?.isChecked = bootstrapSettings.daneDnsOverTls
         switchDaneDnssec?.isChecked = bootstrapSettings.daneRequireDnssec
 
         checkboxNoise?.isChecked = bootstrapSettings.noiseEnabled
@@ -3359,6 +3428,9 @@ class SettingsActivity : AppCompatActivity() {
         if (timeoutIndex >= 0) {
             spinnerBootstrapTimeout?.setSelection(timeoutIndex)
         }
+        showNameLookup(bootstrapSettings.nameLookup)
+        spinnerNameLookup?.setSelection(bootstrapSettings.nameLookup.ordinal)
+        editTextDnsServers?.setText(bootstrapSettings.dnsServers.joinToString("\n"))
 
         // Load PIN Management status
         val pinSettings = pinSettingsRepository.getSettings()

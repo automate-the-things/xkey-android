@@ -75,8 +75,12 @@ import org.junit.runner.RunWith
  *
  * Each phase first looks whether it may run at all, and fails before it changes
  * anything: without `settings app`; the first when the app holds a keyring, a
- * sealed record or the setting already; the second when the keyring is not the one
- * the first made, as its mark says ([RunAppSeal]).
+ * Keystore key of one, a sealed record or the setting already; the second when the
+ * keyring is not the one the first made, as its mark says ([RunAppSeal]).
+ *
+ * The app's own start makes no keyring in either phase. In the first the device has no
+ * screen lock when the app starts. In the second it has one, but the keyring of the
+ * first phase is on disk then, and the app takes that one.
  */
 @RunWith(AndroidJUnit4::class)
 class AppSealRebootInstrumentedTest {
@@ -98,9 +102,8 @@ class AppSealRebootInstrumentedTest {
         check(!runBlocking { settings.getSettings() }.sealOnReboot) {
             "The app already starts sealed. This test would turn that off, so it changed nothing"
         }
-        shell("locksettings set-pin ${AppSealInstrumentedTest.PIN}")
         try {
-            awaitCondition("the test PIN was not set") { keyguard?.isDeviceSecure == true }
+            AppSealInstrumentedTest.setPin()
             seal.create()
             runBlocking { settings.updateSealOnReboot(true) }
             awaitCondition("the app did not take the setting") { AppSeal.sealOnReboot }
@@ -164,18 +167,8 @@ class AppSealRebootInstrumentedTest {
     private fun putBack() {
         AppSealInstrumentedTest.undo(
             { runBlocking { settings.updateSealOnReboot(false) } },
-            {
-                seal.putBack {
-                    if (keyguard?.isDeviceSecure == true) {
-                        shell("locksettings clear --old ${AppSealInstrumentedTest.PIN}")
-                    }
-                }
-            },
+            { seal.putBack(AppSealInstrumentedTest::clearPin) },
         )
-    }
-
-    private fun shell(command: String) {
-        instrumentation.uiAutomation.executeShellCommand(command).close()
     }
 
     private companion object {

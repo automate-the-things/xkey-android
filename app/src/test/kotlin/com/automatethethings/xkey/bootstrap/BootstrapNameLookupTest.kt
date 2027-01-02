@@ -18,6 +18,7 @@ package com.automatethethings.xkey.bootstrap
 import android.util.Log
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
+import com.automatethethings.xkey.settings.NameLookupChoice
 import com.automatethethings.xkey.testing.ReleaseMocks
 import io.mockk.every
 import io.mockk.mockk
@@ -27,11 +28,14 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.UnknownHostException
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLParameters
 import javax.net.ssl.SSLSocket
@@ -53,8 +57,8 @@ import org.junit.Test
 import org.junit.rules.Timeout
 
 /**
- * [BootstrapClient] with an [EncryptedDns]: every name of every method is asked
- * of the DNS-over-TLS server. The names end in `.test`, which no other resolver
+ * [BootstrapClient] with a [NameLookup]. Over TLS, which is most of the tests here,
+ * every name of every method is asked of the DNS-over-TLS server. The names end in `.test`, which no other resolver
  * knows, and the HTTP client that is passed in has a `Dns` that fails the test.
  */
 class BootstrapNameLookupTest {
@@ -142,6 +146,123 @@ class BootstrapNameLookupTest {
         assertEquals(listOf("$PROXY_HOST.", "$PROXY_HOST."), dns.queriedNames)
     }
 
+    /** Each form of the lookup, with the names it was asked for; the phone's resolver notes each once. */
+    private fun formsKnowingTheProxy(): Map<String, Pair<NameLookup, () -> Set<String>>> {
+        val encrypted = dnsServer()
+        val plainNames = CopyOnWriteArrayList<String>()
+        val known = DnsTlsStubServer.answering(mapOf(PROXY_HOST to listOf("127.0.0.1")))
+        val plain = plainServer { query -> plainNames.add(DnsWire.queriedName(query)); known(query) }
+        val phone = RecordingResolver()
+        return mapOf(
+            "TLS" to (lookup(encrypted) to { encrypted.queriedNames.toSet() }),
+            "PLAIN" to (NameLookup.plain(listOf(DnsTlsServer.parse(plain.address))) to { plainNames.toSet() }),
+            "PHONE" to (NameLookup.phone(phone) to { phone.names.map { "$it." }.toSet() })
+        )
+    }
+
+    @Test
+    fun behindAProxy_onlyTheProxysNameIsLookedUp() {
+        val ca = caServer()
+        val settings = settings("https://$HOST:${ca.port}")
+        formsKnowingTheProxy().forEach { (form, lookup) ->
+            val proxy = TunnelProxy(ca.port)
+            val client = BootstrapClient(settings, http().through(proxy), lookup.first)
+            listOf(BootstrapMethod.SPKI, BootstrapMethod.DIRECT).forEach { method ->
+                assertEquals("$form, $method", 2, runBlocking { client.fetchWithMethod(method) }.certificates.size)
+            }
+            assertEquals(form, setOf("$PROXY_HOST."), lookup.second())
+            assertEquals("$form: the proxy gets the name", setOf("$HOST:${ca.port}"), proxy.targets.toSet())
+        }
+
+        // DANE asks for the records of the server itself, and not through the proxy.
+        val dns = dnsServer()
+        val proxy = TunnelProxy(ca.port)
+        val client = BootstrapClient(settings, http().through(proxy), lookup(dns))
+        assertEquals(2, runBlocking { client.fetchWithMethod(BootstrapMethod.DANE) }.certificates.size)
+        assertEquals(setOf("_${ca.port}._tcp.$HOST.", "$PROXY_HOST."), dns.queriedNames.toSet())
+        assertEquals(setOf("$HOST:${ca.port}"), proxy.targets.toSet())
+    }
+
+    /** The proxy leads to a server with another certificate for the same name. */
+    @Test
+    fun behindAProxy_theServersCertificateIsStillChecked() {
+        val other = TestPki.selfSigned("Another Leaf", dnsNames = listOf(HOST))
+        val impostor = TlsBootstrapServer(
+            listOf(other.certificate), other.keyPair.private, 200, TestPki.bundle(2).toByteArray()
+        ).also { closeables.add(it) }
+        val settings = settings("https://$HOST:${impostor.port}")
+        HTTPS_METHODS.forEach { method ->
+            val proxy = TunnelProxy(impostor.port)
+            val client = BootstrapClient(settings, http().through(proxy), lookup(dnsServer()))
+            assertThrows("$method", BootstrapException::class.java) { runBlocking { client.fetchWithMethod(method) } }
+            assertEquals("$method: the proxy was used", listOf("$HOST:${impostor.port}"), proxy.targets.distinct())
+        }
+        assertEquals("no request is sent", 0, impostor.requests.size)
+    }
+
+    // ------------------------------------------------------ the chosen form only
+
+    @Test
+    fun plainOrPhoneLookup_daneRefusedNamingTheSetting() {
+        val ca = caServer()
+        val queries = AtomicInteger()
+        val plain = plainServer { queries.incrementAndGet(); null }
+        val phone = RecordingResolver()
+        val settings = settings("https://$HOST:${ca.port}")
+        listOf(NameLookupChoice.PLAIN, NameLookupChoice.PHONE).forEach { choice ->
+            val chosen = settings.copy(nameLookup = choice, dnsServers = listOf(plain.address))
+            val failure = assertThrows("$choice", DANEException::class.java) {
+                fetch(BootstrapMethod.DANE, chosen, NameLookup.of(chosen, { null }, NameLookup.phone(phone)))
+            }
+            assertSays("the setting \"Name lookup\"", failure.message!!)
+        }
+        // A client that came with a lookup of its own has no answer to trust either.
+        assertThrows(DANEException::class.java) {
+            runBlocking { BootstrapClient(settings, http()).fetchWithMethod(BootstrapMethod.DANE) }
+        }
+        assertEquals("no query", 0, queries.get())
+        assertEquals("no lookup by the phone", emptyList<String>(), phone.names)
+        assertEquals("no connection", 0, ca.connections)
+    }
+
+    @Test
+    fun phoneLookup_onlyWhenChosen() {
+        mockkStatic(SSLSocketFactory::class)
+        every { SSLSocketFactory.getDefault() } returns DnsTlsStubServer.trusting(dnsIdentity.certificate)
+        val phone = RecordingResolver()
+        val ca = PlainServer("200 OK", body = TestPki.bundle(2))
+        val settings = settings("http://$HOST:${ca.port}").only(BootstrapMethod.DIRECT)
+        fun chosen(choice: NameLookupChoice, server: String): NameLookup {
+            val stored = settings.copy(nameLookup = choice, dnsServers = listOf(server))
+            return NameLookup.of(stored, { null }, NameLookup.phone(phone))
+        }
+        fun encrypted(server: DnsTlsStubServer) =
+            chosen(NameLookupChoice.TLS, "127.0.0.1:${server.port}#$DNS_NAME")
+
+        val known = DnsTlsStubServer.answering(mapOf(HOST to listOf("127.0.0.1")))
+        val unknown = DnsTlsStubServer.answering(emptyMap())
+        val other = TestPki.selfSigned("other.example.test", dnsNames = listOf("other.example.test"))
+        listOf(
+            encrypted(stub(respond = known)),
+            chosen(NameLookupChoice.PLAIN, plainServer(known).address)
+        ).forEach { assertEquals(2, fetch(BootstrapMethod.DIRECT, settings, it).certificates.size) }
+        listOf(
+            encrypted(stub(respond = unknown)),
+            encrypted(stub(other)),
+            chosen(NameLookupChoice.TLS, "no address"),
+            chosen(NameLookupChoice.PLAIN, plainServer(unknown).address),
+            chosen(NameLookupChoice.PLAIN, DnsStubServer.unusedAddress()),
+            chosen(NameLookupChoice.PLAIN, "no address")
+        ).forEach { lookup ->
+            assertSays("can be chosen in Settings", downloadFailure(settings, lookup).message!!)
+        }
+        assertEquals("the phone's resolver is not asked", emptyList<String>(), phone.names)
+
+        val byPhone = chosen(NameLookupChoice.PHONE, DnsStubServer.unusedAddress())
+        assertEquals(2, fetch(BootstrapMethod.DIRECT, settings, byPhone).certificates.size)
+        assertEquals(listOf(HOST), phone.names)
+    }
+
     @Test
     fun anAddressInTheSettingsNeedsNoLookup() {
         val ca = PlainServer("200 OK", body = TestPki.bundle(2))
@@ -158,7 +279,6 @@ class BootstrapNameLookupTest {
     fun theTlsaQueryHidesTheSubnetAndAsksForDnssec() {
         val ca = caServer()
         val dns = dnsServer()
-        // The DNS server of the DANE settings is a closed port: it is not used.
         fetch(BootstrapMethod.DANE, settings("https://$HOST:${ca.port}"), lookup(dns))
         // Root name, type 41, payload size 4096, the DO flag; then the empty client subnet option.
         val expected = byteArrayOf(0, 0, 41, 0x10, 0, 0, 0, 0x80.toByte(), 0, 0, 8, 0, 8, 0, 4, 0, 1, 0, 0)
@@ -182,7 +302,7 @@ class BootstrapNameLookupTest {
     // --------------------------------------------------- failures of the lookup
 
     /** Each way the lookup can fail, with the words that tell it. */
-    private fun failingLookups(): Map<String, Pair<EncryptedDns, DnsTlsStubServer>> {
+    private fun failingLookups(): Map<String, Pair<NameLookup, DnsTlsStubServer>> {
         val other = TestPki.selfSigned("other.example.test", dnsNames = listOf("other.example.test"))
         val wrongName = stub(other)
         val old = stub(version = "TLSv1.2")
@@ -337,6 +457,27 @@ class BootstrapNameLookupTest {
         assertEquals(null, noise.receivedRequest)
     }
 
+    /** In each form of the lookup. Direct would succeed, since it needs no lookup. */
+    @Test
+    fun failedLookup_endsTheDownloadAndTriesNoOtherMethod() {
+        val ca = caServer()
+        val settings = settings("https://$HOST:${ca.port}")
+            .copy(directServerUrl = "https://127.0.0.1:${ca.port}")
+            .only(BootstrapMethod.SPKI, BootstrapMethod.DIRECT)
+        val unknown = DnsTlsStubServer.answering(emptyMap())
+        mapOf(
+            "TLS" to lookup(stub(respond = unknown)),
+            "PLAIN" to NameLookup.plain(listOf(DnsTlsServer.parse(plainServer(unknown).address))),
+            "PHONE" to NameLookup.phone(Dns { throw UnknownHostException(it) })
+        ).forEach { (form, lookup) ->
+            val failure = downloadFailure(settings, lookup)
+            assertEquals(form, listOf(BootstrapMethod.SPKI), failure.attempts.map { it.method })
+            assertTrue(form, failure.lookupEndedDownload)
+            assertSays("can be chosen in Settings", failure.message!!)
+        }
+        assertEquals("no request of another method", 0, ca.connections)
+    }
+
     /** Noise meets a closed port and SPKI an unknown name, so that Direct is left over. */
     @Test
     fun aFailedLookupAfterAnotherFailureKeepsBothAttempts() {
@@ -416,6 +557,25 @@ class BootstrapNameLookupTest {
         respond: (ByteArray) -> ByteArray? = { null }
     ) = DnsTlsStubServer(identity, version, 0, respond).also { closeables.add(it) }
 
+    /** A DNS server in clear text. */
+    private fun plainServer(respond: (ByteArray) -> ByteArray?) =
+        DnsStubServer { query, _ -> respond(query) }.also { closeables.add(it) }
+
+    /** Stands for the phone's resolver, finds each name at 127.0.0.1 and notes it. */
+    private class RecordingResolver : Dns {
+        val names = CopyOnWriteArrayList<String>()
+
+        override fun lookup(hostname: String): List<InetAddress> {
+            names.add(hostname)
+            return listOf(InetAddress.getLoopbackAddress())
+        }
+    }
+
+    private fun OkHttpClient.through(proxy: TunnelProxy): OkHttpClient {
+        val address = InetSocketAddress.createUnresolved(PROXY_HOST, proxy.port)
+        return newBuilder().proxy(Proxy(Proxy.Type.HTTP, address)).build()
+    }
+
     /** The data of a TLSA record with the SHA-256 of [leaf]'s public key, whatever its three fields say. */
     private fun leafRecord(
         usage: Int = TlsaRecord.USAGE_DANE_EE,
@@ -450,8 +610,8 @@ class BootstrapNameLookupTest {
         server: DnsTlsStubServer,
         trusted: TestCertificate = dnsIdentity,
         factory: SSLSocketFactory = DnsTlsStubServer.trusting(trusted.certificate)
-    ) = EncryptedDns(
-        listOf(DnsTlsServer.parse("127.0.0.1:${server.port}#$DNS_NAME")), { null }, 20_000, factory
+    ) = NameLookup.overTls(
+        EncryptedDns(listOf(DnsTlsServer.parse("127.0.0.1:${server.port}#$DNS_NAME")), { null }, 20_000, factory)
     )
 
     private fun caServer() = TlsBootstrapServer(
@@ -470,7 +630,6 @@ class BootstrapNameLookupTest {
         perMethodTimeoutSeconds = 20,
         daneEnabled = true,
         daneServerUrl = url,
-        daneDnsServer = DnsStubServer.unusedAddress(),
         daneRequireDnssec = true,
         noiseEnabled = noise != null,
         noiseServerAddr = noise?.let { noiseHost + ":" + it.address.substringAfter(':') }.orEmpty(),
@@ -508,13 +667,13 @@ class BootstrapNameLookupTest {
             .build()
     }
 
-    private fun fetch(method: BootstrapMethod, settings: BootstrapSettingsData, dns: EncryptedDns) =
+    private fun fetch(method: BootstrapMethod, settings: BootstrapSettingsData, dns: NameLookup) =
         runBlocking { BootstrapClient(settings, http(), dns).fetchWithMethod(method) }
 
-    private fun failure(method: BootstrapMethod, settings: BootstrapSettingsData, dns: EncryptedDns): String =
+    private fun failure(method: BootstrapMethod, settings: BootstrapSettingsData, dns: NameLookup): String =
         assertThrows(BootstrapException::class.java) { fetch(method, settings, dns) }.message!!
 
-    private fun downloadFailure(settings: BootstrapSettingsData, dns: EncryptedDns): BootstrapFailedException =
+    private fun downloadFailure(settings: BootstrapSettingsData, dns: NameLookup): BootstrapFailedException =
         assertThrows(BootstrapFailedException::class.java) {
             runBlocking { BootstrapClient(settings, http(), dns).fetchCABundle() }
         }
@@ -538,6 +697,42 @@ class BootstrapNameLookupTest {
         every { socket.supportedProtocols } returns arrayOf("TLSv1.2")
         every { socket.close() } returns Unit
         return mockk { every { createSocket() } returns socket }
+    }
+
+    /** An HTTP proxy that notes each `CONNECT` and leads all of them to [serverPort] of 127.0.0.1. */
+    private inner class TunnelProxy(private val serverPort: Int) {
+        private val server = ServerSocket(0, 16, InetAddress.getLoopbackAddress()).also { closeables.add(it) }
+        val port: Int = server.localPort
+
+        /** `host:port` of each `CONNECT`. */
+        val targets = CopyOnWriteArrayList<String>()
+
+        init {
+            inBackground {
+                while (true) {
+                    val client = server.accept()
+                    inBackground { client.use(::tunnel) }
+                }
+            }
+        }
+
+        private fun tunnel(client: Socket) {
+            val input = client.getInputStream()
+            val head = StringBuilder()
+            while (!head.endsWith("\r\n\r\n")) head.append(input.read().also { check(it >= 0) }.toChar())
+            val (method, target) = head.split(' ')
+            check(method == "CONNECT") { "$method is not a tunnel" }
+            targets.add(target)
+            Socket(InetAddress.getLoopbackAddress(), serverPort).use { upstream ->
+                client.getOutputStream().write("HTTP/1.1 200 OK\r\n\r\n".toByteArray())
+                inBackground { upstream.use { it.getInputStream().copyTo(client.getOutputStream()) } }
+                input.copyTo(upstream.getOutputStream())
+            }
+        }
+
+        private fun inBackground(block: () -> Unit) {
+            Thread { runCatching(block) }.apply { isDaemon = true }.start()
+        }
     }
 
     /** An HTTP server without TLS that gives every request the same answer. */

@@ -1,6 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
-"""Tests for code-review-template v5.12.18 (the Tenant Agent's 16:21Z order
-(4), 11-29): the workflow concurrency group. On GitHub a `synchronize`,
+"""Tests for code-review-template v5.12.18: the workflow concurrency group. On GitHub a `synchronize`,
 `opened`, `reopened` or `ready_for_review` run is in one group per PR,
 `code-review-pr-<n>`, with cancel-in-progress, so a newer head cancels the
 PR's older run. A `labeled` run and every Gitea run are alone in a group
@@ -71,7 +69,7 @@ def main():
     # alone, from the checkout's root; the changelog is then the checkout's own.
     if not cl.is_file():
         cl = pathlib.Path.cwd() / ".github" / "workflows" / "CHANGELOG-code-review.md"
-    check("# v5.12.18 (2026-11-29, Tenant Agent order 16:21Z (4)" in text + (cl.read_text() if cl.is_file() else ""), "V2 the header has the v5.12.18 entry")
+    check("# v5.12.18 (2026-11-29)" in text + (cl.read_text() if cl.is_file() else ""), "V2 the header has the v5.12.18 entry")
 
     expr, cancel = workflow_group(text)
     check(expr is not None, "G0 the workflow-level concurrency group is not found")

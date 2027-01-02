@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Work of others inside a part of the app that the part's archive packs no notice
+# of. Fields, with tabs between: part (group:name), its version, name of the work,
+# SPDX id of its licence, address of its source, and the file under embedded/ with
+# its own notice. scripts/notices.sh writes each line into the entry of its part,
+# and scripts/licence-check.sh fails when the entry lacks it. Both stop at a line
+# without such a file, also one that says missing. Another version of the part stops
+# both: look at what that version holds, then change the line.
+androidx.camera:camera-core	1.7.0	libyuv	BSD-3-Clause	https://chromium.googlesource.com/libyuv/libyuv	libyuv.txt
+com.squareup.okhttp3:okhttp-android	5.5.1	Public Suffix List	MPL-2.0	https://publicsuffix.org/list/public_suffix_list.dat	public-suffix-list.txt

@@ -1245,18 +1245,21 @@ object AuditLogger {
      * @param source The carrier it arrived through.
      * @param serial The policy's `policy_serial`, when it was read that far.
      * @param origin Who delivered it (a pushing desktop's public key hex), written as `peer` when known.
+     * @param keyId The key id of the retired key it was signed by or named, when that is the reason.
      */
     fun logPolicyRefused(
         reason: String,
         source: String,
         serial: Long? = null,
         origin: String? = null,
+        keyId: String? = null,
     ) {
         val details = JSONObject().apply {
             put("reason", reason)
             put("source", source)
             serial?.let { put("serial", it) }
             origin?.let { put("peer", it) }
+            keyId?.let { put("keyId", it) }
         }
         log(
             AuditLogEntity(

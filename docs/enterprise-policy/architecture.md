@@ -122,25 +122,50 @@ wizard run per machine.
   then moves its pin to it. The only other way to move the pin is a managed
   configuration whose `so_key_pin` names another key and whose `so_key` brings
   that key, with a policy signed by it.
-- **Storage.** The pin, the serial and the applied policy live in the
-  app-private file `enterprise_policy.bin`, sealed with AES-256-GCM under an
-  Android Keystore key. The file is separate from the app lock's seal, so the
-  policy is in force while the app is sealed. The store reads a stored record
-  itself, and only from this file: it takes the `payload` of the stored policy
-  file and does not check the signature again, because the signature was
-  checked when the policy was accepted and the seal protects the record since.
+- **Retired keys.** A key is retired when the pin moves from it to another key,
+  in either of the two ways. The phone never goes back to a retired key. A
+  managed configuration that names and brings a retired key is refused
+  `RETIRED_KEY` before the signature is checked; a policy whose
+  `next_so_key_spki` names a retired key is refused the same way, on every
+  route, after its signature is verified. The pin, the policy in force and the
+  stored file stay. A file or a push signed by a retired key is checked with the
+  pinned key and refused `WRONG_KEY`. To undo a rotation, the organization moves
+  to a new key.
+- **Two moves in one delivery.** A managed configuration can name a new key
+  whose policy names the next one. The phone judges this as one step: both keys
+  it leaves are retired in the same write, and a policy that names the key the
+  same delivery replaces is refused `RETIRED_KEY` with nothing changed.
+- **Storage.** The pin, the serial, the applied policy and the ids of the
+  retired keys live in the app-private file `enterprise_policy.bin`, sealed with
+  AES-256-GCM under an Android Keystore key. The file is separate from the app
+  lock's seal, so the policy is in force while the app is sealed. The store
+  reads a stored record itself, and only from this file: it takes the `payload`
+  and the `kid` of the stored policy file and does not check the signature
+  again, because the signature was checked when the policy was accepted and the
+  seal protects the record since.
+- **List of retired keys.** The ids (SHA-256 of the SPKI) follow the policy in
+  the record, 32 bytes each, up to its end. They are written in the same atomic
+  write as the new pin and are never dropped. The key that signed the stored
+  policy also counts as retired when it is not the pinned key, whether or not
+  the list has it. So a record without a list is read, and the key its last
+  rotation left is refused; keys left before that are not known from such a
+  record. A record with a cut id, a repeated id or the id of the pinned key is
+  unreadable.
 - **Unreadable store.** A stored policy that cannot be read counts as in force
   with the strictest values, not as absent. New policies are refused
   `STORE_UNREADABLE`. The store is read again at each later use until a read
   succeeds, so a Keystore that failed once does not lock a phone, with or
   without a policy, until the app restarts. A damaged record fails every read
-  and stays refused.
+  and stays refused. After a failed read, a use starts a new one only when five
+  seconds have passed, in which time the phone sleeps may not count; until
+  then the policy stays unreadable.
 - **Removal.** Only by wiping the app (clear data or uninstall), which also
   destroys every Keystore key the app holds. A user cannot drop to personal
   mode and keep the keys, which is stronger than the desktop, where deleting
   the HMAC file keeps them.
 - **Audit.** Every apply, key rotation, pin replacement and refused policy is
-  an [audit-log](../audit-log/architecture.md) event.
+  an [audit-log](../audit-log/architecture.md) event. The entry of a
+  `RETIRED_KEY` refusal also holds the id of the retired key (`keyId`).
 
 A refusal has one reason (`RefusalReason`):
 
@@ -154,6 +179,7 @@ A refusal has one reason (`RefusalReason`):
 | `LOW_SERIAL` | The serial is not above the stored one |
 | `NOT_YET_VALID`, `EXPIRED` | Outside `not_before` to `expires` |
 | `PIN_MISMATCH` | The key does not match `so_key_pin`, or `so_key_pin` is malformed |
+| `RETIRED_KEY` | The managed configuration names, or the policy changes to, a key the phone has moved away from |
 | `STORE_UNREADABLE`, `STORE_WRITE_FAILED` | The stored policy cannot be read, or the new one cannot be saved |
 
 ## Delivery routes (E4, E5)

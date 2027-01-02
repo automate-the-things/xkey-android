@@ -28,12 +28,19 @@ The answers in this section hold from the first release that carries
 Until then the DNS lookup is unencrypted by default, and the form is not
 submitted with them.
 
-When the user starts a CA download, the app looks up the server's name in DNS:
-its address, and with DANE, the default method, its TLSA records. The lookup
-goes over DNS over TLS 1.3 to a server whose certificate is checked: the one the
-phone's Private DNS names, else the one in the app's settings, else Google
-Public DNS. If that server cannot be reached, the download fails; nothing is
-sent unencrypted instead. No lookup happens unless the user starts a download.
+When the user starts a CA download, by any method or by URL import, the app
+looks up the server's name in DNS: its address, and with DANE, the default
+method, its TLSA records. By default the lookup goes over DNS over TLS 1.3 to a
+server whose certificate is checked: the one the phone's Private DNS names, else
+the one in the app's settings, else Google Public DNS. If that server cannot be
+reached, the download fails; nothing is sent unencrypted instead. In the app's
+settings the user can choose plain DNS, which is not encrypted, or the phone's
+own resolver; DANE is refused with both. No lookup happens unless the user
+starts a download.
+
+Behind a proxy that the phone's network sets, the app looks up the name of the
+proxy for an HTTPS download. The proxy looks up the server's name and so learns
+it. DANE still asks the DNS server for the TLSA records.
 
 | Question | Answer |
 |---|---|
@@ -47,7 +54,10 @@ sent unencrypted instead. No lookup happens unless the user starts a download.
 As with every HTTPS download, the network can see the address of the CA server
 and its name in the TLS handshake. Code:
 [`BootstrapSettings`](../../app/src/main/kotlin/com/automatethethings/xkey/settings/BootstrapSettings.kt),
+[`NameLookup`](../../app/src/main/kotlin/com/automatethethings/xkey/bootstrap/NameLookup.kt),
+[`EncryptedDns`](../../app/src/main/kotlin/com/automatethethings/xkey/bootstrap/EncryptedDns.kt),
 [`DaneTlsa`](../../app/src/main/kotlin/com/automatethethings/xkey/bootstrap/DaneTlsa.kt),
+[`SettingsActivity`](../../app/src/main/kotlin/com/automatethethings/xkey/ui/SettingsActivity.kt),
 [`TrustStoreActivity`](../../app/src/main/kotlin/com/automatethethings/xkey/ui/TrustStoreActivity.kt).
 
 ## Data collected

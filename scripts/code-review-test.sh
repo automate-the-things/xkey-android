@@ -270,7 +270,7 @@ check "B GitHub: a Gitea-shaped label entry is not a GitHub addition" \
 
 # ---- C: the marker, the hist parser and the reconcile block -----------------
 extract body_prog "${T}/post.txt" \
-	$'--arg p "$PATCH_ID" --arg x "$HUNK_CTX" --arg r "$ROUND" --arg o "$resume" --arg n "$unread" \'\n' \
+	$'--arg p "$PATCH_ID" --arg x "$HUNK_CTX" --arg r "$ROUND" --arg o "$resume" --rawfile n <(printf \'%s\' "$unread") \'\n' \
 	$'\' \\\n' "the posting step's body program"
 body() {
 	jq -r --arg e REQUEST_CHANGES --arg s "${SHA}" --arg m m --arg f high --arg u https://example.invalid/run \
@@ -301,7 +301,7 @@ check "C the guard hands the fresh addition's id to the posting step" \
 	"$(yn contains "${GUARD}" 'echo "owner_resume_id=$resume_id" >> "$GITHUB_OUTPUT"')" yes
 
 # The reconcile block, run under bash with the forge stubbed.
-extract block "${T}/guard.txt" $'\n          resume_id=""\n' '          # v5.10.7: THE OWNER RESUMES.' \
+extract block "${T}/guard.txt" $'\n          resume_id=""\n' '          # THE OWNER RESUMES.' \
 	"the owner-resume reconcile block"
 check "C the reconcile block ends its if" "$(yn ends_with "${block}" $'\n          fi')" yes
 rb=$(pos "${T}/guard.txt" $'\n          resume_id=""\n')
@@ -528,7 +528,7 @@ done
 # nothing.
 extract gjob "${WORKFLOW}" $'\n  gate:\n' $'\n    steps:\n' "the gate job"
 check "F the gate's timeout is 25 minutes" "$(yn contains "${gjob}" $'\n    timeout-minutes: 25\n')" yes
-GATE_START=$'\n      - name: Require a Codex approval of the head, or a no-review change\n        run: |\n'
+GATE_START=$'\n      - name: Require a Codex approval of the head, or a no-review change\n        id: require\n        run: |\n'
 GATE_END=$'other than the author (REVIEW_APPROVERS, ruling 590): $why" ;;\n          esac\n'   # v5.14.5: the true cause; v5.16.0: the allowlist
 extract gate "${WORKFLOW}" "${GATE_START}" "${GATE_END}" "the gate step"
 G="${T}/g"
@@ -842,11 +842,11 @@ check "F get_all fails on a page count that is not a number" \
 # ---- G: a passing gate re-runs a newer twin's red gate (v5.12.7) ----------
 # The gate's second step runs under bash against the same stub curl. A run
 # list entry is "id:suite:status:title"; a run's gate is job <id>0 of it.
-gjob_rr=$'\n      - name: Re-run a newer twin\'s failed gate on this head\n        if: success() && env.FORGE == \'github\'\n        run: |\n'
+gjob_rr=$'\n      - name: Re-run a newer twin\'s failed gate on this head\n        if: success() && env.FORGE == \'github\' && steps.require.outputs.waiting != \'true\'\n        run: |\n'
 RR_END=$'done <<<"$newer"\n'
 extract rerun "${WORKFLOW}" "${gjob_rr}" "${RR_END}" "the gate's handoff step"
 check "G the gate's actions: is write, for the handoff" \
-	"$(yn contains "${gjob}" $'\n    permissions:\n      contents: read\n      # v5.12.7: write, for the re-run of a newer twin\'s gate only.\n      actions: write\n      pull-requests: read\n      statuses: write  # v5.21.0: the commit status Code Review (CR_STATUS_SH)\n    env:\n')" yes
+	"$(yn contains "${gjob}" $'\n    permissions:\n      contents: read\n      # Write, for the re-run of a newer twin\'s gate only.\n      actions: write\n      pull-requests: read\n      checks: read  # CI Gate\n      statuses: write  # the commit status Code Review (CR_STATUS_SH)\n    env:\n')" yes
 check "G the handoff follows the gate step" \
 	"$(yn before "$(pos "${WORKFLOW}" "${GATE_END}")" "$(pos "${WORKFLOW}" "${gjob_rr}")")" yes
 # sleep moves the clock on (SECONDS) and, on its first call, puts the
@@ -1167,7 +1167,7 @@ IF_OPEN=$(job_if review-opencode) IF_GATE=$(job_if gate)
 # unrelated removal still posts the required context.
 # v5.20.0 (B2): and the Claude route, where the hosted gate carries the required check.
 check "I the gate's if: is the draft clause, the merge_group clause, the unfolded heads, the Claude route and the non-round events (v5.20.5) alone" \
-	"$(jq -Rrs --arg s $'\n    if: >-\n      always() && github.event_name != \'merge_group\'\n      && github.event.pull_request.draft != true\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository\n      || needs.runner.outputs.route == \'claude\'\n      || !(github.event.action == \'ready_for_review\' || github.event.action == \'synchronize\'\n      || (github.event.action == \'labeled\' && github.event.label.name == \'code-review\')\n      || (github.event.action == \'unlabeled\' && github.event.label.name == \'needs-owner\')))\n    # v5.12.2' 'split($s) | length - 1' "${WORKFLOW}")" 1
+	"$(jq -Rrs --arg s $'\n    if: >-\n      always() && github.event_name != \'merge_group\'\n      && github.event.pull_request.draft != true\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository\n      || needs.runner.outputs.route == \'claude\'\n      || !(github.event.action == \'ready_for_review\' || github.event.action == \'synchronize\'\n      || github.event.action == \'opened\' || github.event.action == \'reopened\'\n      || (github.event.action == \'labeled\' && github.event.label.name == \'code-review\')\n      || (github.event.action == \'unlabeled\' && github.event.label.name == \'needs-owner\')))\n    # One gate per head.' 'split($s) | length - 1' "${WORKFLOW}")" 1
 # ctx SERVER ACTION LABEL DRAFT [HEAD]: a pull_request_target event on PR 12
 # (labels code-review and task:ready, plus LABEL when it is added, less LABEL
 # when it is removed, v5.14.7), its head in HEAD (this repository by default),
@@ -1204,19 +1204,19 @@ dsfx() { if [ "$1" = true ]; then echo " (draft)"; fi; }
 # event (action/label/draft) -> want on github.com, a head in this repository:
 # the folded review job runs on every non-draft event as the required context
 # (v5.13.0); scope, supersede and the gate stay off. v5.20.5: only a round or
-# carry event (ready_for_review, synchronize, labeled code-review, unlabeled
+# carry event (ready_for_review, synchronize, opened, reopened, labeled code-review, unlabeled
 # needs-owner) runs the codex job; every other event runs the hosted scope job
 # and the gate alone, the gate as the required context.
 while IFS='|' read -r ev want; do
 	IFS=/ read -r a l d <<<"${ev}"
 	check "I github.com ${a}${l:+ ${l}}$(dsfx "${d}")" "$(jobs_for "${GH}" "${a}" "${l}" "${d}")" "${want}"
 done <<EOF
-opened//false|1 0 0 0 1:${CX}:${RV}
+opened//false|0 1 0 0 0:${NR}:${CX}
 opened//true|0 0 0 0 0:${NR}:${RV}
 ready_for_review//false|0 1 0 0 0:${NR}:${CX}
 synchronize//false|0 1 0 0 0:${NR}:${CX}
 synchronize//true|0 0 0 0 0:${NR}:${RV}
-reopened//false|1 0 0 0 1:${CX}:${RV}
+reopened//false|0 1 0 0 0:${NR}:${CX}
 reopened//true|0 0 0 0 0:${NR}:${RV}
 labeled/code-review/false|0 1 0 0 0:${NR}:${CX}
 labeled/task:ready/false|1 0 0 0 1:${CX}:${RV}
@@ -1322,7 +1322,7 @@ check "I the review job carries the guard step and the gate step, each once" \
 # runs it on every unlabeled event (no unlabeled clause), as the gate reads it.
 # v5.20.0: !cancelled() first (scope needs the runner job), and the Claude route.
 check "I scope's if: is the draft clause, the open state, the unfolded heads, the Claude route and the non-round events (v5.20.5) alone" \
-	"$(jq -Rrs --arg s $'\n  scope:\n' 'split($s) | .[1] // ""' "${WORKFLOW}" | jq -Rrs --arg s $'\n    if: >-\n      !cancelled()\n      && github.event.pull_request.draft != true\n      && github.event.pull_request.state == \'open\'\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository\n      || needs.runner.outputs.route == \'claude\'\n      || !(github.event.action == \'ready_for_review\' || github.event.action == \'synchronize\'\n      || (github.event.action == \'labeled\' && github.event.label.name == \'code-review\')\n      || (github.event.action == \'unlabeled\' && github.event.label.name == \'needs-owner\')))\n    runs-on:' 'split($s) | length - 1')" 1
+	"$(jq -Rrs --arg s $'\n  scope:\n' 'split($s) | .[1] // ""' "${WORKFLOW}" | jq -Rrs --arg s $'\n    if: >-\n      !cancelled()\n      && github.event.pull_request.draft != true\n      && github.event.pull_request.state == \'open\'\n      && (github.server_url != \'https://github.com\'\n      || github.event.pull_request.head.repo.full_name != github.repository\n      || needs.runner.outputs.route == \'claude\'\n      || !(github.event.action == \'ready_for_review\' || github.event.action == \'synchronize\'\n      || github.event.action == \'opened\' || github.event.action == \'reopened\'\n      || (github.event.action == \'labeled\' && github.event.label.name == \'code-review\')\n      || (github.event.action == \'unlabeled\' && github.event.label.name == \'needs-owner\')))\n    runs-on:' 'split($s) | length - 1')" 1
 closed_ctx=$(ctx "${GH}" labeled dept:software false fork/r | jq -c '.github.event.pull_request.state = "closed"')
 check "I scope skips a closed PR" "$(b01 "$(jq -n --argjson x "${closed_ctx}" "\$x | (${IF_SCOPE})")")" 0
 check "I review and review-opencode keep the shared condition (an unrelated label starts neither)" \
