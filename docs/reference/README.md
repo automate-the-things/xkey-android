@@ -92,6 +92,13 @@ publishers have withdrawn, superseded or updated.
 | RFC 4180 | Common Format and MIME Type for Comma-Separated Values (CSV) Files | RFC 4180 | Audit log export | `audit.AuditCsv` |
 | Exif | Exchangeable image file format for digital still cameras: Exif | Not pinned in the code | Storing a signature in an image's `UserComment` tag | AndroidX ExifInterface, called by `media.XmpMetadataHelper` |
 
+## CTAP 2.3
+
+Row `fido2-hybrid-transport` rests on sections 11.5, 11.5.1.1.1, 11.5.1.1.2 and 11.5.1.2 of the
+[Proposed Standard of 26 February 2026](https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html).
+The text is read there. This repository keeps no copy: the document reserves all rights, and it
+names no licence that allows one.
+
 ## Current editions
 
 A standard that is not listed here is current as named, and an entry says what the
@@ -100,7 +107,7 @@ the Revision column until a change says otherwise.
 
 | Standard | State | Current edition and updating documents | What it changes |
 |----------|-------|----------------------------------------|-----------------|
-| CTAP | superseded | 2.3 Proposed Standard, 26 February 2026 (2.2: 14 July 2025; 2.1 errata: 21 June 2022) | Adds hybrid (QR) transport, hmac-secret at creation, persistent PIN/UV token, PIN complexity policy, long-touch reset, third-party payment, and the version string `FIDO_2_3` |
+| CTAP | superseded | 2.3 Proposed Standard, 26 February 2026 (2.2: 14 July 2025; 2.1 errata: 21 June 2022) | Adds hybrid (QR) transport, hmac-secret at creation, persistent PIN/UV token, PIN complexity policy, long-touch reset, third-party payment, and the version string `FIDO_2_3`. Row `fido2-hybrid-transport` rests on it; see [CTAP 2.3](#ctap-23) |
 | RFC 8949 | updated | RFC 8949; 1 technical errata | EID 8589: NaN equivalence as map keys |
 | RFC 9052 | updated | RFC 9052 + RFC 9338; 0 technical errata | RFC 9338 (December 2022): countersignature version 2 |
 | RFC 9053 | updated | RFC 9053 + RFC 9864; 0 technical errata | RFC 9864 (October 2025): fully specified algorithms such as ESP256; polymorphic ES256 and EdDSA deprecated |
