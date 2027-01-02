@@ -571,7 +571,6 @@
     <string name="bootstrap_auto_desc">Automatically try methods in order: DANE, Noise, SPKI, Direct</string>
     <string name="bootstrap_dane_enabled">DANE (DNS-based Authentication)</string>
     <string name="bootstrap_dane_desc">Authenticate CA server using TLSA DNS records</string>
-    <string name="bootstrap_dane_dot">DNS over TLS</string>
     <string name="bootstrap_dane_dnssec">Require DNSSEC</string>
     <string name="bootstrap_noise_enabled">Noise Protocol</string>
     <string name="bootstrap_noise_desc">Encrypted key exchange using pre-shared server public key</string>
@@ -584,7 +583,6 @@
     <string name="bootstrap_direct_enabled">Direct HTTPS</string>
     <string name="bootstrap_direct_desc">Standard HTTPS with system trust anchors</string>
     <string name="bootstrap_server_url_hint">https://ca.example.com</string>
-    <string name="bootstrap_dns_server_hint">DNS Server (e.g., 8.8.8.8:53)</string>
     <string name="bootstrap_static_key_hint">64 hex characters</string>
     <string name="bootstrap_spki_pin_hint">64 hex characters</string>
     <string name="bootstrap_spki_pin_refused">SPKI settings not saved: the pin must be 64 hex characters (0-9, a-f). The stored server URL and pin are unchanged.</string>
@@ -592,6 +590,18 @@
     <string name="bootstrap_lookup_stopped">A DNS lookup failed and the download stopped. The remaining bootstrap methods were not tried.</string>
     <string name="bootstrap_noise_key_refused">Noise settings not saved: the key must be 64 hex characters (0-9, a-f). The stored server address and key are unchanged.</string>
     <string name="bootstrap_timeout_label">Per-Method Timeout</string>
+    <string name="bootstrap_name_lookup_label">Name lookup</string>
+    <string name="bootstrap_name_lookup_tls">DNS over TLS</string>
+    <string name="bootstrap_name_lookup_plain">Plain DNS</string>
+    <string name="bootstrap_name_lookup_phone">Phone\'s resolver</string>
+    <string name="bootstrap_name_lookup_tls_desc">The server of a CA download is looked up over an encrypted connection. The DNS server named in the phone\'s Private DNS setting is asked. If none is named there, the DNS servers below are asked, or Google Public DNS when none are set.</string>
+    <string name="bootstrap_name_lookup_plain_desc">The DNS servers below are asked without encryption, or Google Public DNS when none are set. The network sees the name of the server. The phone\'s Private DNS setting is not used. DANE does not run with this choice.</string>
+    <string name="bootstrap_name_lookup_phone_desc">The phone decides which DNS server is asked and whether that is encrypted. DANE does not run with this choice.</string>
+    <string name="bootstrap_name_lookup_proxy_desc">Behind a proxy only the proxy is looked up this way, and the proxy learns the name of the server.</string>
+    <string name="bootstrap_dns_servers_label">DNS servers</string>
+    <string name="bootstrap_dns_servers_desc">Up to four servers, separated by commas or line breaks and asked in this order. All must belong to one operator. Each is an IP address, which can be followed by :port and by # and the name in the server\'s certificate.</string>
+    <string name="bootstrap_dns_servers_hint">192.0.2.53:853#dns.example.com</string>
+    <string name="bootstrap_dns_servers_refused">DNS servers not saved: enter at most four, each as an IP address with an optional :port and #name. The stored servers are unchanged.</string>
 
     <!-- Audit Log -->
     <string name="audit_log_title">Audit Log</string>

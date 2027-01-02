@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5220-tests.py -- the regression tests for code-review.yml
-v5.22.0 and code-review-claude.yml v1.3.7: a second round is scoped (owner
-ruling 2105).
+v5.22.0 and code-review-claude.yml v1.3.7: a second round is scoped.
 
 REVIEW_SCOPE_JQ, the guard's scope lines, the review step's scope decision,
 prompt and scope filter, and the post step's verdict and review body are read
@@ -40,6 +39,9 @@ import re
 import subprocess
 import sys
 import tempfile
+
+# v5.24.1: a P1 blocks only when the set names it; this suite tests that set.
+os.environ["REVIEW_BLOCKING"] = "P0 P1"
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
@@ -296,7 +298,7 @@ printf '%s' "$files" > "$WORK/files.out"; printf '%s' "$scoped" > "$WORK/scoped.
         git(repo, "checkout", "-q", "--detach", head)
 
         # ---- C, M: the scope filter, the verdict, the review body ---------------
-        def decide(answer, scoped=prev, fix="a.go", findings=(one.rstrip(), two.rstrip()), unread="", blocking="", resume=False):
+        def decide(answer, scoped=prev, fix="a.go", findings=(one.rstrip(), two.rstrip()), unread="", blocking="P0 P1", resume=False):  # v5.24.1: P1 blocks only when named
             subprocess.run(["rm", "-rf", str(work)], check=True)
             work.mkdir()
             (work / "findings.json").write_text(json.dumps(answer))
@@ -467,7 +469,22 @@ unavailable() {{ echo "UNAVAILABLE: $1"; exit 7; }}
                   and "VERDICT: APPROVE   (you read the whole change and found no P0 or P1)" in p and "- Review /review/change.diff (pull request #7, o/r, head " in p,
                   f"K9 {name}: the whole change and the prompt of v1.3.6 ({rc} {o[-200:]})")
         rc, o, out, p, diff, nonce = fetch_run(json.dumps({"head": "zz", "findings": ["x"]}))
-        check(rc == 0 and "verdict=unavailable" in out and "the wait's scope is malformed" in out and p == "", f"K10 a malformed scope: Claude is unavailable, nothing is sent ({rc} {out!r})")
+        check(rc == 1 and "verdict=unavailable" in out and "the wait's scope is malformed" in out and p == "", f"K10 a malformed scope: Claude is unavailable, nothing is sent ({rc} {out!r})")
+        # v1.3.10: an approval with P1 findings is tracked as a Codex one is.
+        form = "- Each finding starts its own line in exactly this form: - **P1** <title> (`<path>:<line>`)\n"
+        mark = "above the VERDICT line is exactly <!-- codex-review:tracked p1=<n> -->, with <n> the number\n"
+        for name, v in (("a full", None), ("a scoped", json.dumps({"head": H1, "round": 1, "findings": [one.rstrip()]}))):
+            rc, o, out, p, diff, nonce = fetch_run(v)
+            check(rc == 0 and p.count(form) == 1 and p.count(mark) == 1 and p.index(mark) < p.index("The LAST line inside the marks"),
+                  f"K11 {name} round's prompt gives the finding form and the tracked line of an approval ({rc} {o[-200:]})")
+        shape = re.search(r"exactly this form: (.*)\n", form).group(1)
+        said = shape.replace("<title>", "The key leaks").replace("<path>:<line>", "a/b.go:12")
+        check(factory_blocking(said) == ["P1"] and re.search(r"([\w./-]+):(\d+)", said).groups() == ("a/b.go", "12"),
+              f"K12 ... the factory's parser reads that form as one P1 with its place ({said!r})")
+        line = re.search(r"exactly (<!--.*?-->)", mark).group(1)
+        codex_line = once(r'(<!-- codex-review:tracked p1=)\\\(\$p1\) -->', src, "code-review.yml's tracked line")
+        check(line == codex_line + "<n> -->" and re.search(r"<!--\s*codex-review:tracked\s+p1=(\d+)(?=[\s>-])[^>]*-->", line.replace("<n>", "2")).group(1) == "2",
+              f"K13 ... and the line is the one code-review.yml writes, which the factory reads ({line!r})")
 
         # ---- S -------------------------------------------------------------------
         suites = once(r"\n      local suites='([^']*)'\n", src, "cr_split's template suites")
@@ -475,7 +492,7 @@ unavailable() {{ echo "UNAVAILABLE: $1"; exit 7; }}
             return subprocess.run(["jq", "-n", "--arg", "re", suites, "--arg", "f", path, "$f | test($re)"], capture_output=True, text=True).stdout.strip()
         check(suite("software/templates/github-actions/testdata/code-review-v5220-tests.py") == "true"
               and suite(".github/workflows/testdata/code-review-v5220-tests.py") == "true", "S1 this suite is a template suite, so not code")
-        check(suite("testdata/code-review-v5221-tests.py") == "false", "S2 a suite name the template does not ship is still code")
+        check(suite("testdata/code-review-v5999-tests.py") == "false", "S2 a suite name the template does not ship is still code")
 
         # ---- W -------------------------------------------------------------------
         check(re.match(r"# code-review-template: " + V + " ", src) is not None, "W1 code-review.yml is v5.22.0 or later")
@@ -496,7 +513,7 @@ unavailable() {{ echo "UNAVAILABLE: $1"; exit 7; }}
             t = rd.read_text()
             check(re.search(r"\| `code-review\.yml` \| " + V + r" \|", t) is not None and re.search(r"\| `code-review-claude\.yml` \| " + CV + r" \|", t) is not None
                   and "testdata/code-review-v5220-tests.py" in t, "W6 the README rows are v5.22.0 and v1.3.7 or later and name this suite")
-        # Docs Gate is the handbook's; a repository's copy (.github/workflows/testdata/) has none.
+        # Docs Gate is the template repository's; a project's copy (.github/workflows/testdata/) has none.
         handbook = len(HERE.parents) > 3 and HERE.parent.name == "github-actions" and HERE.parents[1].name == "templates"
         docs = HERE.parents[3] / ".github" / "workflows" / "docs-ci.yml" if handbook else None
         if docs is not None and docs.is_file():

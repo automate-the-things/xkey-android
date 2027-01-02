@@ -160,11 +160,19 @@ class RequestHandlerPinAndDataFamilyTest {
                 for (fingerprint in createdContactFingerprints) {
                     runCatching { db.contactDao().deleteByFingerprint(fingerprint) }
                 }
-
-                runCatching { ownPivSlot.remove(db.pivSlotDao()) }
             }
-            pairedDevices.removeDevice(peerKeyHex)
-            preferences.close()
+            // JUnit reports what fails here for the class, beside the failures of its tests.
+            val pivSlotLeft = runCatching {
+                runBlocking { ownPivSlot.remove(XKeyDatabase.getInstance(context).pivSlotDao()) }
+            }.exceptionOrNull()
+            try {
+                pairedDevices.removeDevice(peerKeyHex)
+                preferences.close()
+            } catch (e: Throwable) {
+                pivSlotLeft?.let(e::addSuppressed)
+                throw e
+            }
+            pivSlotLeft?.let { throw it }
         }
     }
 

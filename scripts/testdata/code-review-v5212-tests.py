@@ -39,6 +39,9 @@ import sys
 import tempfile
 import time
 
+# v5.24.1: a P1 blocks only when the set names it; this suite tests that set.
+os.environ["REVIEW_BLOCKING"] = "P0 P1"
+
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOW = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else HERE.parent / "code-review.yml"
 FAILS = []
@@ -169,7 +172,7 @@ def main():
             (work / "job-start").write_text(str(int(time.time()) - JOB_BUDGET + left + RESERVE))
             harness = f"""set -euo pipefail
 WORK=$1; OUT=$2; CODEX_JOB_HOME=$3; CODEX_MASTER=$4
-JOB_BUDGET={JOB_BUDGET}; limit={limit}; mark=m4rk; MODEL=gpt-test; EFFORT=high; REVIEW_SCHEMA=/dev/null
+JOB_BUDGET={JOB_BUDGET}; limit={limit}; mark=m4rk; base=b4se; scoped=''; EVENT_SHA=h3ad; MODEL=gpt-test; EFFORT=high; REVIEW_SCHEMA=/dev/null
 FORGE=github; GITHUB_RUN_ID=77; GITHUB_RUN_ATTEMPT=1; GITHUB_REPOSITORY=o/r; TIER=default
 files=$'{files.replace(chr(10), "\\n")}'
 runner_dirs=("$5")
@@ -354,7 +357,7 @@ echo "EVENT=$event"
             t = rd.read_text()
             check(re.search(r"\| `code-review\.yml` \| " + V + r" \|", t) is not None and "testdata/code-review-v5212-tests.py" in t,
                   "W4 the README row is v5.21.2 or later and names this suite")
-        # Docs Gate is the handbook's; a repository's copy (.github/workflows/testdata/) has none.
+        # Docs Gate is the template repository's; a project's copy (.github/workflows/testdata/) has none.
         handbook = len(HERE.parents) > 3 and HERE.parent.name == "github-actions" and HERE.parents[1].name == "templates"
         docs = HERE.parents[3] / ".github" / "workflows" / "docs-ci.yml" if handbook else None
         if docs is not None and docs.is_file():

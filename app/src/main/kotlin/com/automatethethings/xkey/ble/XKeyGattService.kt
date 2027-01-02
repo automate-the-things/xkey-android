@@ -27,6 +27,10 @@ import com.automatethethings.xkey.ble.fido.Ctap2Authenticator
 import com.automatethethings.xkey.ble.fido.FidoGattServer
 import com.automatethethings.xkey.ble.fido.FilePendingKeyDeletions
 import com.automatethethings.xkey.credential.PasskeySignCounter
+import com.automatethethings.xkey.enterprise.DesktopPushPolicySource
+import com.automatethethings.xkey.enterprise.EnterprisePolicyGate
+import com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder
+import com.automatethethings.xkey.enterprise.enterprisePolicyFlow
 import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.MalformedResultException
 import com.automatethethings.xkey.protocol.RequestHandler
@@ -229,9 +233,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
         enrolledDevices = { enrolledDeviceRepository ?: EnrolledDeviceRepository(this) },
         serverConfigured = { trustedComputingSettingsRepository.getSettings().xkmsServerConfigured },
         allowedPcrBanks = {
-            com.automatethethings.xkey.enterprise.EnterprisePolicyGate(
-                com.automatethethings.xkey.enterprise.enterprisePolicyFlow(applicationContext)
-            ).allowedPcrBanks()
+            EnterprisePolicyGate(enterprisePolicyFlow(applicationContext)).allowedPcrBanks()
         }
     )
 
@@ -483,9 +485,7 @@ class XKeyGattService : Service(), PairingConfirmationCallback {
                 )::requiresApprovedAlgorithms
             ),
             pivKeyManager = PivKeyManager(XKeyDatabase.getInstance(this).pivSlotDao()),
-            desktopPushPolicySource = com.automatethethings.xkey.enterprise.DesktopPushPolicySource(
-                com.automatethethings.xkey.enterprise.EnterprisePolicyStoreHolder.get(this)
-            ),
+            desktopPushPolicySource = DesktopPushPolicySource(EnterprisePolicyStoreHolder.get(this)),
             trustedComputingSettings = { trustedComputingSettingsRepository.getSettings() }
         )
 

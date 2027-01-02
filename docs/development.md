@@ -284,3 +284,10 @@ still passes without it.
 | Lint report | `app/build/reports/lint-results-debug.html` |
 | Coverage report | `app/build/reports/jacoco/coverageReport/html/index.html` |
 | SBOM | `app/build/reports/sbom/xkey-release.cdx.json` |
+| Third-party notices | `app/src/main/res/raw/third_party_notices.md`; `make notices` writes the file, commit it |
+
+After a change of a library or its version, run `make notices` and commit the
+file. `make licence-check` fails and names each part that has no entry in it, and
+each licence text that belongs to another licence, is cut short or is not closed.
+[`scripts/licence-texts`](../scripts/licence-texts/README.md) says how to add a
+licence text, or the notice of a work that a library carries.

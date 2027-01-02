@@ -30,6 +30,7 @@ import com.automatethethings.xkey.ca.IssuedCertificate
 import com.automatethethings.xkey.ca.TcgDeviceIdentityName
 import com.automatethethings.xkey.ca.TcgIdentityPair
 import com.automatethethings.xkey.crypto.SoftwareTpm
+import com.automatethethings.xkey.crypto.TpmAlg
 import com.automatethethings.xkey.crypto.TpmPublicArea
 import com.automatethethings.xkey.crypto.TpmTestStructures
 import com.automatethethings.xkey.enterprise.EffectivePolicy
@@ -111,6 +112,7 @@ import java.security.Security
 import java.security.Signature
 import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
+import java.security.interfaces.RSAPublicKey
 import java.time.Duration
 import java.util.Date
 
@@ -243,7 +245,8 @@ class TcgEnrollmentCeremonyTest {
         enrolled: EnrolledDeviceRepository = enrolledRepo,
         trusted: X509Certificate = vendorCa(tpm),
         issuer: AndroidCA = ca,
-        policy: EffectivePolicy = EffectivePolicy.None
+        // The policy in force, read each time the ceremony asks for the allowed banks.
+        policy: () -> EffectivePolicy = { EffectivePolicy.None }
     ) = TcgEnrollmentCeremony(
         requester = { method, params ->
             methods += method
@@ -274,7 +277,7 @@ class TcgEnrollmentCeremonyTest {
         isCurrent = isCurrent,
         xkmsServerConfigured = xkmsServerConfigured,
         daysToIssueFor = daysToIssueFor,
-        allowedPcrBanks = { EnterprisePolicyGate.allowedPcrBanks(policy) },
+        allowedPcrBanks = { EnterprisePolicyGate.allowedPcrBanks(policy()) },
         onboardingRequired = onboardingRequired
     )
 
@@ -887,7 +890,7 @@ class TcgEnrollmentCeremonyTest {
         val enrolled = slot<EnrolledDevice>()
         every { enrolledRepo.enroll(capture(enrolled)) } just Runs
 
-        runBlocking { ceremony(tpm, policy = policy).run(DEVICE_KEY, DEVICE_NAME) }
+        runBlocking { ceremony(tpm, policy = { policy }).run(DEVICE_KEY, DEVICE_NAME) }
 
         assertEquals(
             listOf(
@@ -1229,18 +1232,18 @@ class TcgEnrollmentCeremonyTest {
         storeParams = null
     }
 
-    /** A desktop that quotes [bank] is refused under [policy] with [detail], stored, before it is asked for a quote. */
+    /** A desktop that quotes [bank] is refused under [policy] with [detail], stored, before its TPM is asked anything. */
     private fun assertBankRefused(bank: String, policy: EffectivePolicy, detail: String) {
         forgetEarlierCeremonies()
 
         val refusal = assertRefusedWith(
-            EnrolledDesktop.tpmQuoting(bank), EnrollmentRefusal.QuoteInvalid::class.java, policy = policy
+            EnrolledDesktop.tpmQuoting(bank), EnrollmentRefusal.QuoteInvalid::class.java, policy = { policy }
         )
 
         assertEquals("$bank under $policy", detail, refusal.detail)
         assertEquals(
-            "$bank under $policy: no quote is asked for",
-            listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID, MethodNames.REMOTE_ACTIVATE_CREDENTIAL),
+            "$bank under $policy: neither the activation nor a quote is asked for",
+            listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID),
             methods
         )
         verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.refusal == refusal }) }
@@ -1292,6 +1295,95 @@ class TcgEnrollmentCeremonyTest {
                 "quote bank $bank is not allowed: the policy cannot be read, so no bank is"
             )
         }
+    }
+
+    @Test
+    fun `a desktop whose attestation key has no PCR bank is refused before a challenge`() {
+        val tpm = SoftwareTpm()
+        // The package is sound and signed; only the IAK names itself with SM3-256.
+        val iakArea = TpmTestStructures.rsaPublicArea(
+            tpm.iakKeys.public as RSAPublicKey,
+            TpmTestStructures.IAK_ATTRIBUTES,
+            nameAlg = 0x0012,
+            scheme = TpmAlg.RSAPSS
+        )
+        val (certifyInfo, certifySig) = tpm.certify()
+        val contents = TpmTestStructures.csrContents(
+            ekCert = tpm.ekCertificate.encoded,
+            attestPub = iakArea,
+            signingPub = tpm.idevidPublicArea,
+            sgnCertifyInfo = certifyInfo,
+            sgnCertifyInfoSig = certifySig
+        )
+        val selfSignature = Signature.getInstance("SHA256withRSA").apply {
+            initSign(tpm.idevidKeys.private)
+            update(contents)
+        }.sign()
+        val noBank = tpm.enrollmentPackage().copy(
+            csr = TpmTestStructures.packCsr(contents, selfSignature),
+            iakPublicKey = iakArea
+        ).toJson()
+
+        val refusal = assertRefusedWith(
+            tpm,
+            EnrollmentRefusal.MalformedPackage::class.java,
+            reply = mapOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID to noBank.toString())
+        )
+
+        assertEquals("IAK names itself with hash 0x0012, which has no PCR bank", refusal.detail)
+        assertEquals(
+            "neither the activation nor a quote is asked for",
+            listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID),
+            methods
+        )
+    }
+
+    @Test
+    fun `a policy that stops allowing the bank after the activation is refused before the quote`() {
+        val refusal = assertRefusedWith(
+            SoftwareTpm(),
+            EnrollmentRefusal.QuoteInvalid::class.java,
+            policy = {
+                if (MethodNames.REMOTE_ACTIVATE_CREDENTIAL in methods) allowing("sha384") else allowing("sha256")
+            }
+        )
+
+        assertEquals("quote bank sha256 is not allowed by the policy (allowed: sha384)", refusal.detail)
+        assertEquals(
+            "the activation is asked for, and no quote",
+            listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID, MethodNames.REMOTE_ACTIVATE_CREDENTIAL),
+            methods
+        )
+    }
+
+    @Test
+    fun `an untrusted endorsement is the refusal also when the bank is not allowed`() {
+        val tpm = EnrolledDesktop.tpmQuoting("sha1")
+
+        assertRefusedWith(
+            tpm,
+            EnrollmentRefusal.UntrustedEndorsement::class.java,
+            trusted = vendorCa(tpm, TpmTestStructures.generateRsaKeyPair())
+        )
+    }
+
+    @Test
+    fun `a bank that is not allowed is the refusal also when the trusted endorsement key is too small`() {
+        // The verifier trusts this key's certificate; only its size is outside the EK templates.
+        val refusal = assertRefusedWith(
+            SoftwareTpm(ekRsaBits = 1024),
+            EnrollmentRefusal.QuoteInvalid::class.java,
+            policy = { allowing("sha384") }
+        )
+
+        assertEquals("quote bank sha256 is not allowed by the policy (allowed: sha384)", refusal.detail)
+        assertEquals(
+            "neither the activation nor a quote is asked for",
+            listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID),
+            methods
+        )
+        verify(exactly = 1) { enrolledRepo.recordRefusal(any()) }
+        verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.refusal == refusal }) }
     }
 
     @Test
@@ -1847,7 +1939,7 @@ class TcgEnrollmentCeremonyTest {
         // Certificates issued before the refusal: only a step 7 refusal has any.
         issuedBeforeRefusal: Int = 0,
         trusted: X509Certificate = vendorCa(tpm),
-        policy: EffectivePolicy = EffectivePolicy.None
+        policy: () -> EffectivePolicy = { EffectivePolicy.None }
     ): EnrollmentRefusal {
         val refusal = try {
             runBlocking {

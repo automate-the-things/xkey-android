@@ -243,8 +243,8 @@ jobs:
           source=$(mktemp -d "$RUNNER_TEMP/sbom-source.XXXXXX")
           git archive HEAD | tar -xf - -C "$source"
           if ! (cd "$source" && "$GITHUB_WORKSPACE/scripts/in-toolchain-image.sh" "$image" \
-            "make sbom GRADLE_OFFLINE= SBOM_VERSION_NAME=$name SBOM_VERSION_CODE=$code"); then
-            echo "Could not make the SBOM of $TAG; nothing is published" >&2
+            "make licence-check GRADLE_OFFLINE= SBOM_VERSION_NAME=$name SBOM_VERSION_CODE=$code"); then
+            echo "Could not make the SBOM of $TAG, or a licence or notice is missing; nothing is published" >&2
             exit 1
           fi
           sbom=$source/$IN_IMAGE_COPY_OUT
@@ -261,9 +261,16 @@ jobs:
             echo "The SBOM names version $named, not $name from $TAG; nothing is published" >&2
             exit 1
           fi
+          # The file licence-check has compared with the SBOM and the app shows.
+          notices=$source/app/src/main/res/raw/third_party_notices.md
+          if [[ -L "$notices" || ! -f "$notices" ]]; then
+            echo "The third-party notices of $TAG are not a regular file; nothing is published" >&2
+            exit 1
+          fi
           install -m 0644 "$sbom" "$RUNNER_TEMP/release/xkey-android-$TAG.cdx.json"
+          install -m 0644 "$notices" "$RUNNER_TEMP/release/third-party-notices-$TAG.md"
           cd "$RUNNER_TEMP/release"
-          sha256sum "xkey-android-$TAG.cdx.json" >> SHA256SUMS
+          sha256sum "xkey-android-$TAG.cdx.json" "third-party-notices-$TAG.md" >> SHA256SUMS
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -310,6 +317,8 @@ jobs:
           aab_sha=${aab_sha%% *}
           sbom_sha=$(sha256sum "xkey-android-$TAG.cdx.json")
           sbom_sha=${sbom_sha%% *}
+          notices_sha=$(sha256sum "third-party-notices-$TAG.md")
+          notices_sha=${notices_sha%% *}
           target=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha)
           if [[ "$target" != "$GITHUB_SHA" ]]; then
             echo "Release tag $TAG resolves to $target, expected $GITHUB_SHA" >&2
@@ -320,11 +329,12 @@ jobs:
           APK SHA-256: $apk_sha
           AAB SHA-256: $aab_sha
           SBOM SHA-256: $sbom_sha
+          Third-party notices SHA-256: $notices_sha
           Signer certificate SHA-256: $signer"
           # A re-run finds what an earlier run left: a complete release stays
           # as it is; a draft, or one that lacks an asset, gets every file of
-          # this build (the APK, the App Bundle, the SBOM and their checksums
-          # must match) and is published.
+          # this build (the APK, the App Bundle, the SBOM, the notices and
+          # their checksums must match) and is published.
           releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
             --jq '.[] | "\(.tag_name) \(.id) \(.draft)"')
           ids=() draft=""
@@ -371,6 +381,6 @@ jobs:
             exit 0
           fi
           gh release create "$TAG" "xkey-android-$TAG.apk" "xkey-android-$TAG.aab" "xkey-android-$TAG.cdx.json" \
-            SHA256SUMS signer-cert-sha256.txt \
+            "third-party-notices-$TAG.md" SHA256SUMS signer-cert-sha256.txt \
             --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease \
             --title "$TAG" --notes "$notes"

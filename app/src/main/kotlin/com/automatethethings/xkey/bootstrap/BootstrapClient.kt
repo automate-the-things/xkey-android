@@ -15,6 +15,7 @@
  */
 package com.automatethethings.xkey.bootstrap
 
+import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.bootstrap.TlsPolicy.narrowedToTls13
 import com.automatethethings.xkey.bootstrap.TlsPolicy.tls13Only
@@ -26,6 +27,7 @@ import com.automatethethings.xkey.truststore.parsePemCertificates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -74,25 +76,29 @@ import javax.net.ssl.X509TrustManager
  *         serverStaticKey = "0102030405..." // 64 hex chars
  *     )
  * )
- * val client = BootstrapClient(settings)
+ * val client = BootstrapClient(settings, context)
  * val result = client.fetchCABundle()
  * println("Fetched ${result.certificates.size} certificates via ${result.method}")
  * ```
  *
  * @property settings The bootstrap configuration.
- * @param httpClient Optional custom OkHttpClient instance. Its TLS connections are
+ * @param httpClient The client for the HTTPS connections. Its TLS connections are
  *   restricted to TLS 1.3 ([TlsPolicy]); the rest of it is used as supplied.
- * @param encryptedDns Optional lookup that every method then uses for every name,
- *   in place of [httpClient]'s own and of the DNS server in the DANE settings. All
- *   lookups of one method share the method's time limit. A lookup that fails ends
- *   the whole download: the name is not looked up in another way, and
- *   [fetchCABundle] tries no other method.
+ * @param lookup Every method uses it for every name, in place of [httpClient]'s own.
+ *   All lookups of one method share the method's time limit. A lookup that fails
+ *   ends the whole download: the name is not looked up in another way, and
+ *   [fetchCABundle] tries no other method. DANE runs with the lookup over TLS only.
+ *   Without a lookup the names are looked up by [httpClient], and DANE does not run.
  */
-class BootstrapClient(
+class BootstrapClient internal constructor(
     private val settings: BootstrapSettingsData,
-    httpClient: OkHttpClient = defaultHttpClient(settings.timeoutSeconds),
-    private val encryptedDns: EncryptedDns? = null
+    httpClient: OkHttpClient,
+    private val lookup: NameLookup? = null
 ) {
+    /** A client that looks names up as [settings] say; [context] tells the phone's Private DNS server. */
+    constructor(settings: BootstrapSettingsData, context: Context) :
+        this(settings, defaultHttpClient(settings.timeoutSeconds), NameLookup.of(settings, context))
+
     /**
      * Narrowed here, so that no path can use the client as it was supplied. The
      * DANE and SPKI clients are built from it and inherit its connection specs.
@@ -100,10 +106,10 @@ class BootstrapClient(
     private val httpClient: OkHttpClient = httpClient.narrowedToTls13()
 
     /** What one method uses to reach the network, until [deadline]. */
-    private class Run(val httpClient: OkHttpClient, val dns: EncryptedDns?, val deadline: Deadline)
+    private class Run(val httpClient: OkHttpClient, val dns: Dns?, val deadline: Deadline)
 
     private fun startRun(limitMs: Long): Run {
-        val dns = encryptedDns?.forOneRun(limitMs)
+        val dns = lookup?.forOneRun(limitMs)
         return Run(httpClient.lookingUpThrough(dns), dns, Deadline.after(limitMs))
     }
 
@@ -125,7 +131,7 @@ class BootstrapClient(
          */
         internal const val MAX_BUNDLE_CERTIFICATES = 64
 
-        /** The client used when none is injected: TLS 1.3 only ([TlsPolicy]). */
+        /** The client the app uses: TLS 1.3 only ([TlsPolicy]). */
         internal fun defaultHttpClient(timeoutSeconds: Int): OkHttpClient {
             return OkHttpClient.Builder()
                 .tls13Only()
@@ -160,7 +166,7 @@ class BootstrapClient(
      * and returns the first successful result. If all methods fail, throws
      * [BootstrapFailedException] containing errors from all attempts.
      *
-     * A failed lookup of the [EncryptedDns], also of a name that does not exist,
+     * A failed lookup of the [NameLookup], also of a name that does not exist,
      * ends the download with a [BootstrapFailedException] of the attempts so far:
      * another method would ask again, or go on without the answer. If methods
      * were left over, the exception says so and not that all methods failed.
@@ -186,7 +192,7 @@ class BootstrapClient(
             } catch (e: Exception) {
                 Log.w(TAG, "Bootstrap method $method failed: ${e.message}")
                 attempts.add(MethodAttemptError(method, e))
-                if (encryptedDns != null && TlsPolicy.isLookupFailure(e)) {
+                if (lookup != null && TlsPolicy.isLookupFailure(e)) {
                     throw BootstrapFailedException(
                         attempts,
                         lookupEndedDownload = attempts.size < enabledMethods.size
@@ -204,6 +210,7 @@ class BootstrapClient(
      * @param method The bootstrap method to use.
      * @return The CA bundle result.
      * @throws BootstrapException If the fetch fails.
+     * @throws NameLookupException If the stored DNS servers cannot be read.
      */
     suspend fun fetchWithMethod(method: BootstrapMethod): CABundleResult = withContext(Dispatchers.IO) {
         val timeoutMillis = settings.timeoutSeconds * 1000L
@@ -222,12 +229,14 @@ class BootstrapClient(
     /**
      * Fetch CA bundle using DANE/TLSA verification (RFC 6698/7671).
      *
-     * Resolves TLSA records for `_<port>._tcp.<host>` against the configured
-     * DNS server (optionally over DNS-over-TLS, optionally requiring the
-     * DNSSEC AD flag), or through the [EncryptedDns] if there is one (also
-     * optionally requiring that flag), and fetches the bundle over TLS whose
-     * sole certificate verification is DANE validation of the presented chain — the same
-     * custom-verifier pattern and policy as go-xkms/go-truststrap
+     * Resolves TLSA records for `_<port>._tcp.<host>` through the lookup over
+     * TLS (optionally requiring the DNSSEC AD flag), which also gives the
+     * address of the host, and fetches the bundle over TLS whose sole
+     * certificate verification is DANE validation of the presented chain.
+     * Records that came in clear text could be anybody's, and the phone's
+     * resolver gives none, so without the lookup over TLS nothing is asked and
+     * no connection is made. The verification is the same custom-verifier
+     * pattern and policy as go-xkms/go-truststrap
      * (`NewVerifiedTLSConfigFromRecords`): DANE-EE (usage 3) matches the leaf
      * with no name check; DANE-TA (usage 2) requires the anchor in the chain,
      * PKIX validation, and a hostname check.
@@ -247,17 +256,12 @@ class BootstrapClient(
         val host = parsedUrl.host
         val port = if (parsedUrl.port > 0) parsedUrl.port else 443
 
+        val dns = run.dns as? EncryptedDns ?: throw DANEException(
+            "DANE needs DNS over TLS, which the setting \"Name lookup\" does not use now"
+        )
+
         val records = try {
-            val resolver = if (run.dns != null) {
-                DnsTlsaResolver(run.dns, config.requireDnssec)
-            } else {
-                DnsTlsaResolver(
-                    dnsServer = config.dnsServer,
-                    dnsOverTls = config.dnsOverTls,
-                    requireDnssec = config.requireDnssec
-                )
-            }
-            resolver.lookupTlsa(host, port)
+            DnsTlsaResolver(dns, config.requireDnssec).lookupTlsa(host, port)
         } catch (e: Exception) {
             throw DANEException(
                 TlsPolicy.failureMessage("TLSA lookup failed for $host:$port", e, server = "the DNS server"),

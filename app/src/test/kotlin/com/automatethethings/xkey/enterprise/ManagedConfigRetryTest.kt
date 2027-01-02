@@ -124,6 +124,7 @@ class ManagedConfigRetryTest {
             ),
             handedAgain.toSet(),
         )
+        assertTrue("a retired key does not come back", RefusalReason.RETIRED_KEY !in handedAgain)
     }
 
     @Test

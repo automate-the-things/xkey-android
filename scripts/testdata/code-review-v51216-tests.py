@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v51216-tests.py -- the regression tests for code-review.yml
-v5.12.16 (Tenant Agent order 14:05Z 11-27, trusted-firmware #1113): the
+v5.12.16 (trusted-firmware #1113): the
 step `Re-arm auto-merge on the approved head` never arms, and never
-squash-merges on a clean status, a PR carrying a hold label. v5.14.4
-(owner decision 12-01): `needs-owner` is the only one; `do-not-finish` and
+squash-merges on a clean status, a PR carrying a hold label. v5.14.4: `needs-owner` is the only one; `do-not-finish` and
 `needs-coordinator` are armed like any other label.
 
 The step's run block is read out of the workflow and run under bash and jq
@@ -99,7 +98,7 @@ def run(labels, arm=None):
         return p.returncode, p.stdout + p.stderr, (d / "log").read_text().splitlines()
 
 
-# v5.14.4 (owner decision 12-01): needs-owner is the only hold.
+# v5.14.4: needs-owner is the only hold.
 for hold in ("needs-owner",):
     rc, out, log = run(["code-review", "task:ready", hold])
     check(rc == 0 and log == ["GET https://api.github.com/repos/o/r/pulls/7"] and f"carries {hold}" in out

@@ -17,6 +17,7 @@ package com.automatethethings.xkey.ui
 
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
+import com.automatethethings.xkey.settings.NameLookupChoice
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -36,8 +37,6 @@ class BootstrapDialogSettingsTest {
         perMethodTimeoutSeconds = 30,
         daneEnabled = false,
         daneServerUrl = "https://stored.example.net",
-        daneDnsServer = "192.0.2.53:853",
-        daneDnsOverTls = true,
         daneRequireDnssec = false,
         noiseEnabled = true,
         noiseServerAddr = "stored.example.net:8445",
@@ -46,7 +45,9 @@ class BootstrapDialogSettingsTest {
         spkiServerUrl = "https://stored.example.net",
         spkiPinSha256 = "d".repeat(64),
         directEnabled = true,
-        directServerUrl = "https://stored.example.net"
+        directServerUrl = "https://stored.example.net",
+        nameLookup = NameLookupChoice.PLAIN,
+        dnsServers = listOf("192.0.2.53:853")
     )
 
     private fun settings(
@@ -60,9 +61,9 @@ class BootstrapDialogSettingsTest {
     }
 
     @Test
-    fun `the stored DNS server, DNS over TLS and timeout are used`() = forEachMethod { method, settings ->
-        assertEquals("$method", "192.0.2.53:853", settings.daneDnsServer)
-        assertEquals("$method", true, settings.daneDnsOverTls)
+    fun `the stored name lookup, DNS servers and timeout are used`() = forEachMethod { method, settings ->
+        assertEquals("$method", NameLookupChoice.PLAIN, settings.nameLookup)
+        assertEquals("$method", listOf("192.0.2.53:853"), settings.dnsServers)
         assertEquals("$method", 30, settings.timeoutSeconds)
     }
 

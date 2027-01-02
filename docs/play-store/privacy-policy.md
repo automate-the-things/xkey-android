@@ -88,12 +88,13 @@ phone by Android.
 - **Servers you choose.** If you fetch CA certificates, the app downloads them
   from the server you enter, over HTTPS or an encrypted Noise connection. The
   server sees your IP address.
-- **DNS.** When the app checks that server with DANE, which is the default, it
-  looks up the server's name in DNS. By default the lookup goes unencrypted to
-  Google Public DNS, which sees the name and your phone's IP address. For
-  downloads started in Settings you can choose another DNS server or DNS over
-  TLS. Downloads started on the Trust Store screen with DANE always use Google
-  Public DNS.
+- **DNS.** To find that server, the app looks up its name in DNS. By default the
+  lookup is encrypted. It goes to the server that Private DNS names on your
+  phone or, if none is named there, to Google Public DNS. The DNS server sees
+  the name and your phone's IP address. In Settings you can choose another DNS
+  server, plain DNS, which is not encrypted and shows the name to the network,
+  or your phone's own resolver, which encrypts only where Private DNS does. If
+  your network uses a proxy, the proxy learns the name of the server too.
 
 We do not sell data, show ads, or use analytics or crash-reporting services
 of our own.

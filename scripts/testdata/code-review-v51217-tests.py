@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v51217-tests.py -- the regression tests for code-review.yml
-v5.12.17 (owner ruling via the Tenant Agent 14:38Z 11-29, "we should allow
+v5.12.17 ("we should allow
 code reviews for fix branches"): a head in this repository on `fix/<slug>`
 or a main-fix branch (`revert/<sha12>`) is in review scope like a row
 branch; a fork head is not; nothing else in the scope changes.
@@ -114,7 +114,7 @@ def main():
     # (code-review-v51214-tests.py review_runs).
     runs = lambda ctx: h["review_runs"](src, ctx)
     check(runs(context("synchronize", ready, "true", "true")), "J1 a labelled code PR on a fix branch (row=true) runs the review")
-    # v5.21.0 (Tenant): on GitHub no label and no row or fix branch is needed for a code head's round.
+    # v5.21.0: on GitHub no label and no row or fix branch is needed for a code head's round.
     check(runs(context("synchronize", (), "true", "true")), "J2 without code-review and task:ready it does too (v5.21.0)")
     fork_ctx = context("synchronize", ready, "true", "true")
     fork_ctx["github"]["event"]["pull_request"]["head"]["repo"]["full_name"] = "x/r"

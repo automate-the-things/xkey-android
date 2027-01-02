@@ -28,7 +28,8 @@ class PolicyEnvelopeVerifierTest {
         offeredKey: ByteArray? = null,
         storedSerial: Long? = null,
         at: Instant = now,
-    ): VerifyResult = PolicyEnvelopeVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, at)
+        retired: Set<String> = emptySet(),
+    ): VerifyResult = PolicyEnvelopeVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, at, retired)
 
     private fun refusal(result: VerifyResult): RefusalReason? = (result as? VerifyResult.Refused)?.reason
 
@@ -237,6 +238,82 @@ class PolicyEnvelopeVerifierTest {
 
         assertEquals(newPin, result.key)
         assertEquals(RefusalReason.WRONG_KEY, refusal(verify(sign(payload(4), soKey), pin = newPin, storedSerial = 3)))
+    }
+
+    @Test
+    fun `a managed key the phone has rotated away from is refused as retired`() {
+        val newPin = PinnedKey(spki(nextKey))
+        fun back(bytes: ByteArray) = verify(
+            bytes,
+            pin = newPin,
+            managedPin = pinOf(soKey),
+            offeredKey = spki(soKey),
+            storedSerial = 2,
+            retired = setOf(soPin.keyId),
+        )
+        val refused = VerifyResult.Refused(RefusalReason.RETIRED_KEY, serial = null, keyId = soPin.keyId)
+
+        assertEquals(refused, back(sign(payload(3), soKey)))
+        // The key is judged before the signature: a bad one changes nothing.
+        assertEquals(refused, back(PolicyTestSigner.tampered(payload(3), signedPayload = payload(4), signer = soKey)))
+    }
+
+    @Test
+    fun `a managed pin that names a retired key without bringing it is a pin mismatch`() {
+        val result = verify(
+            sign(payload(3), soKey),
+            pin = PinnedKey(spki(nextKey)),
+            managedPin = pinOf(soKey),
+            retired = setOf(soPin.keyId),
+        )
+
+        assertEquals(VerifyResult.Refused(RefusalReason.PIN_MISMATCH), result)
+    }
+
+    @Test
+    fun `a managed configuration that names a new key replaces the key after a rotation`() {
+        val result = accepted(
+            verify(
+                sign(payload(3), otherKey),
+                pin = PinnedKey(spki(nextKey)),
+                managedPin = pinOf(otherKey),
+                offeredKey = spki(otherKey),
+                storedSerial = 2,
+                retired = setOf(soPin.keyId),
+            )
+        )
+
+        assertEquals(PinnedKey(spki(otherKey)), result.key)
+        assertEquals(PinnedKey(spki(nextKey)), result.replacedPin)
+        assertNull(result.rotatedTo)
+    }
+
+    @Test
+    fun `a rotation that names a retired key is refused`() {
+        val retired = PinnedKey(spki(otherKey)).keyId
+        val rotation = payload(2, next = spki(otherKey))
+
+        assertEquals(
+            VerifyResult.Refused(RefusalReason.RETIRED_KEY, serial = 2, keyId = retired),
+            verify(sign(rotation, soKey), retired = setOf(retired)),
+        )
+        // Only after the signature: an unsigned file does not reach the next key.
+        assertEquals(
+            RefusalReason.BAD_SIGNATURE,
+            refusal(verify(PolicyTestSigner.tampered(rotation, payload(2), soKey), retired = setOf(retired))),
+        )
+    }
+
+    @Test
+    fun `a managed replacement whose policy names the replaced key is refused`() {
+        val result = verify(
+            sign(payload(2, next = spki(soKey)), otherKey),
+            managedPin = pinOf(otherKey),
+            offeredKey = spki(otherKey),
+            storedSerial = 1,
+        )
+
+        assertEquals(VerifyResult.Refused(RefusalReason.RETIRED_KEY, serial = 2, keyId = soPin.keyId), result)
     }
 
     @Test

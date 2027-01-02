@@ -59,6 +59,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeFalse
 import org.junit.Assume.assumeTrue
@@ -71,8 +72,8 @@ import java.util.UUID
  * The app seal end to end, on an Android emulator only: the test sets a
  * screen lock PIN in its setup and removes it after, which it never does on
  * a phone (it skips unless the device is an emulator with no screen lock).
- * It fails, before it changes anything, when the app holds a keyring or a sealed
- * record, and it deletes the keyring it makes at its end ([RunAppSeal]). When a
+ * It fails, before it changes anything, when the app holds a keyring, a Keystore key
+ * of one or a sealed record, and it deletes the keyring it makes at its end ([RunAppSeal]). When a
  * keyring is still on disk then, the PIN that opens it stays too, and the test fails
  * and says why.
  *
@@ -95,11 +96,10 @@ class AppSealInstrumentedTest {
         val keyguard = context.getSystemService(KeyguardManager::class.java)
         assumeFalse("a screen lock is already set; it is never replaced", keyguard?.isDeviceSecure == true)
         seal.requireNothingHeld()
-        shell("locksettings set-pin $PIN")
         pinSet = true
-        awaitCondition("the test PIN was not set") { keyguard?.isDeviceSecure == true }
+        setPin()
         XKeyTestRunner.keepAppUnlocked = false
-        // The app started before the test's PIN existed, so it made no keyring.
+        // requireNothingHeld saw no screen lock, so the start of the app made no keyring and makes none now.
         seal.create()
         assertFalse("the app is sealed", AppSeal.isSealed)
     }
@@ -112,7 +112,7 @@ class AppSealInstrumentedTest {
             { scenario?.close() },
             { XKeyTestRunner.keepAppUnlocked = true },
             { AppLock.machine.unlocked() },
-            { if (pinSet) seal.putBack { shell("locksettings clear --old $PIN") } },
+            { if (pinSet) seal.putBack(::clearPin) },
         )
     }
 
@@ -149,6 +149,15 @@ class AppSealInstrumentedTest {
         assertNull("refused after the unseal", call(handler).error)
     }
 
+    /** Without the old PIN locksettings answers on its error output only, and the screen lock stays. */
+    @Test
+    fun theErrorOutputOfAFailedScreenLockCallIsInTheMessage() {
+        val message = assertThrows(AssertionError::class.java) { clearPin("") }.message.orEmpty()
+
+        assertTrue(message, "the device still has a screen lock" in message)
+        assertTrue(message, "Error while executing command: clear" in message)
+    }
+
     /**
      * Picks Seal xKey from the main screen's toolbar: as an action when the
      * toolbar has room for it, else from its overflow menu.
@@ -178,10 +187,6 @@ class AppSealInstrumentedTest {
             }
             resumed
         }
-    }
-
-    private fun shell(command: String) {
-        instrumentation.uiAutomation.executeShellCommand(command).close()
     }
 
     /** How [enterCredential] put the PIN into the credential screen. */
@@ -234,10 +239,43 @@ class AppSealInstrumentedTest {
             return windows.any { it.root?.packageName == SYSTEM_UI }
         }
 
-        /** Runs a shell command and waits for it to finish by reading its output to the end. */
-        private fun shellToEnd(command: String) {
-            val output = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand(command)
-            ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }
+        /** Sets [PIN] as the screen lock and waits until the device has one. */
+        fun setPin() {
+            val answer = shellToEnd("locksettings set-pin $PIN")
+            awaitCondition(describe = { "the test PIN was not set; locksettings said: $answer" }) { hasScreenLock() }
+        }
+
+        /** Takes the screen lock [PIN] away and waits until the device has none. */
+        fun clearPin(): Unit = clearPin(PIN)
+
+        /** Takes the screen lock away with the PIN [old], which it has to be for that. */
+        private fun clearPin(old: String) {
+            val answer = shellToEnd("locksettings clear --old $old")
+            awaitCondition(
+                describe = {
+                    "the device still has a screen lock, so the next seal test cannot run; locksettings said: $answer"
+                }
+            ) { !hasScreenLock() }
+        }
+
+        private fun hasScreenLock(): Boolean {
+            val context = InstrumentationRegistry.getInstrumentation().targetContext
+            return checkNotNull(context.getSystemService(KeyguardManager::class.java)) { "no keyguard" }.isDeviceSecure
+        }
+
+        /**
+         * Runs a shell command and waits for it to finish by reading its output to the end.
+         * Returns the output with the error output in it.
+         *
+         * UiAutomation starts a program without a shell and keeps the error output apart only
+         * from API 34 on. So this starts a shell, which puts both into one stream.
+         */
+        private fun shellToEnd(command: String): String {
+            val (output, input) = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommandRw("sh")
+            ParcelFileDescriptor.AutoCloseOutputStream(input).use {
+                it.write("$command </dev/null 2>&1\n".encodeToByteArray())
+            }
+            return ParcelFileDescriptor.AutoCloseInputStream(output).use { it.readBytes() }.decodeToString().trim()
         }
 
         /**

@@ -18,9 +18,7 @@ package com.automatethethings.xkey.truststore
 import android.util.Log
 import io.mockk.every
 import io.mockk.mockkStatic
-import com.automatethethings.xkey.bootstrap.DnsTlsServer
 import com.automatethethings.xkey.bootstrap.DnsTlsStubServer
-import com.automatethethings.xkey.bootstrap.EncryptedDns
 import com.automatethethings.xkey.bootstrap.EncryptedDnsException
 import com.automatethethings.xkey.bootstrap.TestCertificate
 import com.automatethethings.xkey.bootstrap.TestPki
@@ -383,12 +381,8 @@ class CABundleFetcherTest {
         TestPki.selfSigned("URL import", dnsNames = listOf(TlsBootstrapServer.HOST))
     }
 
-    private fun lookup(server: DnsTlsStubServer, trusted: TestCertificate = dnsIdentity) = EncryptedDns(
-        listOf(DnsTlsServer.parse("127.0.0.1:${server.port}#$DNS_NAME")),
-        { null },
-        20_000,
-        DnsTlsStubServer.trusting(trusted.certificate)
-    )
+    private fun lookup(server: DnsTlsStubServer, trusted: TestCertificate = dnsIdentity) =
+        DnsTlsStubServer.lookupAt(server.port, trusted, DNS_NAME)
 
     /** A client that trusts [caIdentity] and looks names up with [lookup]. */
     private fun client(lookup: (String) -> List<InetAddress>): OkHttpClient {

@@ -170,6 +170,32 @@ class ManagedConfigPolicySourceTest {
     }
 
     @Test
+    fun `the same managed values with a retired key are refused and audited once`() {
+        val clock = Clock.fixed(Instant.parse("2026-06-01T00:00:00Z"), ZoneOffset.UTC)
+        val file = File(temp.newFolder("retired"), EnterprisePolicyStore.FILE_NAME)
+        fun started() = ManagedConfigPolicySource(
+            PolicyIntake.of(EnterprisePolicyStore(file, clock, audit), audit),
+            ManagedConfigPolicySource.prefs(context),
+        )
+        fun text(bytes: ByteArray) = String(bytes, Charsets.UTF_8)
+        val rotation = bundle(text(sign(payload(3, next = spki(p256())), soKey)), pin = pinHex, key = keyB64)
+        val applied = sync(rotation, started())
+        assertTrue("applied: $applied", applied is ApplyResult.Applied)
+
+        // Managed values that still name the old key, with a newer policy it signed.
+        val back = bundle(text(sign(payload(4), soKey)), pin = pinHex, key = keyB64)
+        assertEquals(ApplyResult.Refused(RefusalReason.RETIRED_KEY), sync(back, started()))
+        assertNull(sync(back, started()))
+        assertNull(sync(back, started()))
+
+        assertEquals(
+            listOf(Triple(RefusalReason.RETIRED_KEY, PolicySourceKind.MANAGED_CONFIGURATION, null)),
+            audit.refusals,
+        )
+        assertEquals(listOf<String?>(PinnedKey(spki(soKey)).keyId), audit.keyIds)
+    }
+
+    @Test
     fun `with the real store a managed policy, key and pin apply, and a first import without a key is refused`() {
         val clock = Clock.fixed(Instant.parse("2026-06-01T00:00:00Z"), ZoneOffset.UTC)
         val realAudit = RecordingPolicyAudit()

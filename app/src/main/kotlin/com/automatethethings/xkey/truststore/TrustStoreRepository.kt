@@ -18,6 +18,7 @@ package com.automatethethings.xkey.truststore
 import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.bootstrap.NameLookup
 import com.automatethethings.xkey.util.sha256
 import com.automatethethings.xkey.util.toLowerHex
 import org.json.JSONArray
@@ -102,7 +103,8 @@ public data class ClearResult(
  */
 public class TrustStoreRepository(
     private val context: Context,
-    private val caFetcher: CABundleFetcher = CABundleFetcher(),
+    /** Looks the CA server up as the stored settings say at the time of the download. */
+    private val caFetcher: CABundleFetcher = CABundleFetcher { NameLookup.stored(context) },
     /** Deletes one file; tests inject a deleter that refuses. */
     private val fileDeleter: (File) -> Boolean = { it.delete() },
     /** Writes text to one file; tests inject a writer that fails part-way. */
