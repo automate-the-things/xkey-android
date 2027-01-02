@@ -143,9 +143,9 @@ names the enrollee, so the requests are `remote.*`: the desktop is enrolled.
 | Step | What happens | Request |
 |------|--------------|---------|
 | 1 | Ask for the enrollment package: the TCG-CSR-IDEVID, the IAK and IDevID public areas, and the EK certificate. | `remote.getTCGCSRIDevID` |
-| 2 | Verify the package: the CSR parses and has the two structure versions the phone reads (0x01000100 for the request, 0x00000100 for its content); the IAK and IDevID public areas beside it equal the ones inside it; its self-signature verifies; the EK certificate is present, the copies inside and beside the CSR agree when both are sent, it parses, is in date, and `IDevIDVerifier` returns `Trusted`. Then build the TPM's name from that certificate, which needs its TPM manufacturer, authority key identifier and positive serial number. | none |
+| 2 | Verify the package: the CSR parses and has the two structure versions the phone reads (0x01000100 for the request, 0x00000100 for its content); the IAK and IDevID public areas beside it equal the ones inside it; its self-signature verifies; the EK certificate is present, the copies inside and beside the CSR agree when both are sent, it parses, is in date, and `IDevIDVerifier` returns `Trusted`. Then build the TPM's name from that certificate, which needs its TPM manufacturer, authority key identifier and positive serial number. Last, the PCR bank of the IAK's name algorithm must be allowed (see [The PCR bank of the quote](#the-pcr-bank-of-the-quote)); if it is not, the desktop is refused and its TPM is asked nothing. | none |
 | 3 | Credential activation: a random secret is wrapped to the endorsement key and bound to the IAK's Name with `TpmMakeCredential.make`, under the profile `TpmMakeCredential.ekProfile` takes from the EK certificate's key (RSA 2048 and ECC P-256: SHA-256, AES-128; RSA 3072, RSA 4096 and ECC P-384: SHA-384, AES-256; ECC P-521: SHA-512, AES-256), with RSA-OAEP for an RSA EK and ECDH plus KDFe for an ECC EK; the desktop must return exactly that secret. | `remote.activateCredential` |
-| 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. That bank must be allowed (see [The PCR bank of the quote](#the-pcr-bank-of-the-quote)); if it is not, the desktop is refused and not asked for a quote. The quote must echo the nonce, carry every requested PCR, name the IAK as its signer and verify under the IAK (`TpmQuoteVerifier`; see [The signer's name](#the-signers-name)). | `remote.getAttestationQuote` |
+| 4 | Quote: a fresh 32-byte random nonce, PCRs 0 to 7, in the PCR bank of the IAK's name algorithm. That bank is checked again directly before the request, because the policy can have changed since step 2; if it is no longer allowed, the desktop is refused and not asked for a quote. The quote must echo the nonce, carry every requested PCR, name the IAK as its signer and verify under the IAK (`TpmQuoteVerifier`; see [The signer's name](#the-signers-name)). | `remote.getAttestationQuote` |
 | 5 | The IDevID must be certified by the IAK: the certify structure in the CSR is checked with `TpmCertifyVerifier`. It must name the IAK as its signer, as in step 4, and the IDevID as the certified object. | none |
 | 6 | If no xkms server is configured by now (see [The settings gate](#the-settings-gate)) and the desktop is still paired on its session, issue the LAK certificate for the IAK and the LDevID certificate for the IDevID key, each with its own profile and both with the one name of step 2 and the same number of days (see [The issued certificates](#the-issued-certificates)). | none |
 | 7 | If there is still no xkms server configured, hand both certificates and the CA bundle back. Then, if there is still no xkms server configured and the desktop is still paired, record it with `enroll` (EK fingerprint and certificate, both issued certificates, the IAK's public area, the number of the pairing the ceremony ran in, the quote, its signature and PCR values) and update the paired device with `updateDeviceIDevID`: its LDevID certificate and, in the same write, the check of the quote (see [The recorded check](#the-recorded-check)). | `remote.storeEnrollmentCerts` |
@@ -163,11 +163,22 @@ The enterprise policy can limit the banks with `allowed_pcr_banks` (see
 Without a policy, or without that field, SHA-256, SHA-384 and SHA-512 are
 allowed. SHA-1 never is. A policy that cannot be read allows no bank.
 
-`ble/DesktopQuoteCheck.kt` decides it, for the ceremony and for every later
-check, before the desktop is asked for the quote. It reads the policy at each
-check. A desktop's bank is a property of its IAK, so a desktop that is refused
-has to create an IAK with another name algorithm and enroll again, or the policy
-has to allow its bank.
+One function, `DesktopQuoteCheck.refusalBeforeAsking`, decides it for the
+ceremony and for every later check. It reads the policy each time:
+
+- In the ceremony, after the package is verified and before the credential
+  challenge of step 3 is built. The bank is a property of the IAK, which the
+  package holds, so an activation that could not lead to an enrollment is never
+  asked for.
+- In the ceremony and in every later check, directly before the desktop is
+  asked for the quote. This finds a policy that changed during the activation.
+
+Both places in the ceremony refuse with the same case and text: `QuoteInvalid`
+for a bank that is not allowed, and `MalformedPackage` for an IAK whose name
+algorithm has no PCR bank.
+
+A desktop that is refused has to create an IAK with another name algorithm and
+enroll again, or the policy has to allow its bank.
 
 ### The issued certificates
 
@@ -515,11 +526,11 @@ attested. The labels change nothing that is stored or enforced.
 
 | Case (audit name) | Recorded when |
 |-------------------|---------------|
-| `MalformedPackage` (`malformed-package`) | Step 1 reply does not parse (for example a missing `csr`); the CSR does not parse, or it or its content has another structure version; a public area beside the CSR differs from the one inside it; the CSR self-signature fails; an EK certificate copy does not parse or the two copies disagree; the IAK's name algorithm has no PCR bank. |
+| `MalformedPackage` (`malformed-package`) | Step 1 reply does not parse (for example a missing `csr`); the CSR does not parse, or it or its content has another structure version; a public area beside the CSR differs from the one inside it; the CSR self-signature fails; an EK certificate copy does not parse or the two copies disagree; the IAK's name algorithm has no PCR bank, and no activation was asked for. |
 | `UntrustedEndorsement` (`untrusted-endorsement`) | No EK certificate; it is not currently valid; no `IDevIDVerifier` is configured; the verifier answers self-signed, untrusted, no certificate or error; it is trusted but has no TPM manufacturer of the form `id:` and eight hexadecimal digits, no authority key identifier or no positive serial number. |
 | `ActivationUnsupported` (`activation-unsupported`) | The desktop answers an error, or gives no answer, at step 1, 3, 4 or 7; the step 3 or step 7 reply does not parse; the desktop answers `stored = false` at step 7; the EK's key is outside the EK templates; the challenge cannot be built; with onboarding required, the ceremony fails any other way or cannot run (see Policy). |
 | `ActivationMismatch` (`activation-mismatch`) | The desktop returns a different secret at step 3: it does not hold the endorsement key it presented. |
-| `QuoteInvalid` (`quote-invalid`) | The step 4 reply does not parse; the quote echoes another nonce, carries no PCR values, omits a requested PCR, or fails verification; or the IAK's PCR bank is not allowed, and no quote was asked for. |
+| `QuoteInvalid` (`quote-invalid`) | The step 4 reply does not parse; the quote echoes another nonce, carries no PCR values, omits a requested PCR, or fails verification; or the IAK's PCR bank is not allowed, and no quote was asked for. No activation was asked for either, unless the policy changed after the check in step 2. |
 | `SigningKeyNotCertified` (`signing-key-not-certified`) | Step 5: the IDevID is not certified by the IAK. |
 
 A desktop error answer or a missing reply reaches `ask` as a
@@ -625,9 +636,10 @@ Unit tests (JVM, `app/src/test`), run in CI:
   the desktop was unpaired or paired again, and an enrolled record, a refusal
   or an unpairing that cannot be written. It also covers the TPM's name in both
   certificates, an EK certificate that cannot give one refused before any
-  challenge, and the allowed PCR banks: each bank with no policy, a bank the
-  policy does not list, SHA-1 under every policy and a policy that cannot be
-  read.
+  challenge, and the allowed PCR banks: each bank with no policy; a bank the
+  policy does not list, SHA-1 under every policy, a policy that cannot be read
+  and an IAK with no PCR bank, each refused before the activation; and a policy
+  that changes between the activation and the quote.
 - `policy.PolicyPayloadTest` and `enterprise.EnterprisePolicyGateTest`: the field
   `allowed_pcr_banks`, each value it refuses, and the banks each policy allows.
 - `ca.TcgDeviceIdentityNameTest`: the name from EK certificates of each form,
@@ -648,7 +660,7 @@ Unit tests (JVM, `app/src/test`), run in CI:
   `pairing.confirm`, a desktop that cannot be onboarded under a
   requirement refused and unpaired, and nothing issued with an xkms server
   selected before the ceremony or configured while it runs, or to a desktop whose
-  PCR bank the policy does not allow.
+  PCR bank the policy does not allow, which is asked for no activation.
 - `transport.StreamPairingConfirmTest`: the gate in front of the TCP and USB
   pairing prompt; a desktop already paired is never put to it.
 - `protocol.KeyUseHandlerTest`: the request gate for `requireTrustedIDevID`
