@@ -558,9 +558,9 @@ class FidoGattServerTest {
     /** A handler that records every request that reaches it: a prompt or a credential would start here. */
     private class RecordingHandler : FidoMessageHandler {
         val requests = Collections.synchronizedList(mutableListOf<ByteArray>())
-        override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray {
+        override suspend fun handle(request: ByteArray, onWaitingForUser: (Boolean) -> Unit): ByteArray {
             requests += request
-            onUserActionNeeded()
+            onWaitingForUser(true)
             return byteArrayOf(0x00)
         }
     }

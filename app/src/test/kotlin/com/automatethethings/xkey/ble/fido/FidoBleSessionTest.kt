@@ -50,8 +50,8 @@ class FidoBleSessionTest {
     private class GatedHandler : FidoMessageHandler {
         val gate = CompletableDeferred<ByteArray>()
         var cancelled = false
-        override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray {
-            onUserActionNeeded()
+        override suspend fun handle(request: ByteArray, onWaitingForUser: (Boolean) -> Unit): ByteArray {
+            onWaitingForUser(true)
             try {
                 return gate.await()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -158,6 +158,64 @@ class FidoBleSessionTest {
         assertEquals("no keepalive after the reply", after, sent.size)
     }
 
+    /** CTAP 2.3, section 11.4.9. */
+    @Test
+    fun `KEEPALIVE frames report PROCESSING before and after the wait for the user`() = runTest {
+        val approved = CompletableDeferred<Unit>()
+        val session = session(object : FidoMessageHandler {
+            override suspend fun handle(request: ByteArray, onWaitingForUser: (Boolean) -> Unit): ByteArray {
+                kotlinx.coroutines.delay(150)
+                onWaitingForUser(true)
+                approved.await()
+                onWaitingForUser(false)
+                return kotlinx.coroutines.awaitCancellation()
+            }
+        })
+        fun lastKeepalive() = sent.last { it[0] == FidoBle.CMD_KEEPALIVE }
+
+        write(session, FidoBle.CMD_MSG, byteArrayOf(0x01))
+        advanceTimeBy(120)
+        assertArrayEquals(FidoBle.keepaliveFrame(FidoBle.KEEPALIVE_PROCESSING), lastKeepalive())
+        advanceTimeBy(100)
+        assertArrayEquals(FidoBle.keepaliveFrame(FidoBle.KEEPALIVE_UP_NEEDED), lastKeepalive())
+        approved.complete(Unit)
+        advanceTimeBy(100)
+        assertArrayEquals(FidoBle.keepaliveFrame(FidoBle.KEEPALIVE_PROCESSING), lastKeepalive())
+    }
+
+    /** CTAP 2.3, section 11.4.8: CANCEL itself is never answered. */
+    @Test
+    fun `CANCEL in the middle of a message drops it unanswered and the next command runs`() = runTest {
+        val session = session(GatedHandler())
+        val ping = ByteArray(40) { it.toByte() }
+
+        session.onControlPointWrite(FidoBle.fragment(FidoBle.CMD_PING, ping, 20).first())
+        write(session, FidoBle.CMD_CANCEL, ByteArray(0))
+        advanceTimeBy(10_000)
+        runCurrent()
+        assertTrue("neither an ERROR nor a timeout", sent.isEmpty())
+
+        write(session, FidoBle.CMD_PING, ping)
+        runCurrent()
+        assertArrayEquals(ping, reply().data)
+    }
+
+    @Test
+    fun `CANCEL in the middle of another message still stops the pending request`() = runTest {
+        val handler = GatedHandler()
+        val session = session(handler)
+
+        write(session, FidoBle.CMD_MSG, byteArrayOf(0x02))
+        runCurrent()
+        session.onControlPointWrite(FidoBle.fragment(FidoBle.CMD_PING, ByteArray(40), 20).first())
+        write(session, FidoBle.CMD_CANCEL, ByteArray(0))
+        runCurrent()
+
+        assertTrue(handler.cancelled)
+        assertEquals("one answer, and no ERROR for the CANCEL", 1, sent.size)
+        assertArrayEquals(byteArrayOf(Ctap2.ERR_KEEPALIVE_CANCEL.toByte()), reply().data)
+    }
+
     @Test
     fun `CANCEL stops the pending request, which answers CTAP2_ERR_KEEPALIVE_CANCEL`() = runTest {
         val handler = GatedHandler()
@@ -194,7 +252,7 @@ class FidoBleSessionTest {
     @Test
     fun `a handler that fails answers CTAP2_ERR_OTHER rather than nothing`() = runTest {
         val failing = object : FidoMessageHandler {
-            override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray =
+            override suspend fun handle(request: ByteArray, onWaitingForUser: (Boolean) -> Unit): ByteArray =
                 throw IllegalStateException("Keystore unavailable")
         }
         val session = session(failing)
@@ -272,7 +330,7 @@ class FidoBleSessionTest {
      */
     private class SlowUnwindHandler : FidoMessageHandler {
         val cleanup = CompletableDeferred<Unit>()
-        override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray {
+        override suspend fun handle(request: ByteArray, onWaitingForUser: (Boolean) -> Unit): ByteArray {
             try {
                 kotlinx.coroutines.awaitCancellation()
             } finally {
@@ -313,8 +371,8 @@ class FidoBleSessionTest {
         val second = GatedHandler()
         var calls = 0
         val session = session(object : FidoMessageHandler {
-            override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray =
-                if (calls++ == 0) handler.handle(request, onUserActionNeeded) else second.handle(request, onUserActionNeeded)
+            override suspend fun handle(request: ByteArray, onWaitingForUser: (Boolean) -> Unit): ByteArray =
+                if (calls++ == 0) handler.handle(request, onWaitingForUser) else second.handle(request, onWaitingForUser)
         })
 
         write(session, FidoBle.CMD_MSG, byteArrayOf(0x02))
@@ -445,8 +503,8 @@ class FidoBleSessionTest {
         val handlerThread = AtomicReference<Thread>()
         val handlerResumed = CountDownLatch(1)
         val handler = object : FidoMessageHandler {
-            override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray {
-                onUserActionNeeded()
+            override suspend fun handle(request: ByteArray, onWaitingForUser: (Boolean) -> Unit): ByteArray {
+                onWaitingForUser(true)
                 val reply = gate.await()
                 handlerThread.set(Thread.currentThread())
                 handlerResumed.countDown()

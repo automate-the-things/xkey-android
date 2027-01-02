@@ -18,8 +18,9 @@ import java.io.ByteArrayOutputStream
 import java.util.UUID
 
 /**
- * FIDO BLE transport constants and framing (CTAP 2.1, section "Bluetooth
- * Smart / Bluetooth Low Energy Technology").
+ * FIDO BLE transport constants and framing (CTAP 2.3, section 11.4
+ * "Bluetooth Smart / Bluetooth Low Energy Technology"; the characteristics
+ * and their UUIDs are in section 11.4.5.1, the frames in 11.4.4).
  *
  * A message is one CMD frame `CMD | HLEN | LLEN | DATA` followed by as many
  * CONT frames `SEQ | DATA` as it needs. CMD has its high bit set; SEQ counts
@@ -33,16 +34,16 @@ object FidoBle {
     val SERVICE_UUID: UUID = UUID.fromString("0000fffd-0000-1000-8000-00805f9b34fb")
 
     /** Client writes request frames here (write). */
-    val CONTROL_POINT_UUID: UUID = UUID.fromString("f1d0fff1-deaf-adda-1234-56789abcdef0")
+    val CONTROL_POINT_UUID: UUID = UUID.fromString("f1d0fff1-deaa-ecee-b42f-c9ba7ed623bb")
 
     /** The authenticator notifies response frames here (notify). */
-    val STATUS_UUID: UUID = UUID.fromString("f1d0fff2-deaf-adda-1234-56789abcdef0")
+    val STATUS_UUID: UUID = UUID.fromString("f1d0fff2-deaa-ecee-b42f-c9ba7ed623bb")
 
     /** Largest frame the client may write, 2 bytes big-endian (read). */
-    val CONTROL_POINT_LENGTH_UUID: UUID = UUID.fromString("f1d0fff3-deaf-adda-1234-56789abcdef0")
+    val CONTROL_POINT_LENGTH_UUID: UUID = UUID.fromString("f1d0fff3-deaa-ecee-b42f-c9ba7ed623bb")
 
     /** Protocol versions offered and selected, one byte (read, write). */
-    val SERVICE_REVISION_BITFIELD_UUID: UUID = UUID.fromString("f1d0fff4-deaf-adda-1234-56789abcdef0")
+    val SERVICE_REVISION_BITFIELD_UUID: UUID = UUID.fromString("f1d0fff4-deaa-ecee-b42f-c9ba7ed623bb")
 
     /** Client Characteristic Configuration descriptor. */
     val CCCD_UUID: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
@@ -109,7 +110,9 @@ object FidoBle {
  * Reassembles the frames a client writes to fidoControlPoint into messages.
  *
  * An error drops the message in progress; the caller answers the client with
- * [FidoBle.errorFrame] and the next message starts with a fresh CMD frame.
+ * [FidoBle.errorFrame] and the next message starts with a fresh CMD frame. A
+ * CANCEL in the middle of a message drops it too, but is no error: CANCEL is
+ * never answered itself (CTAP 2.3, section 11.4.8).
  */
 class FidoBleReassembler(private val maxMessageSize: Int = FidoBle.MAX_MESSAGE_SIZE) {
 
@@ -142,6 +145,10 @@ class FidoBleReassembler(private val maxMessageSize: Int = FidoBle.MAX_MESSAGE_S
     }
 
     private fun acceptCommand(frame: ByteArray): Result {
+        if (frame[0] == FidoBle.CMD_CANCEL) {
+            reset()
+            return Result.Complete(FidoBle.CMD_CANCEL, ByteArray(0))
+        }
         if (buffer != null) return fail(FidoBle.ERR_INVALID_SEQ)
         if (frame.size < 3) return fail(FidoBle.ERR_INVALID_LEN)
         val length = ((frame[1].toInt() and 0xFF) shl 8) or (frame[2].toInt() and 0xFF)

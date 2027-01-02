@@ -21,13 +21,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * FIDO BLE framing (CTAP 2.1, "Bluetooth Smart / Bluetooth Low Energy
- * Technology", framing): a CMD frame `CMD | HLEN | LLEN | DATA` followed by
+ * FIDO BLE framing (CTAP 2.3, section 11.4 "Bluetooth Smart / Bluetooth Low
+ * Energy Technology"): a CMD frame `CMD | HLEN | LLEN | DATA` followed by
  * CONT frames `SEQ | DATA`, SEQ counting from 0.
  */
 class FidoBleFramingTest {
 
     private fun message(size: Int) = ByteArray(size) { (it * 7 + 3).toByte() }
+
+    /** CTAP 2.3, 11.4.5.1: a client finds the characteristics by these values only. */
+    @Test
+    fun `the FIDO service and its characteristics have the UUIDs the standard gives`() {
+        assertEquals("0000fffd-0000-1000-8000-00805f9b34fb", FidoBle.SERVICE_UUID.toString())
+        assertEquals("f1d0fff1-deaa-ecee-b42f-c9ba7ed623bb", FidoBle.CONTROL_POINT_UUID.toString())
+        assertEquals("f1d0fff2-deaa-ecee-b42f-c9ba7ed623bb", FidoBle.STATUS_UUID.toString())
+        assertEquals("f1d0fff3-deaa-ecee-b42f-c9ba7ed623bb", FidoBle.CONTROL_POINT_LENGTH_UUID.toString())
+        assertEquals("f1d0fff4-deaa-ecee-b42f-c9ba7ed623bb", FidoBle.SERVICE_REVISION_BITFIELD_UUID.toString())
+    }
 
     @Test
     fun `a message that fits one frame is a single CMD frame`() {
@@ -156,6 +166,21 @@ class FidoBleFramingTest {
 
         assertEquals(FidoBle.CMD_CANCEL, (result as FidoBleReassembler.Result.Complete).command)
         assertEquals(0, result.data.size)
+    }
+
+    /** CTAP 2.3, section 11.4.8: CANCEL itself is never answered, so it is never an error. */
+    @Test
+    fun `a CANCEL frame in the middle of a message drops the message and is no error`() {
+        val reassembler = FidoBleReassembler()
+        val frames = FidoBle.fragment(FidoBle.CMD_MSG, message(30), maxFrameSize = 20)
+
+        reassembler.accept(frames[0])
+        val cancel = reassembler.accept(byteArrayOf(0xBE.toByte(), 0, 0))
+
+        assertEquals(FidoBle.CMD_CANCEL, (cancel as FidoBleReassembler.Result.Complete).command)
+        assertEquals(FidoBleReassembler.Result.Error(FidoBle.ERR_INVALID_SEQ), reassembler.accept(frames[1]))
+        assertEquals(FidoBleReassembler.Result.Incomplete, reassembler.accept(frames[0]))
+        assertArrayEquals(message(30), (reassembler.accept(frames[1]) as FidoBleReassembler.Result.Complete).data)
     }
 
     @Test

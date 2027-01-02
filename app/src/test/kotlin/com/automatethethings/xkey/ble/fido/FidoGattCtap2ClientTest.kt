@@ -253,9 +253,9 @@ class FidoGattCtap2ClientTest {
 
         val authenticator = Ctap2Authenticator(backend)
         val handler = object : FidoMessageHandler {
-            override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray {
+            override suspend fun handle(request: ByteArray, onWaitingForUser: (Boolean) -> Unit): ByteArray {
                 handlerCalls.incrementAndGet()
-                return authenticator.handle(request, onUserActionNeeded)
+                return authenticator.handle(request, onWaitingForUser)
             }
         }
         server = FidoGattServer(context, handler, dispatcher = serverWork)

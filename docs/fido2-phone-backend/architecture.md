@@ -1,6 +1,6 @@
 # FIDO2 phone backend architecture
 
-> **Status: NORMATIVE** · Scope: phone passkeys as a FIDO2 backend · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: phone passkeys as a FIDO2 backend · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 >
 > How a paired desktop discovers and uses passkeys held on the phone, and how the phone serves the same passkeys as a CTAP2 authenticator over BLE.
@@ -190,7 +190,7 @@ sequenceDiagram
 | Command | Behaviour |
 |---------|-----------|
 | authenticatorGetInfo (0x04) | versions `FIDO_2_0`; AAGUID all zeros (as the passkey provider); options `rk`, `up`, `uv` (a strong biometric is enrolled), `plat` false, no `clientPin`; maxMsgSize 1024; transports `ble`; algorithms ES256 |
-| authenticatorGetAssertion (0x02) | the first stored passkey that the allowList names, or without an allowList the discoverable passkey the sharing policy shows (with several, the owner picks the account on the phone); prompt; counter from `PasskeySignCounter`; `authData \|\| clientDataHash` signed once with SHA256withECDSA in Keystore (never pre-hashed); returns credential, authData, signature, user id |
+| authenticatorGetAssertion (0x02) | the first stored passkey that the allowList names, or without an allowList the discoverable passkey the sharing policy shows; prompt; with several discoverable passkeys the owner then picks the account on the phone; counter from `PasskeySignCounter`; `authData \|\| clientDataHash` signed once with SHA256withECDSA in Keystore (never pre-hashed); returns credential, authData, signature, user id, and `userSelected` true when the owner picked the account |
 | authenticatorMakeCredential (0x01) | ES256 only; prompt; a random 32-byte credential id; a new Keystore P-256 key (not auth-bound: the prompt gates every use), in StrongBox when available, else the TEE; stored as `ALL_PEERS` with sign count 0; attestation `none` with AT set |
 
 The BLE client is not a paired desktop and has no Noise static key, so
@@ -215,13 +215,14 @@ locked phone each prompt shows over the lock screen, with a notification that op
 that request's own prompt and is taken down when it ends.
 
 With no allowList and more than one discoverable passkey the policy shows
-for the RP, one list screen shows every account in order, each named by display
-name and user name ("Alice (alice)") as plain text, with the RP as subtitle and
-a Cancel button. Cancel, back or dismissing the list declines
+for the RP, one list screen follows the passed user check. It shows every
+account, the newest passkey first, each named by display name and user name
+("Alice (alice)") as plain text, with the RP as subtitle and a Cancel button. Cancel, back or dismissing the list declines
 (CTAP2_ERR_OPERATION_DENIED). The list takes its turn in the same prompt queue
 as every approval, shows over the lock screen with its own notification on a
 locked phone, and goes away if the client cancels. It verifies nobody: the
-usual user check prompt follows the choice.
+usual user check prompt comes before it, so nobody sees the accounts who did
+not pass that check.
 
 MakeCredential writes the `keys` row and the `credential_metadata` row in one
 transaction (`KeyDao.completePasskeyRegistration`). A failure or cancellation
@@ -265,15 +266,17 @@ response carries only the public COSE key and signatures.
 
 | Condition | Status |
 |-----------|--------|
-| No passkey the policy shows matches | CTAP2_ERR_NO_CREDENTIALS (0x2E), before any prompt |
+| No passkey the policy shows matches | CTAP2_ERR_NO_CREDENTIALS (0x2E): before any prompt without `uv`, only after the user is verified with `uv` |
 | User declines, cancels or is locked out | CTAP2_ERR_OPERATION_DENIED (0x27) |
-| No prompt possible, `uv` requested, strict user verification on | CTAP2_ERR_PIN_REQUIRED (0x36), from `UserVerificationCompliance.enforce` |
+| The prompt times out | CTAP2_ERR_USER_ACTION_TIMEOUT (0x2F) with `uv`, otherwise CTAP2_ERR_OPERATION_DENIED |
+| `uv` requested while GetInfo reports `uv` false | CTAP2_ERR_INVALID_OPTION (0x2C), before any lookup or prompt |
 | No prompt possible otherwise | CTAP2_ERR_OPERATION_DENIED: nothing shows a person is there |
-| `pinUvAuthParam` present (no clientPin) | CTAP2_ERR_PIN_AUTH_INVALID (0x33) |
-| GetAssertion with `up` false | CTAP2_ERR_UNSUPPORTED_OPTION (0x2B) |
-| MakeCredential with `up` false | CTAP2_ERR_INVALID_OPTION (0x2C) |
+| `pinUvAuthParam` present | no protocol is supported: CTAP1_ERR_INVALID_PARAMETER (0x02) with `pinUvAuthProtocol`, CTAP2_ERR_MISSING_PARAMETER (0x14) without it |
+| MakeCredential with `enterpriseAttestation` | CTAP1_ERR_INVALID_PARAMETER |
+| GetAssertion with `up` false, or with `rk` of either value | CTAP2_ERR_UNSUPPORTED_OPTION (0x2B) |
+| MakeCredential with `up` false | CTAP2_ERR_INVALID_OPTION |
 | MakeCredential without ES256 | CTAP2_ERR_UNSUPPORTED_ALGORITHM (0x26) |
-| excludeList names a passkey the client may see | CTAP2_ERR_CREDENTIAL_EXCLUDED (0x19), after the prompt |
+| excludeList names a passkey the client may see | CTAP2_ERR_CREDENTIAL_EXCLUDED (0x19), after the prompt: whatever the user answered without `uv`, only once verified with `uv` |
 | Malformed CBOR | CTAP2_ERR_INVALID_CBOR (0x12) |
 | A value of the wrong type | CTAP2_ERR_CBOR_UNEXPECTED_TYPE (0x11) |
 | A missing parameter | CTAP2_ERR_MISSING_PARAMETER (0x14) |
@@ -281,7 +284,8 @@ response carries only the public COSE key and signatures.
 | MakeCredential refused by enterprise policy (`EnterprisePolicyGate`) | CTAP2_ERR_OPERATION_DENIED |
 | The app is sealed | CTAP2_ERR_OPERATION_DENIED |
 | Client sends CANCEL, even before the request starts | CTAP2_ERR_KEEPALIVE_CANCEL (0x2D), exactly one response per MSG |
-| Request fails unexpectedly | CTAP2_ERR_OTHER (0x7F) |
+| Client sends CANCEL in the middle of a message | The partial message is dropped and not answered; a request in flight is cancelled as above |
+| Request fails unexpectedly | CTAP1_ERR_OTHER (0x7F) |
 | Request frames stop before the message is whole (3 s) | ERROR ERR_REQ_TIMEOUT (0x05); the partial message is dropped |
 | A reply frame is not delivered after three attempts | No more frames; the connection is cancelled |
 | Several discoverable passkeys and the owner picks none (or cannot be asked) | CTAP2_ERR_OPERATION_DENIED, nothing signed |
@@ -295,6 +299,80 @@ Not implemented: clientPin, authenticatorGetNextAssertion,
 credential management, extensions, U2F, and silent (`up` false)
 assertions.
 
+### Conformance to CTAP 2.3
+
+The reference is CTAP 2.3, Proposed Standard, 26 February 2026. This table
+lists its rules for the commands and the transport the phone has. A feature
+the phone does not have is not a difference. "Corrected" means the phone
+answered otherwise before it was held to this edition; "open" means it still
+does. Test classes are in
+`app/src/test/kotlin/com/automatethethings/xkey/ble/fido/`.
+
+authenticatorMakeCredential and authenticatorGetAssertion:
+
+| Section | Rule | Phone | Test |
+|---------|------|-------|------|
+| 6.1.2, 6.2.2 | A `pinUvAuthParam` without its protocol lacks a parameter; with a protocol the authenticator does not support, the parameter is invalid | Corrected: answered CTAP2_ERR_PIN_AUTH_INVALID | `Ctap2RequestsTest`: `a makeCredential pinUvAuthParam is an invalid parameter, as no protocol is supported`, `a makeCredential pinUvAuthParam without its protocol is a missing parameter`, `a getAssertion pinUvAuthParam is an invalid parameter, as no protocol is supported`, `a getAssertion pinUvAuthParam without its protocol is a missing parameter` |
+| 6.1.2 | The first supported algorithm of `pubKeyCredParams` is used; none supported is refused | Same | `Ctap2AuthenticatorTest`: `makeCredential without ES256 answers CTAP2_ERR_UNSUPPORTED_ALGORITHM` |
+| 6.1.2, 6.2.2 | An option the authenticator does not know is treated as absent | Corrected: an unknown option whose value was no boolean was refused | `Ctap2RequestsTest`: `an option the phone does not know is treated as absent, whatever its value` |
+| 6.1.2, 6.2.2 | `uv` true is an invalid option when the authenticator has no user verification ready | Corrected: looked up the passkeys first and answered 0x36 or 0x27 | `Ctap2AuthenticatorTest`: `required user verification getInfo does not offer answers CTAP2_ERR_INVALID_OPTION at once` |
+| 6.1.2 | `up` false is an invalid option | Same | `Ctap2AuthenticatorTest`: `makeCredential with up false answers CTAP2_ERR_INVALID_OPTION` |
+| 6.1.2 | Without `rk`, or with `rk` false, the credential is not discoverable | Same | `Ctap2AuthenticatorTest`: `makeCredential without rk makes a non-discoverable credential` |
+| 6.1.2 | `enterpriseAttestation` is an invalid parameter for an authenticator without that feature | Corrected: was ignored | `Ctap2AuthenticatorTest`: `enterpriseAttestation answers CTAP1_ERR_INVALID_PARAMETER without a prompt` |
+| 6.1.2 | Without a token, and without the `makeCredUvNotRqd` option in GetInfo, an authenticator with user verification refuses a request that does not set `uv` | Open: the phone verifies the user all the same and creates the passkey. Conformance needs either a new GetInfo option or a refusal of clients the phone serves today; it belongs with the PIN/UV token | none |
+| 6.1.2 | A credential the excludeList names is reported after the user was asked, whatever they answered; if verification is required, only after it | Corrected: a refusal hid it | `Ctap2AuthenticatorTest`: `an excluded credential is named even if the user declines, unless verification was required` |
+| 6.1.2 | A resident registration replaces the credential of the same RP and user | Same | `AndroidFidoCredentialBackendTest`: `a repeated resident registration replaces the client's discoverable passkey for that user` |
+| 6.2.2 | `rk` in an assertion is an unsupported option | Corrected: was ignored | `Ctap2AuthenticatorTest`: `getAssertion with rk answers CTAP2_ERR_UNSUPPORTED_OPTION whatever its value` |
+| 6.2.2 | `up` false signs without asking the user | Open: refused with CTAP2_ERR_UNSUPPORTED_OPTION. Every assertion asks the user on the phone by design; a silent one changes that rule and the prompt of a key bound to the user | `Ctap2AuthenticatorTest` holds the refusal: `a silent assertion with up false is refused` |
+| 6.2.2 | Required verification comes before the answer that no credential exists | Corrected: answered before the prompt | `Ctap2AuthenticatorTest`: `a client that requires verification learns of no credentials only after it` |
+| 6.2.2 | With several discoverable credentials an authenticator with a display asks for consent, then shows the accounts | Corrected: showed the accounts first | `Ctap2AuthenticatorTest`: `the owner approves before the accounts are shown` |
+| 6.2.2 | The accounts are ordered by creation, the newest first | Corrected: were in storage order | `AndroidFidoCredentialBackendTest`: `the account chooser shows the newest passkey first and the pick is the account shown there` |
+| 6.2.2 | `userSelected` is true when the user chose the account on the authenticator | Corrected: was absent | `Ctap2AuthenticatorTest`: `userSelected is true after a choice on the phone and absent without one` |
+
+authenticatorGetInfo:
+
+| Section | Rule | Phone | Test |
+|---------|------|-------|------|
+| 6.4 | `versions` names only what the authenticator supports in full | Same: `FIDO_2_0` and nothing else | `Ctap2AuthenticatorTest`: `getInfo names FIDO_2_0 and no other version` |
+| 6.4 | `versions` and `aaguid` are present; options, message size, transports and algorithms report what the authenticator does | Same | `Ctap2AuthenticatorTest`: `getInfo reports FIDO_2_0, the AAGUID, options, message size and BLE transport` |
+| 6.4 | `uv` is false when user verification exists but is not set up | Same | `Ctap2AuthenticatorTest`: `getInfo reports uv false when the phone cannot verify the user` |
+
+Message encoding:
+
+| Section | Rule | Phone | Test |
+|---------|------|-------|------|
+| 8 | What the authenticator sends is canonical CBOR: shortest integers, sorted keys | Same | `CborCodecTest`: `integers encode in their shortest form`, `map keys are sorted in CTAP2 canonical order` |
+| 8 | Definite lengths, no duplicate keys | Same: refused in a request | `CborCodecTest`: `decode refuses truncated input, trailing bytes and indefinite lengths`; `Ctap2MalformedMessageTest`: `a duplicate map key answers ERR_INVALID_CBOR and the session serves the next request` |
+| 8 | At least four levels of nesting are understood | Same: eight | `CborCodecTest`: `decode refuses nesting deeper than the limit` |
+
+The phone is more lenient than the recommendation of section 8 in one place,
+which is no difference: it accepts a request whose integers are not in their
+shortest form or whose keys are not sorted.
+
+Status codes:
+
+| Section | Rule | Phone | Test |
+|---------|------|-------|------|
+| 8.1 | An unknown command answers CTAP1_ERR_INVALID_COMMAND | Same | `Ctap2AuthenticatorTest`: `an unknown command answers CTAP1_ERR_INVALID_COMMAND` |
+| 8.2, 6.1.2, 6.2.2 | A required verification that times out is CTAP2_ERR_USER_ACTION_TIMEOUT; an approval that does not come is CTAP2_ERR_OPERATION_DENIED | Corrected: both answered CTAP2_ERR_OPERATION_DENIED | `Ctap2AuthenticatorTest`: `a required verification that times out answers CTAP2_ERR_USER_ACTION_TIMEOUT, an approval CTAP2_ERR_OPERATION_DENIED`; `BiometricFidoUserPromptTest`: `a prompt nobody answers is timed out, any other failure is declined` |
+| 8.2, 6.1.2, 6.2.2 | A verification that is offered and then fails is CTAP2_ERR_OPERATION_DENIED where no PIN can take its place | Corrected: answered 0x36, which asks for a PIN or token | `Ctap2AuthenticatorTest`: `required user verification the phone cannot perform answers CTAP2_ERR_OPERATION_DENIED` |
+
+Bluetooth framing:
+
+| Section | Rule | Phone | Test |
+|---------|------|-------|------|
+| 11.4.4 | A message is one CMD frame and CONT frames whose SEQ runs 0 to 0x7F and wraps; each frame fits the negotiated length | Same | `FidoBleFramingTest`: `a long message is a CMD frame and CONT frames with rising sequence numbers`, `the sequence number wraps from 0x7F to 0`; `FidoBleSessionTest`: `MSG is answered with the authenticator's response in frames of the notification size` |
+| 11.4.4 | Framing faults answer ERROR with the code of the fault | Same | `FidoBleSessionTest`: `a framing error answers an ERROR frame with its code`, `an unknown command answers ERR_INVALID_CMD`, `an incomplete request times out with ERR_REQ_TIMEOUT and the next command on the connection runs`, `a second MSG while one is pending answers ERR_BUSY` |
+| 11.4.5.1 | The FIDO Service's characteristics have fixed UUIDs | Corrected: had others, so no client of the standard could find them | `FidoBleFramingTest`: `the FIDO service and its characteristics have the UUIDs the standard gives` |
+| 11.4.5.1 | The control point length is 20 to 512; the client selects a revision the bit field offers | Same | `FidoGattServerTest`: `the control point length and the FIDO2-only revision are readable`, `the control point length follows the MTU this client negotiated`, `a revision other than FIDO2 is refused` |
+| 11.4.5.2 | The peripheral also has the Device Information Service | Open: it has none. It needs a second GATT service and a decision on which facts about the phone it may show | none |
+| 11.4.8 | CANCEL stops the request in flight, which answers CTAP2_ERR_KEEPALIVE_CANCEL | Same | `FidoBleSessionTest`: `CANCEL stops the pending request, which answers CTAP2_ERR_KEEPALIVE_CANCEL`, `CANCEL with no request pending sends nothing` |
+| 11.4.8 | CANCEL may come at any time and is not answered itself | Corrected: in the middle of a message it was a sequence error | `FidoBleFramingTest`: `a CANCEL frame in the middle of a message drops the message and is no error`; `FidoBleSessionTest`: `CANCEL in the middle of a message drops it unanswered and the next command runs`, `CANCEL in the middle of another message still stops the pending request` |
+| 11.4.9 | KEEPALIVE goes out at least every 500 ms and says UP_NEEDED only while the authenticator waits for the user | Corrected for a registration, which reported UP_NEEDED after the approval too. Open for an assertion: while the passkey signs, the phone still reports UP_NEEDED, as the key may ask for a prompt of its own. Knowing when needs the shared prompt queue to report its turn | `FidoBleSessionTest`: `KEEPALIVE frames report PROCESSING before and after the wait for the user`; `Ctap2AuthenticatorTest`: `a registration no longer waits for the user once they approved` |
+
+The sharing policy decides which passkeys these rules see: one it hides from a
+BLE client is neither offered nor reported as excluded.
+
 ## Tests
 
 | Test | Covers |
@@ -305,8 +383,8 @@ assertions.
 | `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/FidoBleSessionTest.kt` | PING, MSG, keepalive, CANCEL (also before start), handler failure, BUSY, framing errors, the reassembly timeout and the command after it, close |
 | `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/Ctap2BleClientRoundTripTest.kt` | A CTAP2 BLE client writing 20-byte frames, skipping KEEPALIVE and reassembling responses, over the real session, authenticator and backend with in-memory database and Keystore fakes: GetInfo, MakeCredential's attested credential data and P-256 COSE key, a credential ID equal to the listed wire ID, allowList and discoverable assertions verified with the COSE key on the counter the JSON-RPC path continues, a declined or impossible prompt signing nothing, multi-frame requests and responses, and a next request written as soon as a response arrives over a slow notify queue being served rather than refused ERR_BUSY |
 | `app/src/androidTest/kotlin/com/automatethethings/xkey/ble/fido/Ctap2KeystoreRoundTripTest.kt` | MakeCredential then allowList and discoverable GetAssertion through the authenticator and backend on the app database and AndroidKeyStore with an approving prompt fake: the stored key matches the COSE key, each signature verifies with it, the counter rises |
-| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/AndroidFidoCredentialBackendTest.kt` | Sharing policy on list and sign, shared counter, one Keystore signature over unhashed data, per-operation passkeys, account names in the chooser, rollback of a failed MakeCredential |
-| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/BiometricFidoUserPromptTest.kt` | `uv` only with a strong biometric; both prompts over the lock screen with their own notification; the account chooser as one list call |
+| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/AndroidFidoCredentialBackendTest.kt` | Sharing policy on list and sign, shared counter, one Keystore signature over unhashed data, per-operation passkeys, account names and their order in the chooser, rollback of a failed MakeCredential |
+| `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/BiometricFidoUserPromptTest.kt` | `uv` only with a strong biometric; a timeout told apart from a refusal; both prompts over the lock screen with their own notification; the account chooser as one list call |
 | `app/src/test/kotlin/com/automatethethings/xkey/ui/TransparentBiometricActivityAccountChoiceTest.kt` | The account list: every account in order as plain text under the RP, a tap answers its index, Cancel and back answer none, over the lock screen, taken down when its caller is cancelled |
 | `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/FidoGattServerTest.kt` | Control point write to fidoStatus notification, permissions, revision, MTU, subscription, the bounded queue, no cross-client frame below API 33, a refused or failed notification sent again and the connection ended after three attempts |
 | `app/src/test/kotlin/com/automatethethings/xkey/ble/fido/FidoGattCtap2ClientTest.kt` | A CTAP2 BLE client through the GATT callbacks, writing fidoControlPoint and reading fidoStatus notifications, over the real GATT server, session, authenticator and backend with in-memory database and Keystore fakes: MakeCredential then allowList and discoverable GetAssertion at 20-byte frames with KEEPALIVE UP_NEEDED during the prompt, the same at the 182-byte control point length after an MTU of 185 with a multi-frame reply, CANCEL during MakeCredential and GetAssertion answering KEEPALIVE_CANCEL once with no row, key or signature left, and ERR_INVALID_SEQ, ERR_INVALID_LEN, ERR_INVALID_CMD and CTAP1_ERR_INVALID_COMMAND each followed by a served request |

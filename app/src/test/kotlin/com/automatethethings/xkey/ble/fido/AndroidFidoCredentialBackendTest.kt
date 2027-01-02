@@ -1105,6 +1105,32 @@ class AndroidFidoCredentialBackendTest {
         assertEquals(null, backend().chooseCredential("example.com", candidates))
     }
 
+    /** CTAP 2.3, section 6.2.2: the accounts are ordered by the time they were made, the newest first. */
+    @Test
+    fun `the account chooser shows the newest passkey first and the pick is the account shown there`() = runTest {
+        fun made(id: Byte, name: String, at: Long) =
+            passkey(byteArrayOf(id), SharingPolicyType.ALL_PEERS).copy(userName = name,createdAt = at)
+        val stored = listOf(made(1, "middle", 2_000), made(2, "oldest", 1_000), made(3, "newest", 3_000))
+        coEvery { keyDao.getFido2ByRpId("example.com") } returns stored
+        for (row in stored) coEvery { keyDao.getByKeyId(row.keyId) } returns row
+        val asked = mutableListOf<List<String>>()
+        val prompt = object : FidoUserPrompt {
+            override val available = true
+            override suspend fun verify(rpId: String, registering: Boolean) = UserCheck.VERIFIED
+            override suspend fun chooseAccount(rpId: String, accounts: List<String>): Int {
+                asked += accounts
+                return accounts.size - 1
+            }
+            override suspend fun signWithKey(keyId: String, keyAlias: String, rpId: String, signedData: suspend () -> ByteArray) = ByteArray(0)
+        }
+        val backend = backend(prompt)
+
+        val chosen = backend.chooseCredential("example.com", backend.credentials("example.com"))
+
+        assertEquals(listOf(listOf("newest", "middle", "oldest")), asked)
+        assertArrayEquals("the last account shown is the oldest passkey", byteArrayOf(2), chosen!!.id)
+    }
+
     /** A prompt whose key-bound signature records what it was asked to sign. */
     private class BoundPrompt(
         private val check: () -> UserCheck = { UserCheck.VERIFIED },

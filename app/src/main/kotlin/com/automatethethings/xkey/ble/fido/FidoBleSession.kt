@@ -31,10 +31,11 @@ import java.util.concurrent.atomic.AtomicReference
  * One BLE client's FIDO request loop.
  *
  * Control point writes are reassembled into messages. PING is echoed; MSG is
- * handed to [handler] while KEEPALIVE frames (PROCESSING, or UP_NEEDED once
+ * handed to [handler] while KEEPALIVE frames (PROCESSING, or UP_NEEDED while
  * the handler waits for the user) go out every [keepaliveIntervalMillis];
  * CANCEL stops the pending MSG, which then answers
- * CTAP2_ERR_KEEPALIVE_CANCEL. One MSG runs at a time, until it has cleaned up
+ * CTAP2_ERR_KEEPALIVE_CANCEL, and is never answered itself (CTAP 2.3, sections
+ * 11.4.8 and 11.4.9). One MSG runs at a time, until it has cleaned up
  * and its response goes out; another answers ERR_BUSY. Replies are fragmented
  * to [maxFrameSize], and every message's frames reach [send] together. A
  * request not received whole within [reassemblyTimeoutMillis] of its first
@@ -169,7 +170,7 @@ class FidoBleSession(
             }
             // Exactly one MSG response per request, unless the session is closed.
             val response = try {
-                handler.handle(data) { waitingForUser.set(true) }
+                handler.handle(data) { waiting -> waitingForUser.set(waiting) }
             } catch (e: CancellationException) {
                 if (!request.cancelRequested) throw e
                 byteArrayOf(Ctap2.ERR_KEEPALIVE_CANCEL.toByte())
@@ -203,7 +204,7 @@ class FidoBleSession(
     }
 
     companion object {
-        /** CTAP 2.1 asks for a KEEPALIVE at least every 500 ms while processing. */
+        /** CTAP 2.3 (section 11.4.14) asks for a KEEPALIVE at least every 500 ms while processing. */
         const val KEEPALIVE_INTERVAL_MILLIS = 400L
 
         /** How long a message may take to arrive whole, from its first frame. */

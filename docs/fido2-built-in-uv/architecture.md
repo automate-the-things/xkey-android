@@ -2,7 +2,7 @@
 
 > **Status: REFERENCE** · Scope: the `local.verifyUser` method and its biometric-gated key · Last verified: 2026-12-27
 >
-> This page describes `local.verifyUser`: the biometric-gated, verifiable "verify user" RPC a paired desktop calls before it issues a CTAP 2.1 `pinUvAuthToken` through UV.
+> This page describes `local.verifyUser`: the biometric-gated, verifiable "verify user" RPC a paired desktop calls before it issues a `pinUvAuthToken` through UV (CTAP 2.3, section 6.5.5.7.3).
 
 ## Overview
 

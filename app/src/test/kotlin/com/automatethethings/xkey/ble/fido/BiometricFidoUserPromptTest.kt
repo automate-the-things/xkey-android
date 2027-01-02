@@ -179,6 +179,19 @@ class BiometricFidoUserPromptTest {
         assertEquals(listOf("approval-3"), lockScreen.cancelled)
     }
 
+    /** The authenticator answers a timeout by a status of its own (CTAP 2.3, section 8.2). */
+    @Test
+    fun `a prompt nobody answers is timed out, any other failure is declined`() = runTest {
+        val prompt = BiometricFidoUserPrompt(context, FakeLockScreen(locked = false)) { launcher }
+
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } throws
+            BiometricException(BiometricPrompt.ERROR_TIMEOUT, "timed out")
+        assertEquals(UserCheck.TIMED_OUT, prompt.verify("example.com", registering = false))
+        coEvery { launcher.requestAuthentication(any(), any(), any(), any(), any()) } throws
+            BiometricException(BiometricPrompt.ERROR_VENDOR, "vendor error")
+        assertEquals(UserCheck.DECLINED, prompt.verify("example.com", registering = false))
+    }
+
     /** The account list answers [index]; records the accounts it was shown. */
     private fun choose(index: Int?): MutableList<List<String>> {
         val shown = mutableListOf<List<String>>()

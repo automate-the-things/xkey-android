@@ -129,8 +129,8 @@ dropped when the next fragment arrives.
 
 ## FIDO GATT service (0xFFFD)
 
-The phone is also a standard CTAP2 BLE authenticator (CTAP 2.1, Bluetooth
-transport). It has its own `BluetoothGattServer` (`ble/fido/FidoGattServer.kt`),
+The phone is also a standard CTAP2 BLE authenticator (CTAP 2.3, section
+11.4). It has its own `BluetoothGattServer` (`ble/fido/FidoGattServer.kt`),
 with a table, callbacks, queues and framing separate from the xkey service's.
 `XKeyGattService` starts it after the xkey GATT server and stops it with that
 server. It is best effort: the xkey service runs without it. Flags (3 bytes),
@@ -139,10 +139,10 @@ advertising PDU.
 
 | Characteristic | UUID | Properties | Permissions | Value |
 |----------------|------|------------|-------------|-------|
-| fidoControlPoint | `F1D0FFF1-DEAF-ADDA-1234-56789ABCDEF0` | write | write, encrypted MITM | request frames, at most fidoControlPointLength bytes |
-| fidoStatus | `F1D0FFF2-DEAF-ADDA-1234-56789ABCDEF0` | notify (CCCD read/write, encrypted MITM) | none | response frames |
-| fidoControlPointLength | `F1D0FFF3-DEAF-ADDA-1234-56789ABCDEF0` | read | read, encrypted MITM | the client's ATT MTU less 3, clamped to 20..512, 2 bytes big-endian |
-| fidoServiceRevisionBitfield | `F1D0FFF4-DEAF-ADDA-1234-56789ABCDEF0` | read, write | read/write, encrypted MITM | 0x20 (FIDO2 only); a write of anything else is refused |
+| fidoControlPoint | `F1D0FFF1-DEAA-ECEE-B42F-C9BA7ED623BB` | write | write, encrypted MITM | request frames, at most fidoControlPointLength bytes |
+| fidoStatus | `F1D0FFF2-DEAA-ECEE-B42F-C9BA7ED623BB` | notify (CCCD read/write, encrypted MITM) | none | response frames |
+| fidoControlPointLength | `F1D0FFF3-DEAA-ECEE-B42F-C9BA7ED623BB` | read | read, encrypted MITM | the client's ATT MTU less 3, clamped to 20..512, 2 bytes big-endian |
+| fidoServiceRevisionBitfield | `F1D0FFF4-DEAA-ECEE-B42F-C9BA7ED623BB` | read, write | read/write, encrypted MITM | 0x20 (FIDO2 only); a write of anything else is refused |
 
 fidoControlPointLength is 20 until the MTU changes. A longer write to
 fidoControlPoint is refused with `GATT_INVALID_ATTRIBUTE_LENGTH`.
@@ -156,7 +156,8 @@ a CMD frame `CMD | HLEN | LLEN | DATA`, then CONT frames `SEQ | DATA` with SEQ
 0x83, CANCEL 0xBE and ERROR 0xBF. A framing fault is answered with an ERROR
 frame. `FidoBleReassembler` finds the first two, `FidoBleSession` the others:
 
-- INVALID_SEQ for a CONT without a CMD, a wrong SEQ, or a new CMD mid-message;
+- INVALID_SEQ for a CONT without a CMD, a wrong SEQ, or a new CMD other than
+  CANCEL mid-message;
 - INVALID_LEN for an empty frame, a CMD frame under 3 bytes, a message over
   1024 bytes, or a frame carrying more than its CMD declared;
 - INVALID_CMD for an unknown command;
@@ -166,9 +167,11 @@ frame. `FidoBleReassembler` finds the first two, `FidoBleSession` the others:
 Each connected client gets one `FidoBleSession`. A MSG goes to
 `Ctap2Authenticator` (see
 [fido2-phone-backend](../fido2-phone-backend/architecture.md)). While it runs,
-a KEEPALIVE goes out every 400 ms: PROCESSING, then UP_NEEDED once the phone
-prompts the user. CANCEL stops the request, which answers
-CTAP2_ERR_KEEPALIVE_CANCEL. A second MSG while one runs gets ERROR BUSY.
+a KEEPALIVE goes out every 400 ms: PROCESSING, UP_NEEDED once the phone
+prompts the user, and PROCESSING again while an approved registration makes its
+key. CANCEL stops the request, which answers
+CTAP2_ERR_KEEPALIVE_CANCEL; in the middle of a message it also drops that
+message, unanswered. A second MSG while one runs gets ERROR BUSY.
 Replies are fragmented to the ATT MTU less 3 (20 bytes until the MTU changes)
 and notified one at a time; the next frame goes out on `onNotificationSent`.
 Frames go out only while the client has notifications on; turning them off

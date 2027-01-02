@@ -75,10 +75,10 @@ class FidoGattServerSealTest {
     private class PromptingHandler : FidoMessageHandler {
         val requests = Collections.synchronizedList(mutableListOf<ByteArray>())
         val prompts = Collections.synchronizedList(mutableListOf<ByteArray>())
-        override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray {
+        override suspend fun handle(request: ByteArray, onWaitingForUser: (Boolean) -> Unit): ByteArray {
             requests += request
             prompts += request
-            onUserActionNeeded()
+            onWaitingForUser(true)
             return byteArrayOf(Ctap2.OK.toByte())
         }
     }

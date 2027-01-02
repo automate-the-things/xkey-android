@@ -202,7 +202,7 @@ class Ctap2RequestsTest {
 
     @Test
     fun `an optional makeCredential field present as CBOR null is an unexpected type, not an absent one`() {
-        for (key in listOf(5, 6, 7, 9, 10)) refused(Ctap2.ERR_CBOR_UNEXPECTED_TYPE) { mc(key to null) }
+        for (key in 5..10) refused(Ctap2.ERR_CBOR_UNEXPECTED_TYPE) { mc(key to null) }
     }
 
     // --- makeCredential: lengths ---
@@ -304,7 +304,16 @@ class Ctap2RequestsTest {
     fun `a makeCredential option that is not a boolean is an unexpected type`() {
         refused(Ctap2.ERR_CBOR_UNEXPECTED_TYPE) { mc(7 to mapOf("rk" to 1)) }
         refused(Ctap2.ERR_CBOR_UNEXPECTED_TYPE) { mc(7 to mapOf("uv" to "true")) }
-        refused(Ctap2.ERR_CBOR_UNEXPECTED_TYPE) { mc(7 to mapOf("unknown" to null)) }
+        refused(Ctap2.ERR_CBOR_UNEXPECTED_TYPE) { mc(7 to mapOf("up" to null)) }
+    }
+
+    /** CTAP 2.3, sections 6.1.2 (step 5) and 6.2.2 (step 4): an option key not understood is as good as absent. */
+    @Test
+    fun `an option the phone does not know is treated as absent, whatever its value`() {
+        for (value in listOf(true, null, 1, "x", listOf(1))) {
+            assertEquals(mapOf("rk" to true), mc(7 to mapOf("rk" to true, "unknown" to value)).options)
+            assertEquals(mapOf("uv" to true), ga(5 to mapOf("uv" to true, "unknown" to value)).options)
+        }
     }
 
     @Test
@@ -315,10 +324,27 @@ class Ctap2RequestsTest {
     fun `makeCredential with up false is an invalid option`() =
         refused(Ctap2.ERR_INVALID_OPTION) { mc(7 to mapOf("up" to false)) }
 
+    /** CTAP 2.3, section 6.1.2, step 2. */
     @Test
-    fun `a makeCredential pinUvAuthParam is refused, as there is no clientPin`() {
-        refused(Ctap2.ERR_PIN_AUTH_INVALID) { mc(8 to ByteArray(16), 9 to 1) }
-        refused(Ctap2.ERR_PIN_AUTH_INVALID) { mc(8 to ByteArray(0)) }
+    fun `a makeCredential pinUvAuthParam is an invalid parameter, as no protocol is supported`() {
+        for (protocol in listOf(0, 1, 2, 3)) {
+            refused(Ctap2.ERR_INVALID_PARAMETER) { mc(8 to ByteArray(16), 9 to protocol) }
+            refused(Ctap2.ERR_INVALID_PARAMETER) { mc(8 to ByteArray(0), 9 to protocol) }
+        }
+        // Step 2 comes before the algorithms are looked at (step 3).
+        refused(Ctap2.ERR_INVALID_PARAMETER) { mc(4 to emptyList<Any>(), 8 to ByteArray(16), 9 to 1) }
+    }
+
+    @Test
+    fun `a makeCredential pinUvAuthParam without its protocol is a missing parameter`() {
+        refused(Ctap2.ERR_MISSING_PARAMETER) { mc(8 to ByteArray(16)) }
+        refused(Ctap2.ERR_MISSING_PARAMETER) { mc(8 to ByteArray(0)) }
+    }
+
+    @Test
+    fun `a pinUvAuthParam that is not bytes is an unexpected type`() {
+        refused(Ctap2.ERR_CBOR_UNEXPECTED_TYPE) { mc(8 to "0000", 9 to 1) }
+        refused(Ctap2.ERR_CBOR_UNEXPECTED_TYPE) { ga(6 to 1, 7 to 1) }
     }
 
     @Test
@@ -380,7 +406,7 @@ class Ctap2RequestsTest {
             "text-key" to 1
         )
         assertEquals("example.com", request.rpId)
-        assertEquals(mapOf("unknown" to true), request.options)
+        assertTrue(request.options.isEmpty())
     }
 
     // --- getAssertion: required fields and types ---
@@ -430,7 +456,7 @@ class Ctap2RequestsTest {
 
     @Test
     fun `a getAssertion field present as CBOR null is an unexpected type`() {
-        for (key in listOf(1, 2, 3, 4, 5, 7)) refused(Ctap2.ERR_CBOR_UNEXPECTED_TYPE) { ga(key to null) }
+        for (key in 1..7) refused(Ctap2.ERR_CBOR_UNEXPECTED_TYPE) { ga(key to null) }
     }
 
     // --- getAssertion: allowList descriptors ---
@@ -475,9 +501,20 @@ class Ctap2RequestsTest {
     fun `getAssertion with up false is an unsupported option`() =
         refused(Ctap2.ERR_UNSUPPORTED_OPTION) { ga(5 to mapOf("up" to false)) }
 
+    /** CTAP 2.3, section 6.2.2, step 2. */
     @Test
-    fun `a getAssertion pinUvAuthParam is refused, as there is no clientPin`() =
-        refused(Ctap2.ERR_PIN_AUTH_INVALID) { ga(6 to ByteArray(16), 7 to 1) }
+    fun `a getAssertion pinUvAuthParam is an invalid parameter, as no protocol is supported`() {
+        for (protocol in listOf(0, 1, 2, 3)) {
+            refused(Ctap2.ERR_INVALID_PARAMETER) { ga(6 to ByteArray(16), 7 to protocol) }
+            refused(Ctap2.ERR_INVALID_PARAMETER) { ga(6 to ByteArray(0), 7 to protocol) }
+        }
+    }
+
+    @Test
+    fun `a getAssertion pinUvAuthParam without its protocol is a missing parameter`() {
+        refused(Ctap2.ERR_MISSING_PARAMETER) { ga(6 to ByteArray(16)) }
+        refused(Ctap2.ERR_MISSING_PARAMETER) { ga(6 to ByteArray(0)) }
+    }
 
     @Test
     fun `a getAssertion extension key that is not text is an unexpected type`() =
@@ -521,6 +558,6 @@ class Ctap2RequestsTest {
     fun `unknown getAssertion keys and options are ignored`() {
         val request = ga(5 to mapOf("unknown" to false), 8 to listOf(1), "text-key" to true)
         assertNull(request.allowList)
-        assertEquals(mapOf("unknown" to false), request.options)
+        assertTrue(request.options.isEmpty())
     }
 }

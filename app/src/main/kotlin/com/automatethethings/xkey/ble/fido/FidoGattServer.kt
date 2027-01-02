@@ -80,11 +80,11 @@ class FidoGattServer(
      */
     private val handler: FidoMessageHandler = handler.let { authenticator ->
         object : FidoMessageHandler {
-            override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray =
+            override suspend fun handle(request: ByteArray, onWaitingForUser: (waiting: Boolean) -> Unit): ByteArray =
                 if (appSealed()) {
                     byteArrayOf(Ctap2.ERR_OPERATION_DENIED.toByte())
                 } else {
-                    authenticator.handle(request, onUserActionNeeded)
+                    authenticator.handle(request, onWaitingForUser)
                 }
         }
     }
@@ -700,7 +700,11 @@ class BiometricFidoUserPrompt(
         } catch (e: BiometricLockoutException) {
             UserCheck.DECLINED
         } catch (e: BiometricException) {
-            if (e.errorCode in UNAVAILABLE_CODES) UserCheck.UNAVAILABLE else UserCheck.DECLINED
+            when (e.errorCode) {
+                in UNAVAILABLE_CODES -> UserCheck.UNAVAILABLE
+                androidx.biometric.BiometricPrompt.ERROR_TIMEOUT -> UserCheck.TIMED_OUT
+                else -> UserCheck.DECLINED
+            }
         } catch (e: CancellationException) {
             // Client gone or CANCEL: never a user check (CancellationException is an IllegalStateException).
             throw e
@@ -713,8 +717,8 @@ class BiometricFidoUserPrompt(
     /**
      * The account chooser: one list screen with every account, in order, as
      * plain text, under the RP. A tap picks its account; Cancel, back or an
-     * answer outside the list declines, as does any other failure. The user
-     * check prompt follows the choice.
+     * answer outside the list declines, as does any other failure. It follows
+     * the user check prompt.
      */
     override suspend fun chooseAccount(rpId: String, accounts: List<String>): Int? {
         val l = launcher() ?: return null

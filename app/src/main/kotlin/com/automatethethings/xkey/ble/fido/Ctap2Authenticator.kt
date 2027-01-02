@@ -22,7 +22,7 @@ import com.automatethethings.xkey.util.sha256
 import java.nio.ByteBuffer
 import kotlin.coroutines.cancellation.CancellationException
 
-/** CTAP2 command bytes and status codes (CTAP 2.1, "Status codes"). */
+/** CTAP2 command bytes and status codes (CTAP 2.3, sections 8.1 and 8.2). */
 object Ctap2 {
     const val CMD_MAKE_CREDENTIAL = 0x01
     const val CMD_GET_ASSERTION = 0x02
@@ -30,6 +30,7 @@ object Ctap2 {
 
     const val OK = 0x00
     const val ERR_INVALID_COMMAND = 0x01
+    const val ERR_INVALID_PARAMETER = 0x02
     const val ERR_INVALID_LENGTH = 0x03
     const val ERR_CBOR_UNEXPECTED_TYPE = 0x11
     const val ERR_INVALID_CBOR = 0x12
@@ -41,8 +42,7 @@ object Ctap2 {
     const val ERR_INVALID_OPTION = 0x2C
     const val ERR_KEEPALIVE_CANCEL = 0x2D
     const val ERR_NO_CREDENTIALS = 0x2E
-    const val ERR_PIN_AUTH_INVALID = 0x33
-    const val ERR_PIN_REQUIRED = 0x36
+    const val ERR_USER_ACTION_TIMEOUT = 0x2F
     const val ERR_OTHER = 0x7F
 
     /** COSE algorithm ES256, the only one this authenticator creates. */
@@ -75,6 +75,9 @@ enum class UserCheck {
 
     /** The user cancelled or failed the prompt. */
     DECLINED,
+
+    /** The prompt closed by itself because nobody answered it in time. */
+    TIMED_OUT,
 
     /** The phone has no way to prompt (nothing enrolled, no prompt available). */
     UNAVAILABLE
@@ -149,23 +152,28 @@ interface FidoCredentialBackend {
 interface FidoMessageHandler {
     /**
      * @param request a CTAP2 command byte followed by its CBOR parameters.
-     * @param onUserActionNeeded called when the handler starts waiting for the user.
+     * @param onWaitingForUser called with true when the handler starts waiting
+     *   for the user and with false when it goes on without them.
      * @return a CTAP2 status byte followed by the CBOR response, if any.
      */
-    suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit = {}): ByteArray
+    suspend fun handle(request: ByteArray, onWaitingForUser: (waiting: Boolean) -> Unit = {}): ByteArray
 }
 
 /**
  * A CTAP2 authenticator: authenticatorGetInfo, authenticatorGetAssertion and
- * authenticatorMakeCredential over a [FidoCredentialBackend].
+ * authenticatorMakeCredential over a [FidoCredentialBackend], as CTAP 2.3
+ * defines them (sections 6.1.2, 6.2.2 and 6.4).
  *
  * Every assertion and registration asks the user on the phone first, so user
  * presence is always real. When the prompt passes, the user was verified and
  * the UV flag says so; when it is declined the answer is
- * CTAP2_ERR_OPERATION_DENIED; when the phone cannot prompt and the client
- * required verification, [UserVerificationCompliance] refuses and the answer
- * is CTAP2_ERR_PIN_REQUIRED; otherwise CTAP2_ERR_OPERATION_DENIED, because
- * nothing can establish presence. No refusal signs anything.
+ * CTAP2_ERR_OPERATION_DENIED, and when a verification the client required
+ * times out CTAP2_ERR_USER_ACTION_TIMEOUT. A client that requires verification
+ * of a phone whose getInfo says it has none is refused with
+ * CTAP2_ERR_INVALID_OPTION before anything is looked up or prompted for; a
+ * phone that cannot prompt for any other reason answers
+ * CTAP2_ERR_OPERATION_DENIED, because nothing can establish presence. No
+ * refusal signs anything.
  */
 class Ctap2Authenticator(
     private val backend: FidoCredentialBackend,
@@ -174,15 +182,15 @@ class Ctap2Authenticator(
 
     private class CtapError(val status: Int) : Exception()
 
-    override suspend fun handle(request: ByteArray, onUserActionNeeded: () -> Unit): ByteArray {
+    override suspend fun handle(request: ByteArray, onWaitingForUser: (waiting: Boolean) -> Unit): ByteArray {
         if (request.isEmpty()) return status(Ctap2.ERR_INVALID_COMMAND)
         return try {
             when (request[0].toInt() and 0xFF) {
                 Ctap2.CMD_GET_INFO -> response(getInfo())
                 Ctap2.CMD_GET_ASSERTION ->
-                    response(getAssertion(Ctap2Requests.getAssertion(request), onUserActionNeeded))
+                    response(getAssertion(Ctap2Requests.getAssertion(request), onWaitingForUser))
                 Ctap2.CMD_MAKE_CREDENTIAL ->
-                    response(makeCredential(Ctap2Requests.makeCredential(request), onUserActionNeeded))
+                    response(makeCredential(Ctap2Requests.makeCredential(request), onWaitingForUser))
                 else -> status(Ctap2.ERR_INVALID_COMMAND)
             }
         } catch (e: Ctap2RequestException) {
@@ -212,22 +220,44 @@ class Ctap2Authenticator(
         10 to listOf(mapOf("alg" to Ctap2.ALG_ES256, "type" to "public-key"))
     )
 
-    /** [request] passed [Ctap2Requests]: every entity is well formed and up is not false. */
-    private suspend fun getAssertion(request: GetAssertionRequest, onUserActionNeeded: () -> Unit): Map<Any, Any?> {
+    /**
+     * [request] passed [Ctap2Requests]: every entity is well formed and up is
+     * not false.
+     *
+     * A client that required verification learns that the phone holds no
+     * passkey for it only once the user is verified; one that did not is told
+     * at once, without a prompt (CTAP 2.3, section 6.2.2, steps 6 to 8).
+     *
+     * While the passkey signs, the phone still counts as waiting for the user:
+     * its key may ask for a prompt of its own, which the backend does not
+     * report.
+     */
+    private suspend fun getAssertion(
+        request: GetAssertionRequest,
+        onWaitingForUser: (waiting: Boolean) -> Unit
+    ): Map<Any, Any?> {
         val rpId = request.rpId
         val clientDataHash = request.clientDataHash
         val allowList = request.allowList
-        val uvRequested = request.options["uv"] == true
+        val uvRequested = verificationRequested(request.options)
+        // rk has no meaning in an assertion, with either value.
+        if ("rk" in request.options) throw CtapError(Ctap2.ERR_UNSUPPORTED_OPTION)
 
+        // Listed before any prompt: only a passkey as it was then can sign.
         val available = backend.credentials(rpId)
         val candidates = if (allowList != null) {
             available.filter { cred -> allowList.any { it.contentEquals(cred.id) } }
         } else {
             available.filter { it.discoverable }
         }
-        val credential = pick(rpId, candidates, discovered = allowList == null, onUserActionNeeded)
+        if (candidates.isEmpty() && !uvRequested) throw CtapError(Ctap2.ERR_NO_CREDENTIALS)
 
-        val verified = approve(rpId, registering = false, uvRequested, onUserActionNeeded)
+        onWaitingForUser(true)
+        val verified = approve(rpId, registering = false, uvRequested)
+        if (candidates.isEmpty()) throw CtapError(Ctap2.ERR_NO_CREDENTIALS)
+        val userSelects = allowList == null && candidates.size > 1
+        val credential = if (userSelects) choose(rpId, candidates) else candidates.first()
+
         val flags = UserVerificationCompliance.flags(userPresent = true, userVerified = verified)
         val rpIdHash = sha256(rpId.toByteArray(Charsets.UTF_8))
         val signed = backend.sign(
@@ -242,6 +272,8 @@ class Ctap2Authenticator(
             3 to signed.signature
         )
         credential.userHandle?.let { response[4] = mapOf("id" to it) }
+        // userSelected: the client need not ask which account was meant.
+        if (userSelects) response[6] = true
         return response
     }
 
@@ -249,17 +281,29 @@ class Ctap2Authenticator(
      * [request] passed [Ctap2Requests]: every entity is well formed, a
      * "public-key" ES256 parameter was offered and up is not false.
      * Attestation "none" signs nothing, so the client data hash is unused.
+     *
+     * An excluded passkey is named only after the user was asked. A client
+     * that did not require verification then learns of it whatever the user
+     * answered, approval, refusal or no answer (CTAP 2.3, section 6.1.2,
+     * step 12); one that did learns of it only once the user is verified.
      */
-    private suspend fun makeCredential(request: MakeCredentialRequest, onUserActionNeeded: () -> Unit): Map<Any, Any?> {
+    private suspend fun makeCredential(
+        request: MakeCredentialRequest,
+        onWaitingForUser: (waiting: Boolean) -> Unit
+    ): Map<Any, Any?> {
         val rpId = request.rpId
         val excludeList = request.excludeList
-        val uvRequested = request.options["uv"] == true
+        val uvRequested = verificationRequested(request.options)
+        // No enterprise attestation here, whatever kind is asked for.
+        if (request.enterpriseAttestation) throw CtapError(Ctap2.ERR_INVALID_PARAMETER)
 
         val existing = if (excludeList != null) backend.credentials(rpId) else emptyList()
         val excluded = excludeList?.any { id -> existing.any { it.id.contentEquals(id) } } == true
 
-        val verified = approve(rpId, registering = true, uvRequested, onUserActionNeeded)
+        onWaitingForUser(true)
+        val verified = approve(rpId, registering = true, uvRequested, excluded)
         if (excluded) throw CtapError(Ctap2.ERR_CREDENTIAL_EXCLUDED)
+        onWaitingForUser(false)
 
         val made = backend.create(
             CredentialRequest(
@@ -283,21 +327,24 @@ class Ctap2Authenticator(
     }
 
     /**
-     * The credential an assertion signs with. An allow list names the
-     * client's own choice, and a single discoverable passkey needs none; with
-     * several discoverable passkeys the owner picks the account on the phone,
-     * and only one of those offered can be picked. A declined choice is
-     * CTAP2_ERR_OPERATION_DENIED.
+     * Whether the client requires user verification. Refused when getInfo
+     * says the phone has none (CTAP 2.3, step 5 of section 6.1.2 and step 4
+     * of section 6.2.2).
      */
-    private suspend fun pick(
-        rpId: String,
-        candidates: List<FidoCredential>,
-        discovered: Boolean,
-        onUserActionNeeded: () -> Unit
-    ): FidoCredential {
-        if (candidates.isEmpty()) throw CtapError(Ctap2.ERR_NO_CREDENTIALS)
-        if (!discovered || candidates.size == 1) return candidates.first()
-        onUserActionNeeded()
+    private fun verificationRequested(options: Map<String, Boolean>): Boolean {
+        val requested = options["uv"] == true
+        if (requested && !backend.userVerificationAvailable) throw CtapError(Ctap2.ERR_INVALID_OPTION)
+        return requested
+    }
+
+    /**
+     * The one of several discoverable passkeys an assertion signs with. An
+     * allow list names the client's own choice, and a single discoverable
+     * passkey needs none; with several the owner picks the account on the
+     * phone, and only one of those offered can be picked. A declined choice
+     * is CTAP2_ERR_OPERATION_DENIED.
+     */
+    private suspend fun choose(rpId: String, candidates: List<FidoCredential>): FidoCredential {
         val chosen = backend.chooseCredential(rpId, candidates)
         return candidates.firstOrNull { chosen != null && it.id.contentEquals(chosen.id) }
             ?: throw CtapError(Ctap2.ERR_OPERATION_DENIED)
@@ -305,18 +352,27 @@ class Ctap2Authenticator(
 
     /**
      * Ask the user on the phone. Returns whether the user was verified;
-     * throws the refusal otherwise.
+     * throws the refusal otherwise. With [excluded] a user who was asked and
+     * did not approve is answered like one who did, unless the client
+     * required verification.
      */
     private suspend fun approve(
         rpId: String,
         registering: Boolean,
         uvRequested: Boolean,
-        onUserActionNeeded: () -> Unit
+        excluded: Boolean = false
     ): Boolean {
-        onUserActionNeeded()
-        return when (backend.checkUser(rpId, registering)) {
+        val check = backend.checkUser(rpId, registering)
+        val asked = check == UserCheck.DECLINED || check == UserCheck.TIMED_OUT
+        if (asked && excluded && !uvRequested) throw CtapError(Ctap2.ERR_CREDENTIAL_EXCLUDED)
+        return when (check) {
             UserCheck.VERIFIED -> true
             UserCheck.DECLINED -> throw CtapError(Ctap2.ERR_OPERATION_DENIED)
+            // Only a verification that was required has a timeout status; an
+            // approval that did not come is a refusal (CTAP 2.3, step 11 of
+            // section 6.1.2 and step 6 of section 6.2.2).
+            UserCheck.TIMED_OUT ->
+                throw CtapError(if (uvRequested) Ctap2.ERR_USER_ACTION_TIMEOUT else Ctap2.ERR_OPERATION_DENIED)
             UserCheck.UNAVAILABLE -> {
                 try {
                     UserVerificationCompliance.enforce(
@@ -326,7 +382,9 @@ class Ctap2Authenticator(
                         ceremony = if (registering) "Passkey registration for $rpId" else "Passkey assertion for $rpId"
                     )
                 } catch (e: UserVerificationRequiredException) {
-                    throw CtapError(Ctap2.ERR_PIN_REQUIRED)
+                    // No clientPin the client could fall back on, so not
+                    // CTAP2_ERR_PUAT_REQUIRED.
+                    throw CtapError(Ctap2.ERR_OPERATION_DENIED)
                 }
                 // Without a prompt nothing shows a person is there.
                 throw CtapError(Ctap2.ERR_OPERATION_DENIED)
