@@ -418,6 +418,7 @@ class SettingsActivity : AppCompatActivity() {
         buildPinManagementSection(rootLinearLayout)
         buildAppLockSection(rootLinearLayout)
         buildEnterprisePolicySection(rootLinearLayout, messages)
+        buildLicencesSection(rootLinearLayout)
     }
 
     /** Removes [view] from its parent, if it still has one. */

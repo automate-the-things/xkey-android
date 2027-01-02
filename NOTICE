@@ -16,14 +16,22 @@ This software is dual-licensed:
 
 THIRD-PARTY COMPONENTS
 
-This software uses the following open-source components:
+This software uses the following open-source components. The complete list, with
+the version, copyright lines and licence text of every part built into the app,
+is app/src/main/res/raw/third_party_notices.md. The app shows it under Settings,
+Licences.
 
 ## AndroidX (Jetpack) libraries
+Core, AppCompat, Activity, Fragment, Lifecycle, Security Crypto, Biometric,
+DataStore, Room, Credentials, ExifInterface, CameraX and Media3. The icon
+ic_chevron_right of the app has the drawing of exo_ic_chevron_right in Media3.
 Copyright (c) The Android Open Source Project
 License: Apache License 2.0
 https://developer.android.com/jetpack/androidx
 
 ## Material Components for Android
+The icon ic_check_circle of the app has the drawing of ic_mtrl_checked_circle in
+this library.
 Copyright (c) The Android Open Source Project
 License: Apache License 2.0
 https://github.com/material-components/material-components-android

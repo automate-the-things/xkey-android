@@ -13,8 +13,9 @@
 #   2. dispatches release.yml again for each alpha tag on main that awaits
 #      publication, when all of these hold:
 #      - no published (not draft) release holds xkey-android-<tag>.apk,
-#        SHA256SUMS and signer-cert-sha256.txt, plus xkey-android-<tag>.aab
-#        and xkey-android-<tag>.cdx.json (the SBOM), each when the tag's own
+#        SHA256SUMS and signer-cert-sha256.txt, plus xkey-android-<tag>.aab,
+#        xkey-android-<tag>.cdx.json (the SBOM) and
+#        third-party-notices-<tag>.md, each when the tag's own
 #        release.yml publishes one, all fully uploaded;
 #      - the tagged commit is at most LOOKBACK_DAYS old;
 #      - no release.yml run for the tag is queued or running, and it has had
@@ -214,6 +215,10 @@ jobs:
             # The same for the SBOM.
             if git grep -qF "xkey-android-\$TAG.cdx.json" "refs/tags/$rtag" -- .github/workflows/release.yml; then
               required+=("xkey-android-$rtag.cdx.json")
+            fi
+            # The same for the third-party notices.
+            if git grep -qF "third-party-notices-\$TAG.md" "refs/tags/$rtag" -- .github/workflows/release.yml; then
+              required+=("third-party-notices-$rtag.md")
             fi
             complete=1
             for name in "${required[@]}"; do

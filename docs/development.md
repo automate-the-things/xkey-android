@@ -284,3 +284,7 @@ still passes without it.
 | Lint report | `app/build/reports/lint-results-debug.html` |
 | Coverage report | `app/build/reports/jacoco/coverageReport/html/index.html` |
 | SBOM | `app/build/reports/sbom/xkey-release.cdx.json` |
+| Third-party notices | `app/src/main/res/raw/third_party_notices.md`; `make notices` writes the file, commit it |
+
+After a change of a library or its version, run `make notices` and commit the
+file. `make licence-check` fails and names each part that has no entry in it.

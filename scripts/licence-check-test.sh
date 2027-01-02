@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests scripts/licence-check.sh with small SBOMs and allowlists, so it runs
-# offline and without Gradle. `make licence-check-test`.
+# Tests scripts/licence-check.sh, and scripts/notices.sh whose file it reads, with
+# small SBOMs and allowlists, so it runs offline and without Gradle (needs bash,
+# jq and the JDK's jar). `make licence-check-test`.
 set -euo pipefail
 
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
@@ -8,14 +9,30 @@ TMP=$(mktemp -d)
 # shellcheck disable=SC2064  # expand TMP now
 trap "rm -rf '${TMP}'" EXIT INT TERM
 runs=0 fails=0
-SBOM=${TMP}/sbom.json LIST=${TMP}/allowlist
+SBOM=${TMP}/sbom.json LIST=${TMP}/allowlist NOTICES=${TMP}/notices.md
 
-# expect name want-rc want-text: run the check on SBOM and LIST and compare its
-# exit status and output.
+# expect name want-rc want-text: run the check on SBOM and LIST, with notices
+# that hold every part of SBOM, and compare its exit status and output.
 expect() {
+	notices
+	expect_notices "$@"
+}
+
+# notices: an entry with a licence text for every component of SBOM. An SBOM that
+# cannot be read gets none; the check refuses it before it reads the notices.
+notices() {
+	jq -r '[.components | recurse(.[].components | arrays) | .[]
+			| "## \(.group):\(.name) \(.version)", "",
+				(.licenses[] | "- Licence: \(.expression // .license.id // .license.name), text 1"), ""]
+		+ ["# Licence texts", "", "## Text 1: MIT", "", "~~~~text", "## The text", "~~~~"] | .[]' \
+		"${SBOM}" > "${NOTICES}" 2> /dev/null || : > "${NOTICES}"
+}
+
+# expect_notices name want-rc want-text: the same with NOTICES as it is.
+expect_notices() {
 	local name=$1 want=$2 text=$3 rc=0 out
 	runs=$((runs + 1))
-	out=$("${SCRIPT_DIR}/licence-check.sh" "${SBOM}" "${LIST}" 2>&1) || rc=$?
+	out=$("${SCRIPT_DIR}/licence-check.sh" "${SBOM}" "${LIST}" "${NOTICES}" 2>&1) || rc=$?
 	if [ "${rc}" -ne "${want}" ] || [[ "${out}" != *"${text}"* ]]; then
 		fails=$((fails + 1))
 		echo "FAIL ${name}: exit ${rc}, want ${want} and '${text}'; output: ${out}"
@@ -139,6 +156,62 @@ jq '.components[1] as $lib | .components[0].components = [$lib | .name = "middle
 	| .components = [$lib | .name = "deep"]]' "${SBOM}" > "${TMP}/nested.json" && mv "${TMP}/nested.json" "${SBOM}"
 expect "nested dependency" 1 "com.example:deep 1.0: GPL-3.0-only"
 expect "second dependency" 1 "com.example:lib 1.0: GPL-3.0-only"
+
+# The notices name every part with the text of its licence.
+sbom '[{"license": {"id": "Apache-2.0"}}]'
+notices
+sed -i 's/^## com\.example:lib 1\.0$/## com.example:lib 0.9/' "${NOTICES}"
+expect_notices "part_without_a_notice_fails" 1 "com.example:lib 1.0: no entry in the notices"
+notices
+sed -i '/^- Licence: Apache-2\.0/d' "${NOTICES}"
+expect_notices "notice_without_its_text_fails, no licence named" 1 "com.example:lib 1.0: no text of Apache-2.0 in the notices"
+notices
+sed -i 's/^\(- Licence: Apache-2\.0, text\) 1$/\1 2/' "${NOTICES}"
+expect_notices "notice_without_its_text_fails, no such text" 1 "com.example:lib 1.0: no text of Apache-2.0 in the notices"
+notices
+sed -i '/^## The text$/d' "${NOTICES}"
+expect_notices "notice_without_its_text_fails, empty text" 1 "com.example:first 2.0: no text of MIT in the notices"
+rm "${NOTICES}"
+expect_notices "missing notices" 1 "not a readable file"
+
+# notices.sh: a part that packs a licence, a NOTICE file and a source header, and
+# one that packs nothing. A heading in the NOTICE file is text, not an entry.
+mkdir -p "${TMP}/lib/META-INF" "${TMP}/first"
+printf '## com.example:other 1.0\nThis product holds work of Example.\n' > "${TMP}/lib/META-INF/NOTICE"
+printf 'Apache License\nVersion 2.0, January 2004\nThe terms of lib.\n' > "${TMP}/lib/META-INF/LICENSE"
+printf '/*\n * Copyright 2020 Example Authors\n */\nclass A {}\n' > "${TMP}/lib/A.java"
+echo 'class B {}' > "${TMP}/first/B.java"
+jar cf "${TMP}/lib.jar" -C "${TMP}/lib" .
+jar cf "${TMP}/first.jar" -C "${TMP}/first" .
+printf 'library\tcom.example:%s\t%s\n' lib:1.0 "${TMP}/lib.jar" first:2.0 "${TMP}/first.jar" > "${TMP}/files.tsv"
+# written name want-rc want-text: run notices.sh on SBOM and compare.
+written() {
+	local rc=0 out
+	runs=$((runs + 1))
+	out=$("${SCRIPT_DIR}/notices.sh" "${SBOM}" "${TMP}/files.tsv" "${NOTICES}" 2>&1 && cat "${NOTICES}") || rc=$?
+	if [ "${rc}" -ne "$2" ] || [[ "${out}" != *"$3"* ]]; then
+		fails=$((fails + 1))
+		echo "FAIL $1: exit ${rc}, want $2 and '$3'; output: ${out}"
+	fi
+}
+sbom '[{"license": {"id": "Apache-2.0"}}]'
+written "a licence without a text" 1 "com.example:first 2.0: packs no text of its licence MIT"
+jq '.components[0].licenses[0].license.id = "Apache-2.0"' "${SBOM}" > "${TMP}/apache.json" && mv "${TMP}/apache.json" "${SBOM}"
+written "notice_file_of_a_part_is_kept" 0 '- Notice file: META-INF/NOTICE
+
+~~~~text
+## com.example:other 1.0
+This product holds work of Example.
+~~~~'
+expect_notices "notices.sh writes what the check reads" 0 "every dependency's licence is covered"
+written "the text a part packs" 0 'The terms of lib.'
+written "copyright line of a source header" 0 '- Copyright 2020 Example Authors
+'
+written "no copyright line" 0 '- The files published for this part hold no copyright line.'
+sed -i -e '/^## com\.example:other 1\.0$/d' -e '/^This product holds/d' "${NOTICES}"
+expect_notices "notice_file_of_a_part_is_kept, text taken out" 1 "com.example:lib 1.0: no text of its file META-INF/NOTICE in the notices"
+sed -i '/first:2\.0/d' "${TMP}/files.tsv"
+written "a part without files" 1 "com.example:first 2.0: no file of it"
 
 # A list that cannot be read in full fails, whatever the SBOM holds.
 sbom '[{"license": {"id": "MIT"}}]'
