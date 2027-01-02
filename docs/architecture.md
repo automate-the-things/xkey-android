@@ -197,7 +197,7 @@ com.automatethethings.xkey
 | `compileSdk` | 37 |
 | Required hardware | Bluetooth LE; fingerprint, USB accessory and camera are optional |
 | Database | Room v16 (`xkey_credentials.db`) |
-| License | AGPL-3.0 / Commercial dual license |
+| License | `AGPL-3.0-only` (version 3 only) or commercial |
 | Package | `com.automatethethings.xkey` |
 
 ## Component map

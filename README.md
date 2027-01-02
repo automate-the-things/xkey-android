@@ -342,6 +342,6 @@ Release builds are signed with credentials kept outside the repository. See
 
 ## License
 
-Dual-licensed: GNU Affero General Public License v3.0 ([LICENSE](LICENSE)) or
-a commercial licence ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). See
+Dual-licensed: GNU Affero General Public License, version 3 only
+(`AGPL-3.0-only`, [LICENSE](LICENSE)), or a commercial licence ([LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md)). See
 [NOTICE](NOTICE) for third-party components.
