@@ -3,7 +3,7 @@
 .PHONY: help build clean test test-shard unit-shard-weights coverage-merge integration-test protocol-test webauthn-test install \
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
 	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native \
-	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
+	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test notices docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
 	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test codeql-sources-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test argon2-reference-kat store-graphics test-pkgs-test tlsproof
 
@@ -400,10 +400,19 @@ sbom: ## Write the release APK's CycloneDX JSON SBOM, every dependency on releas
 sbom-check-test: ## Test sbom-check.sh, the SBOM's shape check, against a small SBOM and broken copies of it (bash + jq, offline)
 	./scripts/sbom-check-test.sh
 
-licence-check: sbom ## Generate the release SBOM and fail on a dependency whose licence docs/licence-allowlist does not cover (needs jq)
-	./scripts/licence-check.sh $(SBOM) docs/licence-allowlist
+# The one file of notices: the app's Licences screen reads it and a release
+# publishes it.
+NOTICES := app/src/main/res/raw/third_party_notices.md
+NOTICES_FILES := app/build/reports/sbom/notices-files.tsv
+notices: sbom ## Write the third-party notices from the release SBOM and the files of its parts (needs jq, a JDK and the network); commit the result
+	NOTICES_SBOM=$(CURDIR)/$(SBOM) NOTICES_OUT=$(CURDIR)/$(NOTICES_FILES) \
+	  $(GRADLE) --no-configuration-cache --init-script scripts/notices.init.gradle :app:noticesParts
+	./scripts/notices.sh $(SBOM) $(NOTICES_FILES) $(NOTICES)
 
-licence-check-test: ## Test licence-check.sh, the dependency licence check, against small SBOMs and allowlists (bash + jq, offline)
+licence-check: sbom ## Generate the release SBOM and fail on a dependency whose licence docs/licence-allowlist does not cover or that has no entry with its licence text in the notices (needs jq)
+	./scripts/licence-check.sh $(SBOM) docs/licence-allowlist $(NOTICES)
+
+licence-check-test: ## Test licence-check.sh, the dependency licence check, and notices.sh, which writes the notices it reads, against small SBOMs and allowlists (bash + jq + jar, offline)
 	./scripts/licence-check-test.sh
 
 docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and integration images (skips a tag the daemon holds)

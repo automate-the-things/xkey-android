@@ -2,13 +2,15 @@
 # Checks every component of a CycloneDX JSON SBOM, nested ones included, against
 # a licence allowlist; docs/licence-allowlist describes the format at its top.
 # Prints one line per dependency the list does not cover and exits 1. Whatever
-# it cannot read (either file, a list line, a licence expression) fails too.
+# it cannot read (any file, a list line, a licence expression) fails too.
+# Then does the same for every component the third-party notices do not name with
+# the text of each of its licences; scripts/notices.sh writes them.
 # Needs bash and jq, no network; `make licence-check` runs it.
-#   scripts/licence-check.sh <sbom.json> <allowlist>
+#   scripts/licence-check.sh <sbom.json> <allowlist> <notices.md>
 set -euo pipefail
 
-[ $# -eq 2 ] || { echo "usage: $0 <sbom.json> <allowlist>" >&2; exit 2; }
-SBOM=$1 ALLOWLIST=$2
+[ $# -eq 3 ] || { echo "usage: $0 <sbom.json> <allowlist> <notices.md>" >&2; exit 2; }
+SBOM=$1 ALLOWLIST=$2 NOTICES=$3
 SCRIPT_DIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 
 # report file lines: one message per line, then fail.
@@ -94,4 +96,34 @@ if ! uncovered=$(jq -r --argjson list "${list}" '
 	report "${SBOM}" "cannot be read"
 fi
 [ -z "${uncovered}" ] || report "${SBOM}" "${uncovered}"
-echo "licence-check: ${SBOM}: every dependency's licence is covered by ${ALLOWLIST}"
+
+# The notices: an entry is "## group:name version" with "- Licence: name, text N"
+# lines, text N is under "## Text N: id", and "- Notice file: path" has the text
+# of that file right after it. A text stands between two lines of ~~~~.
+if [ ! -f "${NOTICES}" ] || [ ! -r "${NOTICES}" ]; then report "${NOTICES}" "not a readable file"; fi
+if ! missing=$(jq -r --rawfile notices "${NOTICES}" '
+	(reduce ($notices | split("\n"))[] as $line ({at: "", fenced: false, notice: "", licences: {}, texts: {}, empty: {}};
+		if .fenced then
+			if $line == "~~~~" then .fenced = false | .notice = ""
+			elif $line | test("\\S") | not then .
+			elif .notice != "" then del(.empty[.at][.notice])
+			else .texts[.at] = true end
+		elif $line == "~~~~text" then .fenced = true
+		elif $line | startswith("## Text ") then .at = ($line | ltrimstr("## Text ") | split(":")[0]) | .notice = ""
+		elif $line | startswith("## ") then .at = ($line | ltrimstr("## ")) | .notice = "" | .licences[.at] = {}
+		elif $line | startswith("- Licence: ") then
+			($line | ltrimstr("- Licence: ") | split(", text ")) as $f | .licences[.at][$f[:-1] | join(", text ")] = $f[-1]
+		elif $line | startswith("- Notice file: ") then
+			.notice = ($line | ltrimstr("- Notice file: ")) | .empty[.at][.notice] = true
+		else . end)) as $n
+	| .components | recurse(.[].components | arrays) | .[]
+	| "\(.group // ""):\(.name) \(.version)" as $part
+	| if $n.licences[$part] == null then "\($part): no entry in the notices"
+		else (.licenses[] | .expression // .license.id // .license.name
+				| select($n.texts[$n.licences[$part][.] // ""] | not) | "\($part): no text of \(.) in the notices"),
+			($n.empty[$part] // {} | keys[] | "\($part): no text of its file \(.) in the notices") end' "${SBOM}"); then
+	report "${NOTICES}" "cannot be read"
+fi
+[ -z "${missing}" ] || report "${NOTICES}" "${missing}
+run make notices and commit the file"
+echo "licence-check: ${SBOM}: every dependency's licence is covered by ${ALLOWLIST}, and ${NOTICES} holds its text"
