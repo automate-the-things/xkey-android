@@ -1,6 +1,6 @@
 # Administrator guide
 
-> **Status: REFERENCE** · Scope: deploying the app in an organization with a signed policy · Last verified: 2026-12-28
+> **Status: REFERENCE** · Scope: deploying the app in an organization with a signed policy · Last verified: 2027-01-02
 > How to deploy the app in an organization: managed configuration, the signed policy, the settings to know, backup and upgrades.
 
 The app takes its rules from one policy file signed by a security officer (SO).
@@ -16,14 +16,22 @@ are strings and none has a default.
 | Key | Value | Effect |
 |---|---|---|
 | `so_policy` | The signed policy file as JSON text | The policy to apply. Blank or absent delivers nothing and removes nothing |
-| `so_key_pin` | SHA-256 of the SO public key (SubjectPublicKeyInfo, DER), 64 hex digits | The only SO key the app accepts from managed configuration |
-| `so_key` | The SO public key (SubjectPublicKeyInfo, DER) in standard padded base64, at most 1024 bytes | The key itself. The first policy needs it |
+| `so_key_pin` | SHA-256 of the SO public key (SubjectPublicKeyInfo, DER), 64 hex digits | The only SO key the app accepts from managed configuration, and the only one it accepts as its first key from anywhere |
+| `so_key` | The SO public key (SubjectPublicKeyInfo, DER) in standard padded base64, at most 1024 bytes | The key itself. The first policy needs it. Without `so_key_pin`, it also names the only key the app accepts as its first key |
 
 There is no managed configuration key for a single app setting. Settings are
 controlled only through the fields of the signed policy.
 
 A pin that is not 64 hex digits is refused with `PIN_MISMATCH`. A key that is
 not valid base64, or is longer than 1024 bytes, is refused with `BAD_FORMAT`.
+While the phone has no SO key, such a value refuses every first policy, also one
+from a paired desktop. So do an `so_key_pin` and an `so_key` that name different
+keys, with `PIN_MISMATCH`.
+
+To fix the key before any policy arrives, set `so_key_pin` or `so_key` without
+`so_policy`. The app reads the two values each time a first policy arrives. Once
+the phone has an SO key, they matter only for a policy from managed
+configuration.
 
 The app reads the managed configuration when its process starts and when Android
 reports a change while the process runs. It handles the same three values only
@@ -198,7 +206,9 @@ come through managed configuration or from a paired desktop.
 A paired desktop can send the policy with the `local.setPolicy` method, with the
 text of the policy file in `envelope`. The first policy also needs the SO public
 key in `soKeySpki` (SubjectPublicKeyInfo, DER, in standard base64); a phone that
-already has an SO key ignores it. The phone answers a refused policy with
+already has an SO key ignores it. If the managed configuration names a key, the
+first policy must bring that key; another one is refused with `PIN_MISMATCH`. If
+it names none, the phone trusts the key that the desktop brings. The phone answers a refused policy with
 `OPERATION_DENIED` and the text "Policy refused:" followed by the reason.
 
 ### When a policy is refused
@@ -212,12 +222,12 @@ A refused policy changes nothing: the policy in force stays.
 | `BAD_SIGNATURE` | The signature does not verify |
 | `WRONG_KEY` | The policy is signed with another key than the accepted one |
 | `NO_KEY` | The phone has no SO key and none was delivered |
-| `PIN_MISMATCH` | No available key matches `so_key_pin`, or the pin is malformed |
+| `PIN_MISMATCH` | No available key matches the one that `so_key_pin` or `so_key` names, the pin is malformed, or for a first policy the two name different keys |
 | `RETIRED_KEY` | The managed configuration names, or the policy changes to, a key that the app has moved away from. Use the present key or a new one |
 | `LOW_SERIAL` | `policy_serial` is not higher than the one in force |
 | `NOT_YET_VALID` | `not_before` is in the future |
 | `EXPIRED` | `expires` has passed |
-| `STORE_UNREADABLE` | The stored policy cannot be read |
+| `STORE_UNREADABLE` | The stored policy cannot be read, or for a first policy the managed configuration cannot be read |
 | `STORE_WRITE_FAILED` | The policy could not be stored |
 
 Applied and refused policies are recorded in the

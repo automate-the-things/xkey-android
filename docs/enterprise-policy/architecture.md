@@ -1,6 +1,6 @@
 # Enterprise policy architecture
 
-> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-28
+> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2027-01-02
 
 The phone side of the signed policy is built: the envelope check, the store,
 the three carriers, the locks and the TCP gate. The envelope format is to change
@@ -106,9 +106,19 @@ wizard run per machine.
 
 - **Pin at first import.** The first policy the phone accepts pins its SO
   public key. The file names its signer only by `kid`, so the carrier must also
-  bring the key; without it the first import is refused `NO_KEY`. A
-  managed-configuration `so_key_pin` (SHA-256 of the SO key's SPKI), when
-  present, is used instead and beats trust-on-first-use.
+  bring the key; without it the first import is refused `NO_KEY`.
+- **The named first key.** A managed configuration names the SO key with
+  `so_key_pin` (SHA-256 of the SO key's SPKI) or, without it, with `so_key`, by
+  its SHA-256. The name counts whether or not `so_policy` is set; a blank value
+  is not set. While no key is pinned, a key that is not the named one is refused
+  `PIN_MISMATCH` before its signature is checked, whichever route brings it,
+  with nothing stored. Two values that name different keys, or an `so_key_pin`
+  that is not 64 hex digits, refuse every first policy as `PIN_MISMATCH`, an
+  `so_key` that is not valid base64 as `BAD_FORMAT`, and a managed configuration
+  that cannot be read as `STORE_UNREADABLE`. `ManagedKeyName` reads the values
+  when the store decides on a first policy, not at app start. Once a key is
+  pinned, the name alone changes nothing. Where nothing is named, the key that
+  comes with the first policy is trusted.
 - **Monotonic serial.** Every later policy must verify under the pinned key
   and carry a `policy_serial` greater than the stored one. A lower or equal
   serial is refused, so an old policy can never be replayed. When the
@@ -171,22 +181,22 @@ A refusal has one reason (`RefusalReason`):
 
 | Reason | Meaning |
 |---|---|
-| `BAD_FORMAT` | Not a policy file, or a payload the phone cannot read |
+| `BAD_FORMAT` | Not a policy file, a payload the phone cannot read, or a malformed `so_key` |
 | `BAD_ALG` | `alg` is not `ES256` |
 | `BAD_SIGNATURE` | The signature does not verify |
 | `WRONG_KEY` | `kid` does not name the trusted key |
 | `NO_KEY` | No key is pinned and none was brought |
 | `LOW_SERIAL` | The serial is not above the stored one |
 | `NOT_YET_VALID`, `EXPIRED` | Outside `not_before` to `expires` |
-| `PIN_MISMATCH` | The key does not match `so_key_pin`, or `so_key_pin` is malformed |
+| `PIN_MISMATCH` | The key is not the one the managed configuration names, `so_key_pin` is malformed, or for a first policy `so_key_pin` and `so_key` name different keys |
 | `RETIRED_KEY` | The managed configuration names, or the policy changes to, a key the phone has moved away from |
-| `STORE_UNREADABLE`, `STORE_WRITE_FAILED` | The stored policy cannot be read, or the new one cannot be saved |
+| `STORE_UNREADABLE`, `STORE_WRITE_FAILED` | The stored policy, or for a first policy the managed configuration, cannot be read, or the new policy cannot be saved |
 
 ## Delivery routes (E4, E5)
 
 | Route | Carrier | Notes |
 |---|---|---|
-| Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters) and optional `so_key` (the SO key's SPKI DER in standard base64), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. The same values are handled once. After `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or `STORE_WRITE_FAILED` they are not remembered, so the next read tries them again and audits another refusal if it fails. `so_key` is needed for the first import. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
+| Managed configuration | `RestrictionsManager` string keys `so_policy`, optional `so_key_pin` (64 hex characters) and optional `so_key` (the SO key's SPKI DER in standard base64), declared in `app/src/main/res/xml/app_restrictions.xml` | Read at start and on every change. The same values are handled once. After `NOT_YET_VALID`, `EXPIRED`, `STORE_UNREADABLE` or `STORE_WRITE_FAILED` they are not remembered, so the next read tries them again and audits another refusal if it fails. `so_key` is needed for the first import. The key that `so_key_pin` or `so_key` names is also the only first key the other routes may bring. Removing `so_policy` clears nothing. Needs an EMM whose device policy controller is the device or profile owner; the app enrols nothing itself. Absent on unmanaged phones |
 | User import | A file from the Share sheet or from "Import policy file" in Settings, or a QR code from "Scan policy QR" | Shows the organization, serial and signing key, and applies on confirmation. Brings no key, so it works on a phone that already has a pinned SO key and is refused `NO_KEY` on any other. Verifiable offline |
 | Desktop push | `local.setPolicy` over the paired Noise session | Convenient for desktop-led fleets; the desktop is not a trust root, it only forwards the signed file |
 
@@ -195,7 +205,8 @@ unsigned or wrongly signed policy changes nothing.
 
 `local.setPolicy` takes `envelope` (the file as a string) and an optional
 `soKeySpki` (the SO key's SPKI DER in standard base64), which counts only while
-no key is pinned.
+no key is pinned and must then be the key the managed configuration names, if it
+names one.
 
 | Outcome | Answer |
 |---|---|
