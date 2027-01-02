@@ -1998,6 +1998,15 @@ jobs:
       - name: Code review workflow tests (v5.24.0)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.25.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5250-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.26.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5260-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.26.2)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5262-tests.py .github/workflows/code-review.yml
       - name: Code review Claude fallback tests (code-review-claude v1.2.1)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
