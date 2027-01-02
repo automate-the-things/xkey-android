@@ -25,6 +25,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.piv.PivAlgorithm
 import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.piv.PivSlot
+import com.automatethethings.xkey.piv.RunPivSlot
 import com.automatethethings.xkey.storage.XKeyDatabase
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -70,7 +71,9 @@ import javax.crypto.SecretKeyFactory
  * Every alias this test uses is checked to be empty before the test, so it
  * never touches a key it did not create; it deletes each one afterwards.
  * PIV keys go in retired slots 16 and 17 (0x91, 0x92), over an in-memory
- * `piv_slots` database. Keys need no user authentication.
+ * `piv_slots` database. A slot that holds a key, or that the app has a row for,
+ * fails the test before it changes anything ([RunPivSlot]). Keys need no user
+ * authentication.
  */
 @RunWith(AndroidJUnit4::class)
 class KeyAlgorithmParityDeviceTest {
@@ -87,10 +90,12 @@ class KeyAlgorithmParityDeviceTest {
 
     @Before
     fun setUp() {
-        for (alias in ownedAliases) {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        // Both slots, before the first change: a slot in use stops the test with its name.
+        runBlocking { PIV_SLOTS.forEach { RunPivSlot(it).claim(context) } }
+        for (alias in GENERAL_KEY_IDS.map { KeystoreManager.generalKeyAlias(it) }) {
             assumeTrue("alias $alias already holds a key this test did not create", !keyStore.containsAlias(alias))
         }
-        val context = ApplicationProvider.getApplicationContext<Context>()
         database = Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java).build()
         piv = PivKeyManager(database.pivSlotDao())
         keys = KeystoreManager(context)
@@ -98,7 +103,7 @@ class KeyAlgorithmParityDeviceTest {
 
     @After
     fun tearDown() {
-        // Only aliases the setUp check found empty: each holds a key this test made, or nothing.
+        // Assigned after the setUp checks passed: each alias holds a key this test made, or nothing.
         if (::database.isInitialized) {
             for (alias in ownedAliases) {
                 runCatching { keyStore.deleteEntry(alias) }
