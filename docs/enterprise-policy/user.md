@@ -162,6 +162,26 @@ After a policy with `next_so_key_spki` applies, set `so_key_pin` and `so_key` to
 the new key together with the next policy. Until then the pin names the old key,
 and managed configuration cannot deliver a policy signed with the new key.
 
+### Keys the phone has moved away from
+
+Once the app has moved from one SO key to another, by `next_so_key_spki` or by
+managed configuration, it never accepts the old key again:
+
+- a managed configuration whose `so_key_pin` and `so_key` name the old key is
+  refused with `RETIRED_KEY`;
+- a policy that names the old key in `next_so_key_spki` is refused with
+  `RETIRED_KEY` whichever way it arrives;
+- a policy file, a QR code or a desktop that brings a policy signed with the old
+  key is refused with `WRONG_KEY`, as for any key but the present one.
+
+To undo a change of key, create a new key and change to that one.
+
+The app keeps the list of these keys with the policy. The list begins with the
+app version that introduced it: on a phone that had a policy before that
+update, the app knows the key that its last policy changed from, but no key
+that it left earlier. Clearing the app's storage or uninstalling the app
+removes the list together with the policy.
+
 ### By file or QR code
 
 The user can import a policy file in Settings under "Organization policy" with
@@ -193,6 +213,7 @@ A refused policy changes nothing: the policy in force stays.
 | `WRONG_KEY` | The policy is signed with another key than the accepted one |
 | `NO_KEY` | The phone has no SO key and none was delivered |
 | `PIN_MISMATCH` | No available key matches `so_key_pin`, or the pin is malformed |
+| `RETIRED_KEY` | The managed configuration names, or the policy changes to, a key that the app has moved away from. Use the present key or a new one |
 | `LOW_SERIAL` | `policy_serial` is not higher than the one in force |
 | `NOT_YET_VALID` | `not_before` is in the future |
 | `EXPIRED` | `expires` has passed |
@@ -200,7 +221,8 @@ A refused policy changes nothing: the policy in force stays.
 | `STORE_WRITE_FAILED` | The policy could not be stored |
 
 Applied and refused policies are recorded in the
-[audit log](../audit-log/architecture.md).
+[audit log](../audit-log/architecture.md). The entry for `RETIRED_KEY` also holds
+the SHA-256 of the old key.
 
 ## Remove a policy
 

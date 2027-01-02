@@ -25,6 +25,7 @@
     <string name="policy_refused_not_yet_valid">the policy is not valid yet.</string>
     <string name="policy_refused_expired">the policy has expired.</string>
     <string name="policy_refused_pin_mismatch">the policy\'s key does not match the configured key fingerprint.</string>
+    <string name="policy_refused_retired_key">the policy is signed with, or changes to, a key this phone no longer accepts. Ask your organization for one signed with its present key.</string>
     <string name="policy_refused_store_unreadable">the stored organization policy cannot be read.</string>
     <string name="policy_refused_store_write_failed">the policy could not be saved.</string>
 
