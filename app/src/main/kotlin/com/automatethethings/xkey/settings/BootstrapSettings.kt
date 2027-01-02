@@ -23,6 +23,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.automatethethings.xkey.audit.AuditLogger
+import com.automatethethings.xkey.bootstrap.DnsTlsServer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -165,6 +166,27 @@ public data class DANEConfig(
 )
 
 /**
+ * How the app looks up the names of the servers it downloads CA certificates
+ * from. The choice is the user's alone: no failure changes it.
+ */
+public enum class NameLookupChoice {
+    /** DNS over TLS. */
+    TLS,
+
+    /** DNS in clear text, which the network can read. */
+    PLAIN,
+
+    /** The phone's resolver, which decides who is asked and whether that is encrypted. */
+    PHONE;
+
+    public companion object {
+        /** The choice stored as [name]; [TLS] for none and for an unknown one. */
+        internal fun fromStored(name: String?): NameLookupChoice =
+            entries.firstOrNull { it.name == name } ?: TLS
+    }
+}
+
+/**
  * Noise protocol bootstrap configuration.
  *
  * @property serverAddress Noise server address in host:port format.
@@ -235,6 +257,10 @@ public data class DirectConfig(
  * @property spkiPinSha256 Hex-encoded SHA-256 hash of server's SPKI (64 hex chars).
  * @property directEnabled Whether direct HTTPS bootstrap is enabled.
  * @property directServerUrl Base URL for direct HTTPS bootstrap.
+ * @property nameLookup How every method looks names up.
+ * @property dnsServers The DNS servers to ask, at most [MAX_DNS_SERVERS] of one operator in
+ *   the order they are tried, each as `address[:port][#name]`; empty for the default server.
+ *   An entry that was stored by other means can be one that no setter accepts.
  */
 public data class BootstrapSettingsData(
     // Auto-bootstrap settings
@@ -261,8 +287,17 @@ public data class BootstrapSettingsData(
 
     // Direct HTTPS settings
     val directEnabled: Boolean = false,
-    val directServerUrl: String = ""
+    val directServerUrl: String = "",
+
+    // Name lookup settings
+    val nameLookup: NameLookupChoice = NameLookupChoice.TLS,
+    val dnsServers: List<String> = emptyList()
 ) {
+    /** Whether [dnsServers] has at most [MAX_DNS_SERVERS] entries and each can be read. */
+    public fun areDnsServersValid(): Boolean =
+        dnsServers.size <= MAX_DNS_SERVERS &&
+            dnsServers.all { runCatching { DnsTlsServer.parse(it) }.isSuccess }
+
     /**
      * Check if a specific bootstrap method is enabled.
      *
@@ -431,6 +466,13 @@ public data class BootstrapSettingsData(
         /** Default DNS server address (Google Public DNS). */
         public const val DEFAULT_DNS_SERVER: String = "8.8.8.8:53"
 
+        /** How many DNS servers can be set. */
+        public const val MAX_DNS_SERVERS: Int = 4
+
+        /** The entries of [text], which separates them by commas or line breaks. */
+        internal fun dnsServersFrom(text: String): List<String> =
+            text.split(',', '\n').map(String::trim).filter(String::isNotEmpty)
+
         /** Default HTTPS port. */
         public const val DEFAULT_HTTPS_PORT: Int = 443
 
@@ -559,11 +601,13 @@ public class BootstrapSettingsRepository internal constructor(
      *
      * @param settings The new settings to persist.
      * @return false, writing nothing, if the SPKI pin or the Noise static key
-     *   is not empty and not 64 hex characters; true once the settings are
+     *   is not empty and not 64 hex characters, or if the DNS servers are refused
+     *   as [updateNameLookupSettings] refuses them; true once the settings are
      *   written.
      */
     public suspend fun updateSettings(settings: BootstrapSettingsData): Boolean {
         if (!settings.isSpkiPinValid() || !settings.isNoiseKeyValid()) return false
+        val dnsServers = storedDnsServers(settings.dnsServers) ?: return false
         AuditLogger.editAuditedSettings(dataStore) { preferences ->
             val old = mapPreferencesToSettings(preferences)
             // Auto-bootstrap
@@ -591,6 +635,10 @@ public class BootstrapSettingsRepository internal constructor(
             // Direct HTTPS
             preferences[KEY_DIRECT_ENABLED] = settings.directEnabled
             preferences[KEY_DIRECT_SERVER_URL] = settings.directServerUrl
+
+            // Name lookup
+            preferences[KEY_NAME_LOOKUP] = settings.nameLookup.name
+            preferences[KEY_DNS_SERVERS] = dnsServers
 
             // The fields the single setters audit.
             listOfNotNull(
@@ -647,6 +695,39 @@ public class BootstrapSettingsRepository internal constructor(
      */
     public suspend fun updatePerMethodTimeout(timeout: BootstrapTimeout) {
         updatePerMethodTimeout(timeout.seconds)
+    }
+
+    /**
+     * Update how names are looked up.
+     *
+     * @param nameLookup The choice, for every method.
+     * @param dnsServers The DNS servers, each as `address[:port][#name]`, or empty
+     *   for the default server. They are stored as given, without the blanks
+     *   around them.
+     * @return false, writing nothing, if an entry of [dnsServers] is malformed or
+     *   has no address, or if there are more than
+     *   [BootstrapSettingsData.MAX_DNS_SERVERS]; true once the settings are written.
+     */
+    public suspend fun updateNameLookupSettings(
+        nameLookup: NameLookupChoice? = null,
+        dnsServers: List<String>? = null
+    ): Boolean {
+        val stored = dnsServers?.let { storedDnsServers(it) ?: return false }
+        dataStore.edit { preferences ->
+            nameLookup?.let { preferences[KEY_NAME_LOOKUP] = it.name }
+            stored?.let { preferences[KEY_DNS_SERVERS] = it }
+        }
+        return true
+    }
+
+    /** The text [servers] are stored as, or null if they are refused. */
+    private fun storedDnsServers(servers: List<String>): String? {
+        val trimmed = servers.map(String::trim)
+        return if (BootstrapSettingsData(dnsServers = trimmed).areDnsServersValid()) {
+            trimmed.joinToString(DNS_SERVER_SEPARATOR)
+        } else {
+            null
+        }
     }
 
     /**
@@ -859,7 +940,13 @@ public class BootstrapSettingsRepository internal constructor(
 
             // Direct HTTPS
             directEnabled = preferences[KEY_DIRECT_ENABLED] ?: false,
-            directServerUrl = preferences[KEY_DIRECT_SERVER_URL] ?: ""
+            directServerUrl = preferences[KEY_DIRECT_SERVER_URL] ?: "",
+
+            // Name lookup. Each entry is kept, also one that cannot be read, so
+            // that the lookup fails instead of asking a server nobody chose.
+            nameLookup = NameLookupChoice.fromStored(preferences[KEY_NAME_LOOKUP]),
+            dnsServers = preferences[KEY_DNS_SERVERS].orEmpty()
+                .let { if (it.isEmpty()) emptyList() else it.split(DNS_SERVER_SEPARATOR) }
         )
     }
 
@@ -889,5 +976,12 @@ public class BootstrapSettingsRepository internal constructor(
         // Direct HTTPS keys
         val KEY_DIRECT_ENABLED = booleanPreferencesKey("direct_enabled")
         val KEY_DIRECT_SERVER_URL = stringPreferencesKey("direct_server_url")
+
+        // Name lookup keys
+        val KEY_NAME_LOOKUP = stringPreferencesKey("name_lookup")
+        val KEY_DNS_SERVERS = stringPreferencesKey("dns_servers")
+
+        /** No entry that is accepted has a comma. */
+        const val DNS_SERVER_SEPARATOR = ","
     }
 }

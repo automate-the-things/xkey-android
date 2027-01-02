@@ -31,6 +31,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.After
@@ -159,7 +160,9 @@ class BootstrapSettingsRepositoryJvmTest {
             spkiServerUrl = "https://kms.example.com:8443",
             spkiPinSha256 = PIN,
             directEnabled = true,
-            directServerUrl = "https://kms.example.com"
+            directServerUrl = "https://kms.example.com",
+            nameLookup = NameLookupChoice.PLAIN,
+            dnsServers = DNS_SERVERS
         )
         repository.updateSettings(written)
 
@@ -181,6 +184,7 @@ class BootstrapSettingsRepositoryJvmTest {
         repository.updateNoiseSettings(enabled = true, serverAddr = "noise.example.com:8445", serverStaticKey = NOISE_KEY)
         repository.updateSpkiSettings(enabled = true, serverUrl = "https://spki.example.com", pinSha256 = PIN)
         repository.updateDirectSettings(enabled = true, serverUrl = "https://direct.example.com")
+        repository.updateNameLookupSettings(NameLookupChoice.PHONE, DNS_SERVERS)
 
         assertEquals(
             BootstrapSettingsData(
@@ -199,7 +203,9 @@ class BootstrapSettingsRepositoryJvmTest {
                 spkiServerUrl = "https://spki.example.com",
                 spkiPinSha256 = PIN,
                 directEnabled = true,
-                directServerUrl = "https://direct.example.com"
+                directServerUrl = "https://direct.example.com",
+                nameLookup = NameLookupChoice.PHONE,
+                dnsServers = DNS_SERVERS
             ),
             reopened().getSettings()
         )
@@ -285,6 +291,81 @@ class BootstrapSettingsRepositoryJvmTest {
         store.edit { it[KEY_METHOD_ORDER] = "noise,NOISE,noise" }
 
         assertEquals(listOf(BootstrapMethod.NOISE), repository.getSettings().methodOrder)
+    }
+
+    // -------------------------------------------------------------------------
+    // Name lookup
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun defaultsToEncryptedLookup() = runBlocking {
+        val settings = repository.getSettings()
+
+        assertEquals(NameLookupChoice.TLS, settings.nameLookup)
+        assertEquals(emptyList<String>(), settings.dnsServers)
+    }
+
+    @Test
+    fun `updateNameLookupSettings round-trips each choice and the servers as typed`() = runBlocking {
+        for (choice in NameLookupChoice.entries) {
+            assertTrue(repository.updateNameLookupSettings(nameLookup = choice))
+            assertEquals(choice, reopened().getSettings().nameLookup)
+        }
+
+        assertTrue(repository.updateNameLookupSettings(dnsServers = DNS_SERVERS.map { " $it\t" }))
+        val settings = reopened().getSettings()
+        assertEquals(DNS_SERVERS, settings.dnsServers)
+        assertEquals(NameLookupChoice.PHONE, settings.nameLookup)
+
+        assertTrue(repository.updateNameLookupSettings(dnsServers = emptyList()))
+        assertEquals(emptyList<String>(), reopened().getSettings().dnsServers)
+        assertEquals("", store.data.first()[KEY_DNS_SERVERS])
+    }
+
+    @Test
+    fun malformedDnsServer_refusedAndNothingWritten() = runBlocking {
+        assertTrue(repository.updateNameLookupSettings(NameLookupChoice.PLAIN, DNS_SERVERS))
+        val before = store.data.first()
+        val refused = listOf(
+            listOf("dns.example.com"),
+            listOf("#dns.example.com"),
+            listOf(":853"),
+            listOf("192.0.2.1:0"),
+            listOf("192.0.2.1:port"),
+            listOf("192.0.2.1#"),
+            listOf("192.0.2.1#dns.example.com,192.0.2.2"),
+            listOf("192.0.2.1\n192.0.2.2"),
+            listOf(""),
+            listOf("192.0.2.1", " "),
+            listOf("192.0.2.1", "not an address"),
+            DNS_SERVERS + "192.0.2.5"
+        )
+
+        for (bad in refused) {
+            assertFalse("$bad", repository.updateNameLookupSettings(NameLookupChoice.TLS, bad))
+            assertFalse("$bad", repository.updateNameLookupSettings(dnsServers = bad))
+            assertFalse("$bad", repository.updateSettings(BootstrapSettingsData.DEFAULT.copy(dnsServers = bad)))
+            assertEquals("$bad", before, store.data.first())
+        }
+    }
+
+    @Test
+    fun `an unknown stored choice reads as the encrypted lookup`() = runBlocking {
+        for (stored in listOf("", "tls", "phone", "DOH")) {
+            store.edit { it[KEY_NAME_LOOKUP] = stored }
+            assertEquals(stored, NameLookupChoice.TLS, repository.getSettings().nameLookup)
+        }
+    }
+
+    @Test
+    fun `a stored DNS server that cannot be read is kept as it is`() = runBlocking {
+        for (stored in listOf("dns.example.com", "192.0.2.1,,192.0.2.2", ",", " ", "192.0.2.1,nonsense")) {
+            store.edit { it[KEY_DNS_SERVERS] = stored }
+
+            val settings = repository.getSettings()
+            assertEquals(stored.split(','), settings.dnsServers)
+            assertFalse(stored, settings.areDnsServersValid())
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -546,6 +627,11 @@ class BootstrapSettingsRepositoryJvmTest {
         const val NOISE_KEY = "FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210FEDCBA9876543210"
         const val LEGACY_PIN = "abc"
         const val LEGACY_KEY = "zz zz"
+        val DNS_SERVERS = listOf(
+            "192.0.2.1", "192.0.2.2:8853#dns.example.com", "2001:db8::1#dns.example.com", "[2001:db8::2]:53"
+        )
+        val KEY_NAME_LOOKUP = stringPreferencesKey("name_lookup")
+        val KEY_DNS_SERVERS = stringPreferencesKey("dns_servers")
         val KEY_METHOD_ORDER = stringPreferencesKey("method_order")
         val KEY_SPKI_PIN = stringPreferencesKey("spki_pin_sha256")
         val KEY_NOISE_KEY = stringPreferencesKey("noise_server_static_key")

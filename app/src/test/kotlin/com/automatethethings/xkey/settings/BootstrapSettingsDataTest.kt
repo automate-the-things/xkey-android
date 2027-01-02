@@ -150,6 +150,9 @@ class BootstrapSettingsDataTest {
         assertTrue(settings.daneRequireDnssec)
         assertFalse(settings.daneDnsOverTls)
         assertEquals("8.8.8.8:53", settings.daneDnsServer)
+        assertEquals(NameLookupChoice.TLS, settings.nameLookup)
+        assertEquals(emptyList<String>(), settings.dnsServers)
+        assertTrue(settings.areDnsServersValid())
         assertFalse(settings.noiseEnabled)
         assertFalse(settings.spkiEnabled)
         assertFalse(settings.directEnabled)
@@ -171,6 +174,15 @@ class BootstrapSettingsDataTest {
         assertEquals(443, BootstrapSettingsData.DEFAULT_HTTPS_PORT)
         assertEquals(8445, BootstrapSettingsData.DEFAULT_NOISE_PORT)
         assertEquals(64, BootstrapSettingsData.HEX_KEY_LENGTH)
+    }
+
+    @Test
+    fun `dnsServersFrom splits at commas and line breaks and drops the blanks`() {
+        assertEquals(
+            listOf("192.0.2.1", "192.0.2.2#dns.example.com", "2001:db8::1"),
+            BootstrapSettingsData.dnsServersFrom(" 192.0.2.1 ,192.0.2.2#dns.example.com\r\n\n2001:db8::1,")
+        )
+        assertEquals(emptyList<String>(), BootstrapSettingsData.dnsServersFrom(" \n , "))
     }
 
     // -------------------------------------------------------------------------
