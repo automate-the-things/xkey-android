@@ -259,6 +259,70 @@ class SettingsActivityBootstrapRefusalTest {
         }
     }
 
+    private fun nameLookupChoice(activity: SettingsActivity): Spinner =
+        views(activity.window.decorView).filterIsInstance<Spinner>()
+            .single { it.contentDescription == context.getString(R.string.bootstrap_name_lookup_label) }
+
+    /** Checks that the name lookup is shown and that of the other bootstrap settings only the switch is. */
+    private fun assertOnlyTheNameLookupIsShown(activity: SettingsActivity) {
+        assertTrue("the choice is hidden", nameLookupChoice(activity).isShown)
+        assertTrue(
+            "the DNS servers are hidden",
+            editTextWithLabel(activity, context.getString(R.string.bootstrap_dns_servers_label)).isShown
+        )
+        assertTrue("the switch is hidden", field<View>(activity, "switchAutoBootstrap").isShown)
+        listOf(
+            "bootstrapMethodsContainer", "spinnerBootstrapTimeout", "checkboxDane", "checkboxNoise", "checkboxSpki",
+            "checkboxDirect", "editTextDaneServerUrl", "editTextNoiseServerAddress", "editTextSpkiServerUrl",
+            "editTextDirectServerUrl"
+        ).forEach { assertFalse("$it is shown", field<View>(activity, it).isShown) }
+        assertFalse("the start button is shown", runBootstrapNow(activity).isShown)
+    }
+
+    @Test
+    fun `the name lookup is shown and can be changed while Auto-Bootstrap is off`() {
+        val refused = context.getString(R.string.bootstrap_dns_servers_refused)
+        val label = context.getString(R.string.bootstrap_dns_servers_label)
+        runBlocking { repository.updateSettings(BootstrapSettingsData(autoBootstrapEnabled = false)) }
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
+            scenario.onActivity { activity ->
+                assertTrue("settings never finished loading", waitUntil { !isInitializing(activity) })
+                idleMainLooper()
+                assertOnlyTheNameLookupIsShown(activity)
+                nameLookupChoice(activity).setSelection(NameLookupChoice.PLAIN.ordinal)
+                assertTrue(
+                    "the choice is not stored",
+                    waitUntil { runBlocking { repository.getSettings() }.nameLookup == NameLookupChoice.PLAIN }
+                )
+            }
+            val servers = listOf("192.0.2.1", "192.0.2.2")
+            assertFalse(enter(scenario, label, servers.joinToString(), refused) { it.dnsServers == servers })
+            assertTrue("no refusal message shown", enter(scenario, label, "dns.example.test", refused) { false })
+            val stored = runBlocking { repository.getSettings() }
+            assertEquals(servers, stored.dnsServers)
+            assertFalse("Auto-Bootstrap was switched on", stored.autoBootstrapEnabled)
+        }
+    }
+
+    @Test
+    fun `the Auto-Bootstrap switch hides the other settings and not the name lookup`() {
+        runBlocking { repository.updateSettings(BootstrapSettingsData(autoBootstrapEnabled = true)) }
+        ScreenWork.onScreen<SettingsActivity> { scenario ->
+            scenario.onActivity { activity ->
+                assertTrue("settings never finished loading", waitUntil { !isInitializing(activity) })
+                idleMainLooper()
+                val switch = field<CompoundButton>(activity, "switchAutoBootstrap")
+                assertTrue(field<View>(activity, "spinnerBootstrapTimeout").isShown)
+                assertTrue(nameLookupChoice(activity).isShown)
+                switch.isChecked = false
+                assertOnlyTheNameLookupIsShown(activity)
+                switch.isChecked = true
+                assertTrue(field<View>(activity, "spinnerBootstrapTimeout").isShown)
+                assertTrue(nameLookupChoice(activity).isShown)
+            }
+        }
+    }
+
     @Test
     fun `the DANE section has no DNS server and no switch for DNS over TLS`() {
         runBlocking { repository.updateDaneSettings(enabled = true) }
@@ -287,6 +351,8 @@ class SettingsActivityBootstrapRefusalTest {
         listOf(plain, phone).forEach { assertTrue(it, it.contains("DANE does not run")) }
         val proxy = context.getString(R.string.bootstrap_name_lookup_proxy_desc)
         assertTrue(proxy, proxy.contains("the proxy learns the name of the server"))
+        assertTrue(proxy, proxy.contains("DANE still asks the DNS server for the server's own records"))
+        assertTrue(proxy, proxy.contains("the DNS server learns the name too"))
     }
 
     private fun <T> field(activity: SettingsActivity, name: String): T =

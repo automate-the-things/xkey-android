@@ -25,6 +25,8 @@ import io.mockk.mockk
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -33,6 +35,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -156,9 +159,90 @@ class NameLookupTest {
     fun serverWithoutAnAnswer_theNextOneIsAsked() {
         val silent = stub { _, _ -> null }
         val second = stub { query, _ -> zoneAnswer(query) }
-        val dns = plain(silent.address, second.address, limitMs = 4_000)
+        // The share of the silent server ends before the query would be sent again.
+        val dns = plain(silent.address, second.address, limitMs = 1_800)
         assertEquals(listOf("192.0.2.10", "2001:db8:0:0:0:0:0:10"), dns.find())
         assertEquals("the silent server is asked once", 3, asked.size)
+    }
+
+    @Test
+    fun lostDatagram_isSentAgain() {
+        val server = stub { query, _ -> if (asked.size == 1) null else zoneAnswer(query) }
+        assertEquals(listOf("192.0.2.10", "2001:db8:0:0:0:0:0:10"), plain(server.address).find())
+        assertEquals(3, asked.size)
+        assertArrayEquals("the same bytes", asked[0].first, asked[1].first)
+        assertTrue("only UDP is used", asked.none { it.second })
+    }
+
+    @Test
+    fun serverThatNeverAnswers_isAskedAgainBeforeTheNextOne() {
+        val order = CopyOnWriteArrayList<String>()
+        val silent = stub { _, _ -> order.add("silent"); null }
+        val second = stub { query, _ -> order.add("second"); zoneAnswer(query) }
+        val dns = plain(silent.address, second.address, limitMs = 5_000)
+        assertEquals(listOf("192.0.2.10", "2001:db8:0:0:0:0:0:10"), dns.find())
+        assertEquals(listOf("silent", "silent", "second", "second"), order)
+        assertArrayEquals("the same bytes", asked[0].first, asked[1].first)
+    }
+
+    @Test
+    fun queryIsSentAgainFromTheSameSocketUntilTheDeadline() {
+        val server = DatagramSocket(0, InetAddress.getLoopbackAddress()).also(open::add)
+        val other = DatagramSocket(0, InetAddress.getLoopbackAddress()).also(open::add)
+        val received = CopyOnWriteArrayList<Pair<Int, ByteArray>>()
+        Thread {
+            runCatching {
+                while (true) {
+                    val packet = DatagramPacket(ByteArray(4096), 4096)
+                    server.receive(packet)
+                    received.add(packet.port to packet.data.copyOf(packet.length))
+                    if (received.size == 1) keepSending(other, packet.port)
+                }
+            }
+        }.apply { isDaemon = true }.start()
+
+        val query = byteArrayOf(1, 2, 3)
+        val address = InetSocketAddress(InetAddress.getLoopbackAddress(), server.localPort)
+        val start = System.nanoTime()
+        assertThrows(SocketTimeoutException::class.java) {
+            PlainDnsExchange.overUdp(address, query, Deadline.after(1_500), firstWaitMs = 200, laterWaitMs = 400)
+        }
+        val tookMs = (System.nanoTime() - start) / 1_000_000
+        assertTrue("took $tookMs ms", tookMs in 1_400..5_000)
+        // Sent at 0, 200, 600, 1000 and 1400 ms; a slow machine may miss the last ones.
+        assertTrue("sent ${received.size} times", received.size in 3..5)
+        assertEquals("one socket", 1, received.map { it.first }.distinct().size)
+        received.forEach { assertArrayEquals(query, it.second) }
+    }
+
+    @Test
+    fun datagramsFromAnotherSender_doNotMoveTheEndOfTheWait() {
+        // Not connected, so that the datagrams of the other sender get past the kernel.
+        val socket = DatagramSocket(0, InetAddress.getLoopbackAddress()).also(open::add)
+        val server = DatagramSocket(0, InetAddress.getLoopbackAddress()).also(open::add)
+        val other = DatagramSocket(0, InetAddress.getLoopbackAddress()).also(open::add)
+        val address = InetSocketAddress(InetAddress.getLoopbackAddress(), server.localPort)
+        keepSending(other, socket.localPort)
+
+        val start = System.nanoTime()
+        assertNull(PlainDnsExchange.receiveFrom(address, socket, Deadline.after(500)))
+        val tookMs = (System.nanoTime() - start) / 1_000_000
+        assertTrue("took $tookMs ms", tookMs in 450..3_000)
+
+        server.send(DatagramPacket(byteArrayOf(7), 1, InetAddress.getLoopbackAddress(), socket.localPort))
+        assertArrayEquals(byteArrayOf(7), PlainDnsExchange.receiveFrom(address, socket, Deadline.after(20_000)))
+    }
+
+    /** Sends a datagram from [socket] to [port] every 20 ms until the end of the test. */
+    private fun keepSending(socket: DatagramSocket, port: Int) {
+        Thread {
+            runCatching {
+                while (true) {
+                    socket.send(DatagramPacket(byteArrayOf(6, 6), 2, InetAddress.getLoopbackAddress(), port))
+                    Thread.sleep(20)
+                }
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     @Test
@@ -257,14 +341,10 @@ class NameLookupTest {
         val server = untrustedServer()
         val dns = NameLookup.of(BootstrapSettingsData(dnsServers = listOf(server.entry())), context).forOneRun(20_000)
 
-        every { connectivity.activeNetwork } returns null
-        assertFails(dns, server.entry(), "not trusted")
         every { connectivity.activeNetwork } returns mockk()
-        every { connectivity.getLinkProperties(any()) } returns null
-        assertFails(dns, server.entry(), "not trusted")
         every { connectivity.getLinkProperties(any()) } returns privateDns(null)
         assertFails(dns, server.entry(), "not trusted")
-        assertEquals(3, server.connections)
+        assertEquals(1, server.connections)
     }
 
     @Test
@@ -272,6 +352,11 @@ class NameLookupTest {
         val server = untrustedServer()
         val dns = NameLookup.of(BootstrapSettingsData(dnsServers = listOf(server.entry())), context).forOneRun(20_000)
         every { connectivity.activeNetwork } throws SecurityException("not allowed")
+        assertFails(dns, "Private DNS server could not be read")
+        every { connectivity.activeNetwork } returns null
+        assertFails(dns, "Private DNS server could not be read")
+        every { connectivity.activeNetwork } returns mockk()
+        every { connectivity.getLinkProperties(any()) } returns null
         assertFails(dns, "Private DNS server could not be read")
         assertEquals(0, server.connections)
     }
