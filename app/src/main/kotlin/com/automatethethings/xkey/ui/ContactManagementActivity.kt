@@ -136,6 +136,7 @@ class ContactManagementActivity : AppCompatActivity() {
     // UI Components
     // -------------------------------------------------------------------------
 
+    private val messages = HeldMessages()
     private lateinit var rootLayout: FrameLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var recyclerView: RecyclerView
@@ -188,11 +189,11 @@ class ContactManagementActivity : AppCompatActivity() {
         if (granted) {
             showQrScanDialog()
         } else {
-            Snackbar.make(
+            messages.show(Snackbar.make(
                 rootLayout,
                 R.string.contact_qr_camera_denied,
                 Snackbar.LENGTH_LONG
-            ).show()
+            ))
         }
     }
 
@@ -488,7 +489,7 @@ class ContactManagementActivity : AppCompatActivity() {
         }
 
         val importButton = com.google.android.material.button.MaterialButton(this).apply {
-            text = getString(R.string.contact_import_file)
+            text = getString(R.string.contact_import)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -520,7 +521,7 @@ class ContactManagementActivity : AppCompatActivity() {
                     UIHelpers.dpToPxInt(this@ContactManagementActivity, 16)
                 )
             }
-            text = getString(R.string.contact_import_file)
+            text = getString(R.string.contact_import)
             setIconResource(android.R.drawable.ic_input_add)
             backgroundTintList = ColorStateList.valueOf(
                 ContextCompat.getColor(this@ContactManagementActivity, R.color.secondary)
@@ -848,11 +849,11 @@ class ContactManagementActivity : AppCompatActivity() {
             scanLifecycle.destroy()
             if (!resolved) {
                 resolved = true
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     R.string.contact_qr_scan_cancelled,
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             }
         }
 
@@ -1030,7 +1031,8 @@ class ContactManagementActivity : AppCompatActivity() {
             encodeQrBitmap(payload, sizePx)
         } catch (e: Exception) {
             android.util.Log.e("ContactManagement", "QR encoding failed", e)
-            showError(getString(R.string.contact_export_qr_failed))
+            // Not showError: its text is about an import.
+            messages.show(Snackbar.make(rootLayout, R.string.contact_export_qr_failed, Snackbar.LENGTH_SHORT))
             return
         }
 
@@ -1315,24 +1317,24 @@ class ContactManagementActivity : AppCompatActivity() {
                     source = source
                 )
 
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.contact_imported),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             } catch (e: android.database.sqlite.SQLiteConstraintException) {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.contact_import_duplicate),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             } catch (e: Exception) {
                 android.util.Log.e("ContactManagement", "Contact import failed", e)
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
                     getString(R.string.contact_import_error, e.message ?: "Unknown error"),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             }
         }
     }
@@ -1465,18 +1467,18 @@ class ContactManagementActivity : AppCompatActivity() {
     private fun deleteContact(contact: ContactEntity) {
         lifecycleScope.launch {
             try {
-                deleteContactAudited(contactDao, contact)
+                val removed = deleteContactAudited(contactDao, contact)
 
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     rootLayout,
-                    getString(R.string.contact_deleted),
+                    getString(if (removed) R.string.contact_deleted else R.string.contact_already_deleted),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 android.util.Log.w("ContactManagement", "Contact not deleted: ${e.javaClass.simpleName}")
-                Snackbar.make(rootLayout, R.string.contact_delete_failed, Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(rootLayout, R.string.contact_delete_failed, Snackbar.LENGTH_LONG))
             }
         }
     }
@@ -1489,11 +1491,11 @@ class ContactManagementActivity : AppCompatActivity() {
      * Shows an error message via Snackbar.
      */
     private fun showError(message: String) {
-        Snackbar.make(
+        messages.show(Snackbar.make(
             rootLayout,
             getString(R.string.contact_import_error, message),
             Snackbar.LENGTH_SHORT
-        ).show()
+        ))
     }
 
     // -------------------------------------------------------------------------

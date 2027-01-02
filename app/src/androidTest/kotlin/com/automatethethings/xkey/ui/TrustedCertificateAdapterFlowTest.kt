@@ -110,7 +110,7 @@ class TrustedCertificateAdapterFlowTest {
      */
     @Test
     fun rowForACertificateExpiringSoon_usesTheWarningColour() {
-        val scenario = ActivityScenario.launch(TrustStoreActivity::class.java)
+        val scenario = launchWithListLoaded()
         assertShownTextInList(scenario, FILE_CN)
 
         val expiresPrefix = withActivity(scenario) {
@@ -136,7 +136,7 @@ class TrustedCertificateAdapterFlowTest {
 
     @Test
     fun sourceBadges_reflectHowEachCertificateWasImported() {
-        val scenario = ActivityScenario.launch(TrustStoreActivity::class.java)
+        val scenario = launchWithListLoaded()
         assertShownTextInList(scenario, MANUAL_CN)
 
         assertBadge(scenario, MANUAL_CN, "Manual")
@@ -164,7 +164,7 @@ class TrustedCertificateAdapterFlowTest {
         fingerprints[internalCn] = fingerprint
 
         try {
-            val scenario = ActivityScenario.launch(TrustStoreActivity::class.java)
+            val scenario = launchWithListLoaded()
             assertShownTextInList(scenario, internalCn)
 
             assertBadge(
@@ -183,7 +183,7 @@ class TrustedCertificateAdapterFlowTest {
 
     @Test
     fun longPressingARow_raisesTheDeleteConfirmation() {
-        val scenario = ActivityScenario.launch(TrustStoreActivity::class.java)
+        val scenario = launchWithListLoaded()
         assertShownTextInList(scenario, URL_CN)
 
         RowFlowInteractions.longClickText(scenario, URL_CN)
@@ -202,6 +202,19 @@ class TrustedCertificateAdapterFlowTest {
     // ---------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------
+
+    /**
+     * Opens the trust store and waits until its list holds what was seeded.
+     *
+     * The list comes from a coroutine, and [assertShownTextInList] only looks at
+     * the rows it finds: an empty list would be scanned once and given up. The
+     * store may hold other certificates, so each seeded row is waited for by its name.
+     */
+    private fun launchWithListLoaded(): ActivityScenario<TrustStoreActivity> {
+        val scenario = ActivityScenario.launch(TrustStoreActivity::class.java)
+        fingerprints.keys.forEach { awaitText(scenario, it, TRUST_STORE_LIST_TIMEOUT_MS) }
+        return scenario
+    }
 
     private fun seed(alias: String, commonName: String, notAfter: Date) {
         val certificate = TestCertificates.selfSigned(

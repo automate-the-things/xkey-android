@@ -1,6 +1,7 @@
 # OIDC architecture
 
-> **Status: REFERENCE** · Scope: the phone's roles in the xkey desktop's OIDC logins · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: the phone's roles in the xkey desktop's OIDC logins · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
 
 ## Summary
 

@@ -71,7 +71,7 @@ class ExistingInstallUpgradeTest {
     @Test
     fun `the stored PINs verify and a wrong PIN is still refused`() {
         withInstall { settings, _ ->
-            val manager = PinManager(PinSettingsRepository(settings, FakeLockoutClock()))
+            val manager = PinManager(PinSettingsRepository(settings, FakeLockoutClock()), { false })
 
             assertTrue(manager.isInitialized())
             assertTrue(manager.verifySOPIN(checkNotNull(soPin.input)))
@@ -92,7 +92,7 @@ class ExistingInstallUpgradeTest {
     @Test
     fun `a wrong SO PIN is refused and counted, and the stored PINs stay as they were`() {
         withInstall { settings, _ ->
-            val manager = PinManager(PinSettingsRepository(settings, FakeLockoutClock()))
+            val manager = PinManager(PinSettingsRepository(settings, FakeLockoutClock()), { false })
 
             try {
                 manager.verifySOPIN("000000")
@@ -126,7 +126,7 @@ class ExistingInstallUpgradeTest {
             assertEquals("only the vault's counter leaves the PIN settings", pins, settings.data.first().asMap())
             val repository = PinSettingsRepository(settings, FakeLockoutClock())
             assertStoredPinsUnchanged(repository.getSettings())
-            assertTrue(PinManager(repository).verifyUserPIN(checkNotNull(userPin.input)))
+            assertTrue(PinManager(repository, { false }).verifyUserPIN(checkNotNull(userPin.input)))
             assertEquals(1, VaultKeyring(vaultDir, "xkey", SUBJECT).list().size)
             assertEquals(2, attempts.read(SUBJECT).failedAttempts)
 
@@ -268,7 +268,7 @@ class ExistingInstallPinFileTest {
         assertTrue("the SO PIN is no longer set", stored.soPinSet)
         assertTrue("the User PIN is no longer set", stored.userPinSet)
         assertStoredPinsUnchanged(stored)
-        assertTrue(PinManager(repository).verifyUserPIN(checkNotNull(userPin.input)))
+        assertTrue(PinManager(repository, { false }).verifyUserPIN(checkNotNull(userPin.input)))
     }
 }
 

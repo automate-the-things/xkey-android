@@ -214,6 +214,11 @@ class AndroidCACertificateStoreTest {
             TestCertificates.fingerprint(TestCertificates.ROOT_CA_A_PEM).uppercase(),
             groups.joinToString("")
         )
+        assertEquals(
+            "DD:C4:E3:43:45:70:1C:81:13:8D:74:31:29:62:1C:19:" +
+                "B6:B4:11:89:0B:4A:73:40:85:08:73:47:15:D1:54:93",
+            info.fingerprint
+        )
     }
 
     @Test

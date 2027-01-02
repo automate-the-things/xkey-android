@@ -81,7 +81,7 @@ data class Request(
 
                 return Request(id, method, params, readGeneration(json))
             } catch (e: JSONException) {
-                throw ProtocolException("Invalid JSON: ${e.message}", e)
+                throw ProtocolException("Invalid JSON", e)
             }
         }
     }
@@ -363,7 +363,7 @@ data class Response(
 
                 return Response(RpcId.of(id), result, error, readGeneration(json))
             } catch (e: JSONException) {
-                throw ProtocolException("Invalid JSON: ${e.message}", e)
+                throw ProtocolException("Invalid JSON", e)
             }
         }
     }
@@ -407,11 +407,12 @@ data class Response(
 /**
  * The `id` of the parsed answer [obj] as org.json's `optLong(name, -1)`
  * coerces it: a number truncated to a [Long], a string holding a number, or
- * -1. Only [Response.fromJson] reads an id this way: the answers it parses
- * are to the phone's own requests, numbered with [Long]s, and their
- * acceptance rule is unchanged. A request's id is read with [RpcId.read].
+ * -1. Only an answer to one of the phone's own requests has its id read this
+ * way, by [Response.fromJson] and, for an answer that does not parse, by the
+ * router: those requests are numbered with [Long]s, and their acceptance rule
+ * is unchanged. A request's id is read with [RpcId.read].
  */
-private fun legacyLongId(obj: JSONObject): Long = when (val raw = obj.opt("id")) {
+internal fun legacyLongId(obj: JSONObject): Long = when (val raw = obj.opt("id")) {
     is Number -> raw.toLong()
     is String -> raw.trim().toDoubleOrNull()?.takeIf { !it.isNaN() }?.toLong() ?: -1L
     else -> -1L
@@ -901,11 +902,19 @@ data class GetInfoResult(
 /**
  * Exception thrown for protocol errors.
  */
-class ProtocolException(
+open class ProtocolException(
     message: String,
     cause: Throwable? = null,
     val errorCode: Int = ErrorCodes.INTERNAL_ERROR
 ) : Exception(message, cause)
+
+/**
+ * The desktop answered a request of this phone with a `result` that is not an
+ * object, and with no error. It did answer, unlike with every other
+ * [ProtocolException], but with nothing a caller can read.
+ */
+class MalformedResultException(cause: Throwable? = null) :
+    ProtocolException("The desktop's reply has a result that is not an object", cause)
 
 /**
  * COSE algorithm identifiers.
@@ -4492,6 +4501,35 @@ data class LocalGetAttestationQuoteParams(
 }
 
 /**
+ * Decodes [encoded], the base64 text of [field] in a quote result. The JDK
+ * decoder refuses characters outside the alphabet, which `android.util.Base64`
+ * skips. The refusal names the field only, never the text.
+ */
+private fun decodeQuoteBase64(field: String, encoded: String): ByteArray =
+    try {
+        Base64.getDecoder().decode(encoded)
+    } catch (e: IllegalArgumentException) {
+        throw ProtocolException("'$field' is not valid base64", errorCode = ErrorCodes.INVALID_PARAMS)
+    }
+
+/** The digests in `pcrValues` of the quote result [obj] by register; empty when the member is absent. */
+private fun readQuotePcrValues(obj: JSONObject): Map<Int, ByteArray> {
+    val valuesObj = obj.optJSONObject("pcrValues")
+    val values = mutableMapOf<Int, ByteArray>()
+    valuesObj?.keys()?.forEach { key ->
+        // Only the plain decimal form: "7" and "07" are two members but
+        // one register, and one value would replace the other.
+        val index = key.toIntOrNull()?.takeIf { it >= 0 && it.toString() == key }
+            ?: throw ProtocolException(
+                "Malformed register name in 'pcrValues' in result",
+                errorCode = ErrorCodes.INVALID_PARAMS
+            )
+        values[index] = decodeQuoteBase64("pcrValues", valuesObj.getString(key))
+    }
+    return values
+}
+
+/**
  * Result of local.getAttestationQuote method.
  *
  * Contains the TPM2 attestation quote providing cryptographic evidence of the
@@ -4530,20 +4568,12 @@ data class LocalGetAttestationQuoteResult(
 
     companion object {
         fun fromJson(obj: JSONObject): LocalGetAttestationQuoteResult {
-            val pcrValuesObj = obj.optJSONObject("pcrValues")
-            val pcrValues = mutableMapOf<Int, ByteArray>()
-            pcrValuesObj?.keys()?.forEach { key ->
-                pcrValues[key.toInt()] = android.util.Base64.decode(
-                    pcrValuesObj.getString(key),
-                    android.util.Base64.NO_WRAP
-                )
-            }
             return LocalGetAttestationQuoteResult(
-                quoted = android.util.Base64.decode(obj.getString("quoted"), android.util.Base64.NO_WRAP),
-                signature = android.util.Base64.decode(obj.getString("signature"), android.util.Base64.NO_WRAP),
-                pcrValues = pcrValues,
+                quoted = decodeQuoteBase64("quoted", obj.getString("quoted")),
+                signature = decodeQuoteBase64("signature", obj.getString("signature")),
+                pcrValues = readQuotePcrValues(obj),
                 eventLog = if (obj.has("eventLog") && !obj.isNull("eventLog")) {
-                    android.util.Base64.decode(obj.getString("eventLog"), android.util.Base64.NO_WRAP)
+                    decodeQuoteBase64("eventLog", obj.getString("eventLog"))
                 } else null,
                 pcrBank = obj.getString("pcrBank")
             )
@@ -5076,18 +5106,12 @@ data class RemoteGetAttestationQuoteResult(
                 ?: throw ProtocolException("Missing 'signature' in result", errorCode = ErrorCodes.INVALID_PARAMS)
             val nonceB64 = obj.getStringOrNull("nonce")
                 ?: throw ProtocolException("Missing 'nonce' in result", errorCode = ErrorCodes.INVALID_PARAMS)
-            val valuesObj = obj.optJSONObject("pcrValues")
-            val values = mutableMapOf<Int, ByteArray>()
-            valuesObj?.keys()?.forEach { key ->
-                values[key.toInt()] =
-                    android.util.Base64.decode(valuesObj.getString(key), android.util.Base64.NO_WRAP)
-            }
             return RemoteGetAttestationQuoteResult(
-                quoted = android.util.Base64.decode(quotedB64, android.util.Base64.NO_WRAP),
-                signature = android.util.Base64.decode(signatureB64, android.util.Base64.NO_WRAP),
-                pcrValues = values,
+                quoted = decodeQuoteBase64("quoted", quotedB64),
+                signature = decodeQuoteBase64("signature", signatureB64),
+                pcrValues = readQuotePcrValues(obj),
                 pcrBank = obj.getStringOrNull("pcrBank") ?: "",
-                nonce = android.util.Base64.decode(nonceB64, android.util.Base64.NO_WRAP)
+                nonce = decodeQuoteBase64("nonce", nonceB64)
             )
         }
     }

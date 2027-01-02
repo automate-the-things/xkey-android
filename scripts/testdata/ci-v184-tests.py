@@ -45,7 +45,11 @@ with its needs' results substituted.
       merge_group run when release_paths is true, and only then.
   R7  the sbom step comes after release-check and runs make sbom online, in a
       container that has the network and none of git's configuration; no other
-      step of the build job has the network, and the job checks no licence.
+      step of the build job but R8's has the network.
+  R8  the licence-check step comes after the sbom step and runs make
+      licence-check in the same kind of container: on a pull request when
+      release_paths is true, and on every other event always. CI Gate fails
+      when the build job fails.
 
 Adapted for xkey-android (the handbook's copy, changed only where this
 ci.yml differs): S0 accepts any CODE_PATTERN value (this repository narrows
@@ -213,7 +217,11 @@ check(not holds(build_paths, "pull_request", "false", "false"), "R1 queue, PR wi
 for f in (".github/workflows/release.yml", ".github/workflows/release-on-push.yml", "Makefile",
           "scripts/release-check.sh", "scripts/release-version.sh", "scripts/release-bundle-verify.sh",
           "scripts/sbom-check.sh", "scripts/tool-pins.sh", "app/build.gradle.kts", "build.gradle.kts", "settings.gradle.kts",
-          "gradle.properties", "gradle/verification-metadata.txt", "build/docker/devcontainer/Dockerfile"):
+          "gradle.properties", "gradle/verification-metadata.txt", "build/docker/devcontainer/Dockerfile",
+          "app/src/main/cpp/CMakeLists.txt", "app/src/main/cpp/argon2_jni.c", "app/src/main/cpp/argon2/SHA256SUMS",
+          "app/src/main/cpp/argon2/src/blake2/blake2b.c",
+          "app/src/main/res/raw/third_party_notices.md", "docs/licence-allowlist", "scripts/licence-check.sh",
+          "scripts/notices.sh", "scripts/notices.init.gradle", "scripts/licences.jq", "scripts/licence-texts/known.tsv"):
     rc, o = release_scenario([f], "pull_request")
     check(rc == 0 and o.get("release_paths") == "true" and o.get("docs_only") == "false" and
           holds(build_paths, "pull_request", o["release_paths"], o.get("code_paths")),
@@ -243,8 +251,23 @@ check("\n        run: scripts/in-toolchain-image.sh \"$TOOLCHAIN_IMAGE\" \"make 
 check("\n          IN_IMAGE_NETWORK: bridge\n" in sbom, "R7 make sbom's container has the network")
 for v in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
     check(f"\n          {v}: \"\"\n" in sbom, f"R7 make sbom's container gets no {v}")
-check(build.count("IN_IMAGE_NETWORK") == 1 and "IN_IMAGE_NETWORK" in sbom, "R7 no other step of the build job sets IN_IMAGE_NETWORK")
-check("licence-check" not in build, "R7 the build job checks no licence")
+licence = steps[names.index("name: make licence-check")] if names.count("name: make licence-check") == 1 else ""
+check(build.count("IN_IMAGE_NETWORK") == 2 and sbom.count("IN_IMAGE_NETWORK") == 1 and licence.count("IN_IMAGE_NETWORK") == 1,
+      "R7 no step of the build job but make sbom and make licence-check sets IN_IMAGE_NETWORK")
+check(licence != "" and names.index("name: make sbom") < names.index("name: make licence-check") < names.index("name: Tear down"),
+      "R8 one make licence-check step, after make sbom and before Tear down")
+check("\n        run: scripts/in-toolchain-image.sh \"$TOOLCHAIN_IMAGE\" \"make licence-check GRADLE_OFFLINE=\"\n" in licence + "\n",
+      "R8 make licence-check runs in the toolchain image, with Gradle online")
+check("\n          IN_IMAGE_NETWORK: bridge\n" in licence, "R8 make licence-check's container has the network")
+for v in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
+    check(f"\n          {v}: \"\"\n" in licence, f"R8 make licence-check's container gets no {v}")
+check("continue-on-error" not in licence, "R8 a failed make licence-check fails the build job")
+m = re.search(r"\n        if: \$\{\{(.*)\}\}\n", licence)
+cond = m.group(1).strip() if m else "False"
+check(holds(cond, "pull_request", "true") and not holds(cond, "pull_request", "false"),
+      "R8 make licence-check, pull_request: runs on release_paths alone")
+for ev in ("push", "merge_group", "schedule", "workflow_dispatch"):
+    check(holds(cond, ev, "true") and holds(cond, ev, "false"), f"R8 make licence-check, {ev}: always runs")
 
 GATE = step_script(gate, "Fail closed on any non-success")
 

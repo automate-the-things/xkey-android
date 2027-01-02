@@ -28,19 +28,24 @@ import androidx.room.Room
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.R
-import com.automatethethings.xkey.bootstrap.DnsStubServer
+import com.automatethethings.xkey.bootstrap.DnsTlsStubServer
 import com.automatethethings.xkey.bootstrap.DnsWire
+import com.automatethethings.xkey.bootstrap.TestPki
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.testing.MainLooperWait
+import com.automatethethings.xkey.testing.ReleaseMocks
+import io.mockk.every
+import io.mockk.mockkStatic
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -50,6 +55,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.SocketTimeoutException
 import java.util.concurrent.CopyOnWriteArrayList
+import javax.net.ssl.SSLSocketFactory
 
 /**
  * The bootstrap dialog of the trust store screen asks the DNS server stored in
@@ -64,16 +70,24 @@ class TrustStoreBootstrapDialogTest {
 
     /** The names asked, in order. Every query is answered with no records, so a bootstrap fails at once. */
     private val queries = CopyOnWriteArrayList<String>()
-    private val stub = DnsStubServer { query, _ ->
+    private val dnsIdentity = TestPki.selfSigned(DNS_NAME, dnsNames = listOf(DNS_NAME))
+    private val stub = DnsTlsStubServer(dnsIdentity, respond = { query ->
         queries += DnsWire.queriedName(query)
         DnsWire.replyTo(query, emptyList())
-    }
+    })
+    private val stubEntry = "127.0.0.1:${stub.port}#$DNS_NAME"
 
     /** The stored bootstrap server: nothing may connect to it. */
     private val storedServer = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
 
+    @get:Rule
+    val releaseMocks = ReleaseMocks()
+
     @Before
     fun setUp() {
+        // The app trusts what the platform trusts, which here is the stub's certificate.
+        mockkStatic(SSLSocketFactory::class)
+        every { SSLSocketFactory.getDefault() } returns DnsTlsStubServer.trusting(dnsIdentity.certificate)
         FakeAndroidKeyStore.install()
         XKeyDatabase.installForTest(
             Room.inMemoryDatabaseBuilder(context, XKeyDatabase::class.java)
@@ -109,7 +123,6 @@ class TrustStoreBootstrapDialogTest {
         val settings = BootstrapSettingsData(
             perMethodTimeoutSeconds = 30,
             daneServerUrl = "https://$address",
-            daneDnsServer = stub.address,
             daneRequireDnssec = false,
             noiseEnabled = true,
             noiseServerAddr = address,
@@ -118,7 +131,8 @@ class TrustStoreBootstrapDialogTest {
             spkiServerUrl = "https://$address",
             spkiPinSha256 = "d".repeat(64),
             directEnabled = true,
-            directServerUrl = "https://$address"
+            directServerUrl = "https://$address",
+            dnsServers = listOf(stubEntry)
         )
         assertTrue(runBlocking { repository.updateSettings(settings) })
         assertEquals(settings, runBlocking { repository.getSettings() })
@@ -156,7 +170,7 @@ class TrustStoreBootstrapDialogTest {
 
     @Test
     fun `a DANE bootstrap asks the stored DNS server`() {
-        runBlocking { repository.updateDaneSettings(dnsServer = stub.address) }
+        runBlocking { repository.updateNameLookupSettings(dnsServers = listOf(stubEntry)) }
         bootstrap("https://kms.example.com", BootstrapMethod.DANE, "Failed to fetch CA bundle")
         assertEquals("_443._tcp.kms.example.com.", queries.firstOrNull())
     }
@@ -179,5 +193,9 @@ class TrustStoreBootstrapDialogTest {
         assertEquals(emptyList<String>(), queries.toList())
         assertStoredServerNotContacted()
         assertEquals(stored, runBlocking { repository.getSettings() })
+    }
+
+    private companion object {
+        const val DNS_NAME = "dns.example.test"
     }
 }

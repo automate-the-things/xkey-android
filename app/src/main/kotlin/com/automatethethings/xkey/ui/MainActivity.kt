@@ -117,6 +117,9 @@ class MainActivity : AppCompatActivity() {
     // The Sync Now card's running sync, if any
     private var syncJob: Job? = null
 
+    // Shows how a sync ended: that can wait behind the message that it runs.
+    private val messages = HeldMessages()
+
     // Dashboard card visibility state
     private var isAuthRequestActive = false
     private var isDeviceConnected = false
@@ -127,20 +130,13 @@ class MainActivity : AppCompatActivity() {
     /** Whether Recent Activity shows what was read. */
     private var recentActivityShown = false
 
-    // Required Bluetooth permissions based on SDK version
+    // Required Bluetooth permissions
     private val requiredPermissions: Array<String>
-        get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            arrayOf(
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.BLUETOOTH_ADVERTISE,
-                Manifest.permission.BLUETOOTH_SCAN
-            )
-        } else {
-            arrayOf(
-                Manifest.permission.BLUETOOTH,
-                Manifest.permission.BLUETOOTH_ADMIN
-            )
-        }
+        get() = arrayOf(
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_ADVERTISE,
+            Manifest.permission.BLUETOOTH_SCAN
+        )
 
     // Permission launcher
     private val permissionLauncher = registerForActivityResult(
@@ -258,7 +254,7 @@ class MainActivity : AppCompatActivity() {
                 .setTitle(R.string.app_seal_action)
                 .setMessage(R.string.app_seal_unavailable)
                 .setPositiveButton(android.R.string.ok, null)
-                .show()
+                .showCounted()
             return
         }
         MaterialAlertDialogBuilder(this)
@@ -266,7 +262,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(R.string.app_seal_confirm_message)
             .setPositiveButton(R.string.app_seal_confirm_button) { _, _ -> AppSeal.seal(SealReason.ACTION) }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -395,10 +391,10 @@ class MainActivity : AppCompatActivity() {
             // not enough: with no desktop connected there is nothing to sync with.
             val service = gattService?.takeIf { serviceBound && it.connectedDesktop() != null }
             if (service == null) {
-                Snackbar.make(binding.root, R.string.sync_not_connected, Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(binding.root, R.string.sync_not_connected, Snackbar.LENGTH_LONG))
                 return@setOnClickListener
             }
-            Snackbar.make(binding.root, R.string.sync_in_progress, Snackbar.LENGTH_SHORT).show()
+            messages.show(Snackbar.make(binding.root, R.string.sync_in_progress, Snackbar.LENGTH_SHORT))
             // A tap while a sync runs only says so: one sync at a time.
             if (syncJob?.isActive == true) return@setOnClickListener
             syncJob = lifecycleScope.launch {
@@ -408,23 +404,23 @@ class MainActivity : AppCompatActivity() {
                     // failure here leaves the sync's own result reported as is.
                     val status = SyncStatusText.fetch(service::desktopSyncStatus)
                     val line = SyncStatusText.desktopLine(status, ZoneId.systemDefault(), Locale.getDefault())
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         binding.root,
                         SyncStatusText.resultText(resources, result) + "\n" + getString(line.message, line.arg),
                         Snackbar.LENGTH_LONG
                         // An incomplete sync takes four lines, more where one
                         // wraps on a narrow screen or in a large font.
-                    ).apply { setTextMaxLines(Int.MAX_VALUE) }.show()
+                    ).apply { setTextMaxLines(Int.MAX_VALUE) })
                 } catch (e: CancellationException) {
                     // The screen went away mid-sync: nothing failed, and
                     // there is no screen left to tell.
                     throw e
                 } catch (e: Exception) {
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         binding.root,
                         getString(R.string.sync_failed, e.message ?: "error"),
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    ))
                 }
             }
         }
@@ -620,11 +616,7 @@ class MainActivity : AppCompatActivity() {
         binding.textAndroidVersion.text = androidVersion
 
         // Security Patch Level
-        val securityPatch = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            Build.VERSION.SECURITY_PATCH
-        } else {
-            getString(R.string.device_info_not_available)
-        }
+        val securityPatch = Build.VERSION.SECURITY_PATCH
         binding.textSecurityPatch.text = securityPatch
 
         // BLE Device Name (what peers see during pairing)
@@ -632,15 +624,11 @@ class MainActivity : AppCompatActivity() {
         val deviceName = try { btAdapter?.name } catch (_: SecurityException) { null } ?: Build.MODEL
         binding.textDeviceName.text = deviceName
 
-        // BLE MAC Address - Android 6.0+ returns fake 02:00:00:00:00:00 due to MAC randomization
+        // BLE MAC Address - Android returns fake 02:00:00:00:00:00 due to MAC randomization
         binding.textBleAddress.text = getString(R.string.device_info_ble_address_randomized)
 
         // Check StrongBox availability
-        val hasStrongBox = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
-        } else {
-            false
-        }
+        val hasStrongBox = packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
         updateCapabilityRow(
             binding.iconStrongBoxInfo,
             binding.textStrongBoxInfo,
@@ -654,7 +642,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         // Check TEE availability (all modern Android devices have TEE)
-        val hasTee = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+        val hasTee = true
         updateCapabilityRow(
             binding.iconTeeInfo,
             binding.textTeeInfo,
@@ -813,16 +801,16 @@ class MainActivity : AppCompatActivity() {
                         try {
                             startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
                         } catch (e2: Exception) {
-                            Snackbar.make(
+                            messages.show(Snackbar.make(
                                 binding.root,
                                 R.string.battery_optimization_error,
                                 Snackbar.LENGTH_LONG
-                            ).show()
+                            ))
                         }
                     }
                 }
                 .setNegativeButton(R.string.battery_optimization_later, null)
-                .show()
+                .showCounted()
         }
     }
 
@@ -887,11 +875,7 @@ class MainActivity : AppCompatActivity() {
             action = XKeyGattService.ACTION_START_ADVERTISING
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            startForegroundService(intent)
-        } else {
-            startService(intent)
-        }
+        startForegroundService(intent)
 
         bindRequested = true
         bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
@@ -1270,23 +1254,22 @@ class MainActivity : AppCompatActivity() {
      * Shows an error message with premium snackbar styling.
      */
     private fun showError(message: String) {
-        Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG)
+        messages.show(Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG)
             .setBackgroundTint(ContextCompat.getColor(this, R.color.error))
-            .setTextColor(ContextCompat.getColor(this, R.color.on_error))
-            .show()
+            .setTextColor(ContextCompat.getColor(this, R.color.on_error)))
     }
 
     /**
      * Shows a permission denied message.
      */
     private fun showPermissionDeniedMessage() {
-        Snackbar.make(
+        messages.show(Snackbar.make(
             binding.root,
             getString(R.string.permission_denied),
             Snackbar.LENGTH_LONG
         ).setAction(getString(R.string.button_retry)) {
             permissionLauncher.launch(requiredPermissions)
-        }.show()
+        })
     }
 
     /**

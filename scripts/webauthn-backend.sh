@@ -5,7 +5,17 @@
 # Runs the go-xkms WebAuthn RP for E2E tests, reachable on the device via adb reverse at http://localhost. Usage: scripts/webauthn-backend.sh start|stop|status|provider
 set -euo pipefail
 
-GO_XKMS="${GO_XKMS:-$HOME/sources/go-xkms}"
+# The x keeps a line feed at the end of the folder's name, which $(...) drops.
+APP_DIR="$(CDPATH='' cd -P -- "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P && printf x)"
+APP_DIR="${APP_DIR%?x}"
+# The default is the checkout next to this repository, wherever the caller is.
+GOXKMS_DIR="${GOXKMS_DIR:-$APP_DIR/../go-xkms}"
+# A relative path starts at the caller's directory: anchored there, a cd into
+# it reads no leading '-' as an option and looks nothing up in CDPATH.
+case $GOXKMS_DIR in
+    /*) ;;
+    *)  caller_dir="$(pwd -P && printf x)" && GOXKMS_DIR="${caller_dir%?x}/$GOXKMS_DIR" ;;
+esac
 PORT="${WEBAUTHN_PORT:-18443}"
 ADB="${ADB:-$HOME/Android/Sdk/platform-tools/adb}"
 APP_ID="${APP_ID:-com.automatethethings.xkey.debug}"
@@ -18,10 +28,15 @@ LOG="$RUNTIME_DIR/rp.log"
 PIDFILE="$RUNTIME_DIR/rp.pid"
 
 start() {
+    if [[ ! -d "$GOXKMS_DIR/examples/webauthn/server" ]]; then
+        echo "[webauthn-backend] GOXKMS_DIR=$GOXKMS_DIR is not a go-xkms checkout: $GOXKMS_DIR/examples/webauthn/server is missing." >&2
+        echo "[webauthn-backend] set GOXKMS_DIR to a go-xkms checkout, or clone go-xkms next to this repository." >&2
+        exit 1
+    fi
     mkdir -p "$RUNTIME_DIR"
 
-    echo "[webauthn-backend] building the RP from $GO_XKMS ..."
-    ( cd "$GO_XKMS" && go build -o "$BIN" ./examples/webauthn/server )
+    echo "[webauthn-backend] building the RP from $GOXKMS_DIR ..."
+    ( cd -P "$GOXKMS_DIR" && go build -o "$BIN" ./examples/webauthn/server )
 
     if [[ -f "$PIDFILE" ]] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
         echo "[webauthn-backend] already running (pid $(cat "$PIDFILE"))"

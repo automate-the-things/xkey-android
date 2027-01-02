@@ -50,7 +50,9 @@ import com.automatethethings.xkey.policy.PhonePolicy
 import io.mockk.mockkObject
 import com.automatethethings.xkey.settings.BiometricSettingsData
 import com.automatethethings.xkey.storage.dao.CredentialMetadataDao
+import com.automatethethings.xkey.storage.FakeKeyPolicyTables
 import com.automatethethings.xkey.storage.dao.KeyDao
+import com.automatethethings.xkey.storage.dao.KeySharingPolicyDao
 import com.automatethethings.xkey.storage.entity.CredentialMetadataEntity
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.storage.entity.SharingPolicyType
@@ -71,7 +73,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import java.security.KeyPair
+import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.Signature
+import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 
 /**
@@ -87,7 +93,13 @@ class AndroidFidoCredentialBackendTest {
 
     private val keyDao = mockk<KeyDao>(relaxed = true)
     private val credentialDao = mockk<CredentialMetadataDao>(relaxed = true)
-    private val sharePermission = mockk<SharePermission>()
+
+    /** The policy, grant and key tables the real sharing decision reads. */
+    private val policyTables = FakeKeyPolicyTables()
+    private val grants = mockk<KeySharingPolicyDao> {
+        coEvery { isPeerGranted(any(), any()) } answers { policyTables.isGranted(firstArg(), secondArg()) }
+    }
+    private val sharePermission = SharePermission(grants, pairedDevices = null, policies = policyTables.store())
     private val signCounter = mockk<PasskeySignCounter>()
     private val keystore = mockk<KeystoreManager>(relaxed = true)
 
@@ -106,6 +118,32 @@ class AndroidFidoCredentialBackendTest {
         isDiscoverable = true,
         sharingPolicy = policy
     )
+
+    /** The P-256 key pair the mocked Keystore holds under each alias. */
+    private val keyPairs = mutableMapOf<String, KeyPair>()
+
+    private fun keyAt(alias: String): KeyPair = keyPairs.getOrPut(alias) {
+        KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+    }
+
+    /** The signature the key under [alias] makes over [data]. */
+    private fun keySignature(alias: String, data: ByteArray, jcaAlgorithm: String = "SHA256withECDSA"): ByteArray =
+        Signature.getInstance(jcaAlgorithm).run {
+            initSign(keyAt(alias).private)
+            update(data)
+            sign()
+        }
+
+    /** [signature] is one a client accepts for the passkey under [alias]: over authenticatorData and clientDataHash. */
+    private fun assertAssertionOf(alias: String, authenticatorData: ByteArray, clientDataHash: ByteArray, signature: ByteArray) {
+        val verified = Signature.getInstance("SHA256withECDSA").run {
+            initVerify(keyAt(alias).public)
+            update(authenticatorData)
+            update(clientDataHash)
+            verify(signature)
+        }
+        assertTrue("the assertion verifies under the key of $alias", verified)
+    }
 
     private fun backend(
         prompt: FidoUserPrompt? = null,
@@ -137,14 +175,13 @@ class AndroidFidoCredentialBackendTest {
         coEvery { keyDao.getFido2ByRpId("example.com") } returns listOf(shared, private)
         coEvery { keyDao.getByKeyId(shared.keyId) } returns shared
         coEvery { keyDao.getByKeyId(private.keyId) } returns private
-        coEvery { sharePermission.canShare(any(), null) } answers {
-            firstArg<KeyEntity>().sharingPolicy == SharingPolicyType.ALL_PEERS
-        }
         coEvery { signCounter.next(any()) } returns 5
-        coEvery { keystore.signApproved(any(), any(), any(), any()) } returns byteArrayOf(0x30)
+        coEvery { keystore.signApproved(any(), any(), any(), any()) } answers {
+            keySignature(firstArg(), thirdArg(), arg(3))
+        }
         every { keystore.keyRowAlias(any(), any(), any()) } answers { aliasOf(firstArg()) }
-        every { keystore.publicKeyDERAt(any(), any()) } returns byteArrayOf(0x30, 0x01)
-        every { keystore.keystorePublicKeyDERAt(any()) } returns byteArrayOf(0x30, 0x01)
+        every { keystore.publicKeyDERAt(any(), any()) } answers { keyAt(firstArg()).public.encoded }
+        every { keystore.keystorePublicKeyDERAt(any()) } answers { keyAt(firstArg()).public.encoded }
         every { keystore.deleteKey(any(), any()) } returns com.automatethethings.xkey.crypto.GeneratedKeyDiscard.DELETED
     }
 
@@ -162,16 +199,28 @@ class AndroidFidoCredentialBackendTest {
     }
 
     @Test
+    fun `a passkey whose stored policy is Private is not listed though its key row still says All Peers`() = runTest {
+        val instance = policyTables.addKey(shared.keyId, SharingPolicyType.PRIVATE)
+        coEvery { keyDao.getFido2ByRpId("example.com") } returns listOf(shared.copy(id = instance))
+
+        assertTrue(backend().credentials("example.com").isEmpty())
+    }
+
+    @Test
     fun `sign hashes authenticatorData and clientDataHash once inside the signature`() = runTest {
         val cred = backend().credentials("example.com").single()
         val input = slot<ByteArray>()
-        coEvery { keystore.signApproved(aliasOf(shared.keyId), any(), capture(input), "SHA256withECDSA") } returns byteArrayOf(0x31)
+        val made = mutableListOf<ByteArray>()
+        coEvery { keystore.signApproved(aliasOf(shared.keyId), any(), capture(input), "SHA256withECDSA") } answers {
+            keySignature(firstArg(), thirdArg()).also { made += it }
+        }
         val cdh = ByteArray(32) { 1 }
 
         val signed = backend().sign(cred, { count -> byteArrayOf(count.toByte()) }, cdh)
 
         assertArrayEquals(byteArrayOf(5), signed.authenticatorData)
-        assertArrayEquals(byteArrayOf(0x31), signed.signature)
+        assertArrayEquals(made.single(), signed.signature)
+        assertAssertionOf(aliasOf(shared.keyId), signed.authenticatorData, cdh, signed.signature)
         // SHA256withECDSA hashes its input, so the input is the raw
         // concatenation; a pre-hashed input would sign SHA-256(SHA-256(...)).
         assertArrayEquals(byteArrayOf(5) + cdh, input.captured)
@@ -211,7 +260,7 @@ class AndroidFidoCredentialBackendTest {
         assertArrayEquals("passkey#1".toByteArray(Charsets.UTF_8), listed[2].id)
         listed.zip(stored).forEach { (credential, entity) ->
             val signed = backend().sign(credential, { byteArrayOf(5) }, ByteArray(32))
-            assertArrayEquals(byteArrayOf(0x30), signed.signature)
+            assertAssertionOf(aliasOf(entity.keyId), byteArrayOf(5), ByteArray(32), signed.signature)
             coVerify(exactly = 1) { signCounter.next(entity.keyId) }
             coVerify(exactly = 1) { keystore.signApproved(aliasOf(entity.keyId), any(), any(), "SHA256withECDSA") }
         }
@@ -258,7 +307,7 @@ class AndroidFidoCredentialBackendTest {
 
         assertEquals(listOf(byteArrayOf(1, 2).toList()), candidates.map { it.id.toList() })
         val signed = backend().sign(candidates.first(), { byteArrayOf(5) }, ByteArray(32))
-        assertArrayEquals(byteArrayOf(0x30), signed.signature)
+        assertAssertionOf(aliasOf(shared.keyId), byteArrayOf(5), ByteArray(32), signed.signature)
         coVerify(exactly = 1) { keystore.signApproved(aliasOf(shared.keyId), any(), any(), "SHA256withECDSA") }
         coVerify(exactly = 0) { keystore.signApproved(aliasOf(es384.keyId), any(), any(), "SHA256withECDSA") }
     }
@@ -302,6 +351,7 @@ class AndroidFidoCredentialBackendTest {
 
         assertEquals(Ctap2.OK, status)
         assertArrayEquals(byteArrayOf(1, 2), (body!![1L] as Map<*, *>)["id"] as ByteArray)
+        assertAssertionOf(aliasOf(shared.keyId), body[2L] as ByteArray, ByteArray(32), body[3L] as ByteArray)
         coVerify(exactly = 1) { keystore.signApproved(aliasOf(shared.keyId), any(), any(), "SHA256withECDSA") }
         coVerify(exactly = 0) { keystore.signApproved(aliasOf(keyless.keyId), any(), any(), any()) }
     }
@@ -316,6 +366,7 @@ class AndroidFidoCredentialBackendTest {
 
         assertEquals(Ctap2.OK, status)
         assertArrayEquals(byteArrayOf(1, 2), (body!![1L] as Map<*, *>)["id"] as ByteArray)
+        assertAssertionOf(aliasOf(shared.keyId), body[2L] as ByteArray, ByteArray(32), body[3L] as ByteArray)
         // One usable account: nothing to choose, and the keyless one is never named.
         coVerify(exactly = 0) { prompt.chooseAccount(any(), any()) }
     }
@@ -607,7 +658,7 @@ class AndroidFidoCredentialBackendTest {
             backend().credentials("example.com").map { it.id.toList() }
         )
         val signed = backend().sign(backend().credentials("example.com").single(), { byteArrayOf(5) }, ByteArray(32))
-        assertArrayEquals(byteArrayOf(0x30), signed.signature)
+        assertAssertionOf(aliasOf(shared.keyId), byteArrayOf(5), ByteArray(32), signed.signature)
 
         broken = false
         val made = backend().create(CredentialRequest("example.com", "Example", byteArrayOf(8), "bob", "Bob", false))
@@ -748,7 +799,7 @@ class AndroidFidoCredentialBackendTest {
         assertEquals(setOf(shared.keyId, private.keyId), metadataRows)
         io.mockk.verify(exactly = 0) { keystore.deleteKey(shared.keyId, any()) }
         val signed = backend().sign(backend().credentials("example.com").single(), { byteArrayOf(5) }, ByteArray(32))
-        assertArrayEquals(byteArrayOf(0x30), signed.signature)
+        assertAssertionOf(aliasOf(shared.keyId), byteArrayOf(5), ByteArray(32), signed.signature)
     }
 
     /**
@@ -929,7 +980,7 @@ class AndroidFidoCredentialBackendTest {
         assertEquals(setOf(shared.keyId, private.keyId), metadataRows)
         io.mockk.verify(exactly = 0) { keystore.deleteKey(shared.keyId, any()) }
         val signed = backend().sign(backend().credentials("example.com").single(), { byteArrayOf(5) }, ByteArray(32))
-        assertArrayEquals(byteArrayOf(0x30), signed.signature)
+        assertAssertionOf(aliasOf(shared.keyId), byteArrayOf(5), ByteArray(32), signed.signature)
     }
 
     @Test
@@ -1057,9 +1108,12 @@ class AndroidFidoCredentialBackendTest {
     /** A prompt whose key-bound signature records what it was asked to sign. */
     private class BoundPrompt(
         private val check: () -> UserCheck = { UserCheck.VERIFIED },
-        private val outcome: () -> ByteArray
+        /** What the prompt answers for the key alias and the data it was handed. */
+        private val outcome: (alias: String, data: ByteArray) -> ByteArray
     ) : FidoUserPrompt {
         val signed = mutableListOf<Pair<String, ByteArray>>()
+        /** Each signature the prompt answered. */
+        val made = mutableListOf<ByteArray>()
         /** Each generic prompt shown, as (rpId, registering). */
         val verified = mutableListOf<Pair<String, Boolean>>()
         override val available = true
@@ -1074,8 +1128,9 @@ class AndroidFidoCredentialBackendTest {
             rpId: String,
             signedData: suspend () -> ByteArray
         ): ByteArray {
-            signed += keyId to signedData()
-            return outcome()
+            val data = signedData()
+            signed += keyId to data
+            return outcome(keyAlias, data).also { made += it }
         }
     }
 
@@ -1084,13 +1139,14 @@ class AndroidFidoCredentialBackendTest {
         val perOperation = shared.copy(authDurationSeconds = 0)
         coEvery { keyDao.getFido2ByRpId("example.com") } returns listOf(perOperation)
         coEvery { keyDao.getByKeyId(shared.keyId) } returns perOperation
-        val prompt = BoundPrompt { byteArrayOf(0x32) }
+        val prompt = BoundPrompt { alias, data -> keySignature(alias, data) }
         val cdh = ByteArray(32) { 2 }
         val cred = backend(prompt).credentials("example.com").single()
 
         val signed = backend(prompt).sign(cred, { count -> byteArrayOf(count.toByte()) }, cdh)
 
-        assertArrayEquals(byteArrayOf(0x32), signed.signature)
+        assertArrayEquals(prompt.made.single(), signed.signature)
+        assertAssertionOf(aliasOf(shared.keyId), signed.authenticatorData, cdh, signed.signature)
         assertEquals(shared.keyId, prompt.signed.single().first)
         assertArrayEquals(byteArrayOf(5) + cdh, prompt.signed.single().second)
         assertTrue("a per-use key never takes a generic prompt", prompt.verified.isEmpty())
@@ -1117,7 +1173,10 @@ class AndroidFidoCredentialBackendTest {
         val aliases = mutableListOf<String?>()
         coEvery {
             launcher.requestCryptoSignatureOnTurn(any(), any(), any(), any(), any(), captureNullable(aliases), any(), any())
-        } returns byteArrayOf(0x36)
+        } coAnswers {
+            val signedData = secondArg<suspend () -> ByteArray>()
+            keySignature(arg(5), signedData())
+        }
         val unlocked = object : FidoLockScreen {
             override val locked = false
             override fun post(operationType: String, rpId: String, key: String, prompt: Intent, onTimeout: () -> Unit) = Unit
@@ -1130,7 +1189,10 @@ class AndroidFidoCredentialBackendTest {
         }
 
         assertEquals(listOf("xkey_key_gen1", "xkey_credential_cred1"), aliases)
-        signatures.forEach { assertArrayEquals(byteArrayOf(0x36), it) }
+        assertEquals(2, signatures.size)
+        listOf("xkey_key_gen1", "xkey_credential_cred1").zip(signatures).forEach { (alias, signature) ->
+            assertAssertionOf(alias, byteArrayOf(1), ByteArray(32), signature)
+        }
     }
 
     @Test
@@ -1156,8 +1218,9 @@ class AndroidFidoCredentialBackendTest {
                 NotificationKeys.wakeOnly("bleSignature"),
                 PromptOwnership.Kind.CRYPTO_SIGNING
             ) {
-                signedCounts += signedData()[0].toLong()
-                byteArrayOf(0x37)
+                val data = signedData()
+                signedCounts += data[0].toLong()
+                keySignature(keyAlias, data)
             }!!
         }
         // A credential provider assertion holds the screen first: it reads
@@ -1177,9 +1240,10 @@ class AndroidFidoCredentialBackendTest {
         runCurrent()
         providerMayFinish.complete(Unit)
         provider.join()
-        ble.await()
+        val signed = ble.await()
 
         assertEquals("counters in the order they were signed", listOf(1L, 2L), signedCounts)
+        assertAssertionOf(aliasOf(shared.keyId), byteArrayOf(2), ByteArray(32), signed.signature)
     }
 
     @Test
@@ -1189,9 +1253,11 @@ class AndroidFidoCredentialBackendTest {
         // refuses the silent signature. A key-bound prompt cannot unlock a
         // time-window key (its Signature.initSign fails first); only a fresh
         // generic authentication opens the window again.
-        val prompt = BoundPrompt { byteArrayOf(0x33) }
+        val prompt = BoundPrompt { alias, data -> keySignature(alias, data) }
+        val made = mutableListOf<ByteArray>()
         coEvery { keystore.signApproved(any(), any(), any(), any()) } answers {
-            if (prompt.verified.isEmpty()) throw BiometricRequiredException() else byteArrayOf(0x34)
+            if (prompt.verified.isEmpty()) throw BiometricRequiredException()
+            keySignature(firstArg(), thirdArg(), arg(3)).also { made += it }
         }
         val providerMayFinish = CompletableDeferred<Unit>()
         val provider = launch {
@@ -1206,7 +1272,8 @@ class AndroidFidoCredentialBackendTest {
         provider.join()
         val signed = ble.await()
 
-        assertArrayEquals(byteArrayOf(0x34), signed.signature)
+        assertArrayEquals(made.single(), signed.signature)
+        assertAssertionOf(aliasOf(shared.keyId), byteArrayOf(1), ByteArray(32), signed.signature)
         assertEquals(listOf("example.com" to false), prompt.verified)
         assertTrue("no key-bound prompt for a time-window key", prompt.signed.isEmpty())
         coVerify(exactly = 2) { keystore.signApproved(any(), any(), any(), any()) }
@@ -1215,7 +1282,7 @@ class AndroidFidoCredentialBackendTest {
     @Test
     fun `a declined reauthentication of an expired time-window passkey answers OPERATION_DENIED and signs nothing`() = runTest {
         coEvery { keystore.signApproved(any(), any(), any(), any()) } throws BiometricRequiredException()
-        val prompt = BoundPrompt(check = { UserCheck.DECLINED }) { byteArrayOf(0x33) }
+        val prompt = BoundPrompt(check = { UserCheck.DECLINED }) { alias, data -> keySignature(alias, data) }
         val cred = backend(prompt).credentials("example.com").single()
 
         val thrown = runCatching { backend(prompt).sign(cred, { byteArrayOf(1) }, ByteArray(32)) }.exceptionOrNull()
@@ -1235,12 +1302,13 @@ class AndroidFidoCredentialBackendTest {
         coEvery { keyDao.getFido2ByRpId("example.com") } returns listOf(unbound)
         coEvery { keyDao.getByKeyId(shared.keyId) } returns unbound
         coEvery { keystore.signApproved(any(), any(), any(), any()) } throws BiometricRequiredException()
-        val prompt = BoundPrompt { byteArrayOf(0x33) }
+        val prompt = BoundPrompt { alias, data -> keySignature(alias, data) }
         val cred = backend(prompt).credentials("example.com").single()
 
         val signed = backend(prompt).sign(cred, { byteArrayOf(1) }, ByteArray(32))
 
-        assertArrayEquals(byteArrayOf(0x33), signed.signature)
+        assertArrayEquals(prompt.made.single(), signed.signature)
+        assertAssertionOf(aliasOf(shared.keyId), byteArrayOf(1), ByteArray(32), signed.signature)
         assertEquals(1, prompt.signed.size)
     }
 
@@ -1249,7 +1317,7 @@ class AndroidFidoCredentialBackendTest {
         val perOperation = shared.copy(authDurationSeconds = 0)
         coEvery { keyDao.getFido2ByRpId("example.com") } returns listOf(perOperation)
         coEvery { keyDao.getByKeyId(shared.keyId) } returns perOperation
-        val prompt = BoundPrompt { throw UserCancelledException() }
+        val prompt = BoundPrompt { _, _ -> throw UserCancelledException() }
         val cred = backend(prompt).credentials("example.com").single()
 
         val e = assertThrows(FidoRefusedException::class.java) {
@@ -1264,7 +1332,7 @@ class AndroidFidoCredentialBackendTest {
         val perOperation = shared.copy(authDurationSeconds = 0)
         coEvery { keyDao.getFido2ByRpId("example.com") } returns listOf(perOperation)
         coEvery { keyDao.getByKeyId(shared.keyId) } returns perOperation
-        val prompt = BoundPrompt { throw CancellationException("the client went away") }
+        val prompt = BoundPrompt { _, _ -> throw CancellationException("the client went away") }
         val cred = backend(prompt).credentials("example.com").single()
 
         val thrown = runCatching { backend(prompt).sign(cred, { byteArrayOf(1) }, ByteArray(32)) }.exceptionOrNull()
@@ -1292,12 +1360,12 @@ class AndroidFidoCredentialBackendTest {
         val perOperation = shared.copy(authDurationSeconds = 0)
         coEvery { keyDao.getFido2ByRpId("example.com") } returns listOf(perOperation)
         coEvery { keyDao.getByKeyId(shared.keyId) } returns perOperation
-        val prompt = BoundPrompt {
+        val prompt = BoundPrompt { alias, data ->
             // The owner makes the passkey private while the prompt is up.
             coEvery { keyDao.getByKeyId(shared.keyId) } returns perOperation.copy(
                 sharingPolicy = SharingPolicyType.PRIVATE
             )
-            byteArrayOf(0x34)
+            keySignature(alias, data)
         }
         val cred = backend(prompt).credentials("example.com").single()
 
@@ -1312,7 +1380,7 @@ class AndroidFidoCredentialBackendTest {
     fun `a passkey deleted while it signed releases no signature`() = runTest {
         coEvery { keystore.signApproved(any(), any(), any(), any()) } answers {
             coEvery { keyDao.getByKeyId(shared.keyId) } returns null
-            byteArrayOf(0x35)
+            keySignature(firstArg(), thirdArg(), arg(3))
         }
         val cred = backend().credentials("example.com").single()
 

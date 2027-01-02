@@ -115,7 +115,8 @@ object TpmTestStructures {
 
     /**
      * The contents block of a TCG-CSR-IDEVID: sixteen big-endian uint32 sizes
-     * followed by the fields they describe, in declaration order.
+     * followed by the fields they describe, in declaration order. [structVer]
+     * is TCG_IDEVID_CONTENT.structVer.
      */
     fun csrContents(
         hashAlgId: Int = TpmAlg.SHA256,
@@ -131,10 +132,11 @@ object TpmTestStructures {
         signingPub: ByteArray,
         sgnCertifyInfo: ByteArray = ByteArray(0),
         sgnCertifyInfoSig: ByteArray = ByteArray(0),
-        pad: ByteArray = ByteArray(0)
+        pad: ByteArray = ByteArray(0),
+        structVer: Int = 0x0000_0100
     ): ByteArray {
         val out = ByteArrayOutputStream()
-        out.writeU32(0x0100_0000)            // contents StructVer
+        out.writeU32(structVer)
         out.writeU32(hashAlgId)
         out.writeU32(32)                     // HashSz
         out.writeU32(prodModel.size)
@@ -158,10 +160,13 @@ object TpmTestStructures {
         return out.toByteArray()
     }
 
-    /** Wraps [contents] and [signature] into a packed TCG-CSR-IDEVID. */
-    fun packCsr(contents: ByteArray, signature: ByteArray): ByteArray {
+    /**
+     * Wraps [contents] and [signature] into a packed TCG-CSR-IDEVID.
+     * [structVer] is TCG_CSR_IDEVID.structVer.
+     */
+    fun packCsr(contents: ByteArray, signature: ByteArray, structVer: Int = 0x0100_0100): ByteArray {
         val out = ByteArrayOutputStream()
-        out.writeU32(0x0100_0000)            // StructVer
+        out.writeU32(structVer)
         out.writeU32(1)                      // Contents
         out.writeU32(signature.size)
         out.write(contents)
@@ -346,7 +351,8 @@ object TpmTestStructures {
         certifiedName: ByteArray,
         extraData: ByteArray = ByteArray(0),
         magic: Int = TpmAttest.TPM_GENERATED,
-        type: Int = TpmAttest.ST_ATTEST_CERTIFY
+        type: Int = TpmAttest.ST_ATTEST_CERTIFY,
+        certifiedQualifiedName: ByteArray = qualifiedNameOf(certifiedName)
     ): ByteArray {
         val out = ByteArrayOutputStream()
         out.writeU32(magic)
@@ -359,7 +365,44 @@ object TpmTestStructures {
         out.write(byteArrayOf(1))            // safe
         out.write(ByteArray(8))              // firmwareVersion
         out.write2B(certifiedName)           // TPMS_CERTIFY_INFO.name
-        out.write2B(certifiedName)           // ... qualifiedName
+        out.write2B(certifiedQualifiedName)  // ... qualifiedName
+        return out.toByteArray()
+    }
+
+    /** The hierarchies a primary key can be under (Part 2, TPM_RH). */
+    const val RH_OWNER = 0x40000001
+    const val RH_NULL = 0x40000007
+    const val RH_ENDORSEMENT = 0x4000000B
+
+    /**
+     * The Qualified Name a TPM writes as `qualifiedSigner` for [area] as a
+     * primary key of [hierarchy]. Worked out here from the raw public area, so
+     * that a structure built with it cannot agree with the verifier by sharing
+     * its code.
+     */
+    fun qualifiedName(area: TpmPublicArea, hierarchy: Int = RH_ENDORSEMENT): ByteArray =
+        qualifiedNameOf(algorithmAndDigest(area.nameAlg, area.raw), hierarchy)
+
+    /** As [qualifiedName], from a [name] that is already known. */
+    fun qualifiedNameOf(name: ByteArray, hierarchy: Int = RH_ENDORSEMENT): ByteArray {
+        val preimage = ByteArrayOutputStream()
+        preimage.writeU32(hierarchy)
+        preimage.write(name)
+        val nameAlg = (name[0].toInt() and 0xFF shl 8) or (name[1].toInt() and 0xFF)
+        return algorithmAndDigest(nameAlg, preimage.toByteArray())
+    }
+
+    private fun algorithmAndDigest(alg: Int, data: ByteArray): ByteArray {
+        val digestName = when (alg) {
+            0x0004 -> "SHA-1"
+            0x000B -> "SHA-256"
+            0x000C -> "SHA-384"
+            0x000D -> "SHA-512"
+            else -> throw IllegalArgumentException("no digest for name algorithm $alg")
+        }
+        val out = ByteArrayOutputStream()
+        out.writeU16(alg)
+        out.write(MessageDigest.getInstance(digestName).digest(data))
         return out.toByteArray()
     }
 

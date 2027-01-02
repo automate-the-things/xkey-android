@@ -57,7 +57,9 @@ import org.junit.runner.RunWith
  * that a failed conversation leaves no certificate behind.
  *
  * The suite writes trusted-computing settings, so it saves and restores whatever
- * was there, and removes the enrolled device and any CA it created itself.
+ * was there, and removes the enrolled device. The authority it hands to the
+ * server is its own, under names that carry an id of the run, so the teardown
+ * never touches the app's.
  */
 @RunWith(AndroidJUnit4::class)
 @MediumTest
@@ -69,10 +71,14 @@ class GattServerTcgEnrollmentTest {
     private lateinit var ca: AndroidCA
 
     private lateinit var originalSettings: TrustedComputingSettingsData
-    private var caWasAlreadyInitialized = false
+
+    private val runId = java.util.UUID.randomUUID().toString()
+
+    /** The prefix of every name of the authority this test makes. */
+    private val caName = "gatt_enrollment_test_$runId"
 
     /** A per-run identity so a leftover record from another run cannot be read as this one's. */
-    private val deviceKeyHex = "tcgenroll" + java.util.UUID.randomUUID().toString().replace("-", "")
+    private val deviceKeyHex = "tcgenroll" + runId.replace("-", "")
     private val deviceName = "TCG Enrollment Probe"
 
     private val probes = mutableListOf<GattServerProbe>()
@@ -82,13 +88,17 @@ class GattServerTcgEnrollmentTest {
         context = ApplicationProvider.getApplicationContext()
         settings = TrustedComputingSettingsRepository(context)
         enrolledDevices = EnrolledDeviceRepository(context)
-        ca = AndroidCA(context)
-        caWasAlreadyInitialized = ca.isInitialized()
+        ca = AndroidCA(
+            context,
+            rootAlias = "${caName}_root",
+            intermediateAlias = "${caName}_intermediate",
+            prefsName = "${caName}_ca",
+            sshAlias = "${caName}_ssh",
+            sshRecordName = "${caName}_ssh_record"
+        )
         runBlocking {
             originalSettings = settings.getSettings()
-            if (!caWasAlreadyInitialized) {
-                ca.initialize(CASubject(cn = "GattServerTcgEnrollmentTest Root", org = "xKey Test"))
-            }
+            ca.initialize(CASubject(cn = "GattServerTcgEnrollmentTest Root", org = "xKey Test"))
         }
     }
 
@@ -99,8 +109,11 @@ class GattServerTcgEnrollmentTest {
         enrolledDevices.removeDevice(deviceKeyHex)
         runBlocking {
             settings.updateSettings(originalSettings)
-            if (!caWasAlreadyInitialized) {
+            // The names are this test's own, so nothing else can be under them.
+            try {
                 ca.reset()
+            } finally {
+                context.deleteSharedPreferences("${caName}_ca")
             }
         }
     }

@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.bouncycastle.util.encoders.Hex
 
 /** Where the store reports each apply, refusal and key rotation. */
 interface PolicyAuditSink {
@@ -47,6 +48,21 @@ interface PolicyAuditSink {
         serial: Long?,
         origin: String? = null,
     )
+
+    /**
+     * As the other [refused], with [keyId], the retired key of a
+     * [RefusalReason.RETIRED_KEY], null for every other reason. The store and
+     * [PolicyIntake] report a refusal by the store here, once. [Default]
+     * writes the id to the audit log; a sink with no use for it may leave this
+     * body in place.
+     */
+    fun refused(
+        reason: RefusalReason,
+        source: PolicySourceKind,
+        serial: Long?,
+        origin: String?,
+        keyId: String?,
+    ) = refused(reason, source, serial, origin)
 
     fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long)
 
@@ -72,7 +88,15 @@ interface PolicyAuditSink {
             source: PolicySourceKind,
             serial: Long?,
             origin: String?,
-        ) = AuditLogger.logPolicyRefused(reason.name, source.name, serial, origin)
+        ) = refused(reason, source, serial, origin, keyId = null)
+
+        override fun refused(
+            reason: RefusalReason,
+            source: PolicySourceKind,
+            serial: Long?,
+            origin: String?,
+            keyId: String?,
+        ) = AuditLogger.logPolicyRefused(reason.name, source.name, serial, origin, keyId)
 
         override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) =
             AuditLogger.logPolicyKeyRotated(fromKeyId, toKeyId, serial)
@@ -96,7 +120,8 @@ sealed interface ApplyResult {
 
 /**
  * The security officer policy in force, with its signing key pin and its
- * anti-rollback serial, kept in one app-private file.
+ * anti-rollback serial and the ids of the keys the pin has moved away from,
+ * kept in one app-private file.
  *
  * The file is sealed with AES-256-GCM under an Android Keystore key of its
  * own, a new one for each write ([KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX]
@@ -115,12 +140,30 @@ sealed interface ApplyResult {
  * @param file The sealed record.
  * @param clock The clock a policy's validity window is checked against.
  * @param audit Where each apply, refusal and key rotation is reported.
+ * @param aliasPrefix What the alias of each of the store's keys starts with.
+ *   The app has one, [KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX]; a
+ *   test on a device gives another, so it neither reads nor deletes the app's
+ *   keys. Neither of two prefixes in use may begin with the other.
+ * @param monotonicMillis Milliseconds from a fixed but arbitrary start, which
+ *   limit how often an unreadable record is read again. Unlike [clock], it
+ *   never goes back and no change of the phone's time moves it. It may stand
+ *   still while the phone sleeps, which only makes the pause between two reads
+ *   longer.
  */
-class EnterprisePolicyStore(
+class EnterprisePolicyStore internal constructor(
     private val file: File,
-    private val clock: Clock = Clock.systemUTC(),
-    private val audit: PolicyAuditSink = PolicyAuditSink.Default,
+    private val clock: Clock,
+    private val audit: PolicyAuditSink,
+    private val aliasPrefix: String,
+    private val monotonicMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    /** The store kept in [file], under the app's own key names. */
+    constructor(
+        file: File,
+        clock: Clock = Clock.systemUTC(),
+        audit: PolicyAuditSink = PolicyAuditSink.Default,
+    ) : this(file, clock, audit, KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX)
+
     /** The store kept at [FILE_NAME] in [context]'s files directory. */
     constructor(
         context: Context,
@@ -128,8 +171,19 @@ class EnterprisePolicyStore(
         audit: PolicyAuditSink = PolicyAuditSink.Default,
     ) : this(File(context.filesDir, FILE_NAME), clock, audit)
 
-    /** What the sealed record holds; [envelope] is the policy file without its line break. */
-    private class Record(val pin: PinnedKey, val serial: Long, val envelope: ByteArray, val policy: PolicyPayload)
+    /**
+     * What the sealed record holds. [envelope] is the policy file without its
+     * line break. [retiredKeyIds] are the [PinnedKey.keyId]s of every key the
+     * pin has moved away from, never the pinned key's own. No entry is ever
+     * dropped.
+     */
+    private class Record(
+        val pin: PinnedKey,
+        val serial: Long,
+        val envelope: ByteArray,
+        val policy: PolicyPayload,
+        val retiredKeyIds: Set<String>,
+    )
 
     private sealed interface Loaded {
         data object Empty : Loaded
@@ -139,27 +193,79 @@ class EnterprisePolicyStore(
 
     /** Shared by every store on this file, so one apply at a time reads and writes it. */
     private val mutex = lockOf(file)
-    /** Opened on first use, inside [load], so a Keystore that fails reads as unreadable. */
-    private val keyStore: KeyStore by lazy { KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) } }
 
-    private var loaded: Loaded = load()
+    /** The Keystore [keyStore] opened; used only under [mutex]. */
+    private var openedKeyStore: KeyStore? = null
+
+    /** When the last [load] started, by [monotonicMillis], or null before the first; used only under [mutex]. */
+    private var lastLoadAt: Long? = null
+
+    /** Opened on first use, inside [load], so a Keystore that fails reads as unreadable. */
+    private val keyStore: KeyStore
+        get() = openedKeyStore
+            ?: KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }.also { openedKeyStore = it }
+
+    /**
+     * The result of the last [load]. A new store takes the lock if it is free
+     * and reads the record. It does not wait for another store on this file:
+     * it then starts as [Loaded.Broken] with no read made, so its next use
+     * reads at once ([readAgainIfUnreadable]).
+     */
+    private var loaded: Loaded = if (mutex.tryLock()) {
+        try {
+            load()
+        } finally {
+            mutex.unlock()
+        }
+    } else {
+        Loaded.Broken
+    }
 
     private val state = MutableStateFlow(effectiveOf(loaded))
 
     /**
      * The policy in force: [EffectivePolicy.None] when none was ever applied,
      * [EffectivePolicy.Unreadable] when the record exists but does not open
-     * or parse (fail closed: never [EffectivePolicy.None]). An applied policy
+     * or parse, or was not read yet because another store on the file held the
+     * lock (fail closed: never [EffectivePolicy.None]). An applied policy
      * stays in force after it expires.
      */
     val effectivePolicy: StateFlow<EffectivePolicy> = state.asStateFlow()
 
     /**
+     * Reads the record again, with the Keystore opened anew, if the last read
+     * failed and started at least [READ_AGAIN_AFTER_MS] ago, or for the first
+     * time if this store has not read it yet: a Keystore that
+     * failed once must not leave the policy unreadable for the life of the
+     * process, and a damaged record, which fails again and stays
+     * [EffectivePolicy.Unreadable], must not be read at every use. Never
+     * waits: it does nothing while another thread reads the record or an
+     * apply, which reads the record itself, holds the lock.
+     */
+    internal fun readAgainIfUnreadable() {
+        if (state.value != EffectivePolicy.Unreadable || !mutex.tryLock()) return
+        try {
+            if (loaded != Loaded.Broken) return
+            val last = lastLoadAt
+            if (last != null && monotonicMillis() - last < READ_AGAIN_AFTER_MS) return
+            loaded = load()
+            state.value = effectiveOf(loaded)
+        } finally {
+            mutex.unlock()
+        }
+    }
+
+    /**
      * Verifies [bytes] against the stored pin and serial at the clock's now
      * ([PolicyEnvelopeVerifier.verify]) and, when accepted, stores the new pin
      * (the policy's next key if it names one, else its signing key), its
-     * serial and the file, without the line break at its end, in one atomic
-     * write.
+     * serial, the file without the line break at its end and the ids of every
+     * retired key in one atomic write.
+     *
+     * A key is retired when the pin moves from it, by a policy's next key or
+     * by a managed pin that names another key, and does not come back: a
+     * policy signed by it, or naming it as the next key, is refused
+     * [RefusalReason.RETIRED_KEY] and the record stays as it is.
      *
      * A [managedPin], when present, is authoritative and replaces a stored pin
      * that differs from it; without one, [offeredKey] counts only on first
@@ -193,15 +299,21 @@ class EnterprisePolicyStore(
         if (current != null && current.envelope.contentEquals(stored)) return ApplyResult.Unchanged
 
         val verified = PolicyEnvelopeVerifier.verify(
-            bytes, current?.pin, managedPin, offeredKey, current?.serial, clock.instant()
+            bytes, current?.pin, managedPin, offeredKey, current?.serial, clock.instant(),
+            current?.retiredKeyIds.orEmpty(),
         )
         val accepted = when (verified) {
-            is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin)
+            is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin, verified.keyId)
             is VerifyResult.Accepted -> verified
         }
         val policy = accepted.policy
+        val retired = current?.retiredKeyIds.orEmpty() + listOfNotNull(
+            accepted.replacedPin?.keyId,
+            accepted.key.keyId.takeIf { accepted.rotatedTo != null },
+        )
         // The verifier accepts only what has the form, so there is a stored form.
-        val record = Record(accepted.rotatedTo ?: accepted.key, policy.policySerial, checkNotNull(stored), policy)
+        val policyFile = checkNotNull(stored)
+        val record = Record(accepted.rotatedTo ?: accepted.key, policy.policySerial, policyFile, policy, retired)
         try {
             write(record)
         } catch (e: Exception) {
@@ -234,14 +346,24 @@ class EnterprisePolicyStore(
         if (current != null && current.envelope.contentEquals(storedForm(bytes))) {
             return PolicyPreview.Refused(RefusalReason.LOW_SERIAL, current.serial)
         }
-        when (val verified = PolicyEnvelopeVerifier.verify(bytes, current?.pin, null, offeredKey, current?.serial, clock.instant())) {
-            is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial)
+        val verified = PolicyEnvelopeVerifier.verify(
+            bytes, current?.pin, null, offeredKey, current?.serial, clock.instant(),
+            current?.retiredKeyIds.orEmpty(),
+        )
+        when (verified) {
+            is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial, verified.keyId)
             is VerifyResult.Accepted -> PolicyPreview.Accepted(verified.policy, verified.key.keyId, firstPin = current == null)
         }
     }
 
-    private fun refuse(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?): ApplyResult {
-        audit.refused(reason, source, serial, origin)
+    private fun refuse(
+        reason: RefusalReason,
+        source: PolicySourceKind,
+        serial: Long?,
+        origin: String?,
+        keyId: String? = null,
+    ): ApplyResult {
+        audit.refused(reason, source, serial, origin, keyId)
         return ApplyResult.Refused(reason)
     }
 
@@ -249,6 +371,15 @@ class EnterprisePolicyStore(
         Loaded.Empty -> EffectivePolicy.None
         Loaded.Broken -> EffectivePolicy.Unreadable
         is Loaded.Ok -> EffectivePolicy.Applied(loaded.record.policy)
+    }
+
+    /**
+     * Reads the record and notes when. A failed read drops the opened
+     * Keystore, so the next one, an apply's too, opens it anew.
+     */
+    private fun load(): Loaded {
+        lastLoadAt = monotonicMillis()
+        return readRecord().also { if (it == Loaded.Broken) openedKeyStore = null }
     }
 
     /**
@@ -264,7 +395,7 @@ class EnterprisePolicyStore(
      * into place. Older generation keys, left by a write that stopped after its
      * rename, are deleted once the newest opens.
      */
-    private fun load(): Loaded {
+    private fun readRecord(): Loaded {
         return try {
             val generations = generations()
             val newest = generations.maxOrNull()
@@ -321,9 +452,12 @@ class EnterprisePolicyStore(
 
     /** The generation of every policy store key in the Keystore. */
     private fun generations(): List<Long> = keyStore.aliases().toList().mapNotNull { alias ->
-        if (!alias.startsWith(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX)) return@mapNotNull null
-        alias.removePrefix(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX).toLongOrNull()?.takeIf { it > 0 }
+        if (!alias.startsWith(aliasPrefix)) return@mapNotNull null
+        alias.removePrefix(aliasPrefix).toLongOrNull()?.takeIf { it > 0 }
     }
+
+    /** The Keystore alias of the policy store key of [generation]. */
+    private fun aliasOf(generation: Long) = aliasPrefix + generation
 
     private fun deleteKeyQuietly(generation: Long) {
         try {
@@ -377,6 +511,9 @@ class EnterprisePolicyStore(
         /** The record's name in the app's files directory. */
         const val FILE_NAME = "enterprise_policy.bin"
 
+        /** How long after a failed read [readAgainIfUnreadable] reads the record again. */
+        internal const val READ_AGAIN_AFTER_MS = 5_000L
+
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val AES_GCM = "AES/GCM/NoPadding"
         private const val GCM_IV_BYTES = 12
@@ -396,9 +533,6 @@ class EnterprisePolicyStore(
             return fileLocks.computeIfAbsent(path) { Mutex() }
         }
 
-        /** The Keystore alias of the policy store key of [generation]. */
-        private fun aliasOf(generation: Long) = KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX + generation
-
         /** The clear header of a sealed file: `generation (8) | serial (8)`, big-endian. */
         private fun header(generation: Long, serial: Long): ByteArray =
             ByteBuffer.allocate(HEADER_BYTES).putLong(generation).putLong(serial).array()
@@ -410,7 +544,15 @@ class EnterprisePolicyStore(
         /** Starts every record and is the AAD of its seal: format version 1. */
         private val MAGIC = "XEP1".toByteArray(Charsets.US_ASCII)
 
-        /** `MAGIC | serial (8) | pin length (4) | pin | file length (4) | policy file`, big-endian. */
+        /** The size of a [PinnedKey.keyId] in a record: a SHA-256. */
+        private const val KEY_ID_BYTES = 32
+
+        /**
+         * `MAGIC | serial (8) | pin length (4) | pin | file length (4) |
+         * policy file | retired key ids (32 each)`, big-endian. The ids run to
+         * the end of the record; a record that ends after the policy file lists
+         * none.
+         */
         private fun encode(record: Record): ByteArray {
             val out = ByteArrayOutputStream()
             DataOutputStream(out).use { data ->
@@ -420,6 +562,7 @@ class EnterprisePolicyStore(
                 data.write(record.pin.spkiDer)
                 data.writeInt(record.envelope.size)
                 data.write(record.envelope)
+                record.retiredKeyIds.forEach { data.write(Hex.decode(it)) }
             }
             return out.toByteArray()
         }
@@ -433,14 +576,22 @@ class EnterprisePolicyStore(
             val serial = buf.long
             val pin = readBlock(buf, MAX_PIN_BYTES) ?: return null
             val envelope = readBlock(buf, MAX_ENVELOPE_BYTES) ?: return null
-            if (buf.hasRemaining() || serial <= 0) return null
+            if (serial <= 0) return null
+            val pinned = PinnedKey(pin)
+            val listed = readRetiredKeyIds(buf, pinned) ?: return null
+            val signerId: String
             val policy = try {
-                PolicyPayload.from(CanonicalJson.parse(PolicyFile.read(envelope).payload) as? JsonObject ?: return null)
+                val stored = PolicyFile.read(envelope)
+                signerId = stored.kid
+                PolicyPayload.from(CanonicalJson.parse(stored.payload) as? JsonObject ?: return null)
             } catch (e: Exception) {
                 return null
             }
             if (policy.policySerial != serial) return null
-            return Record(PinnedKey(pin), serial, envelope, policy)
+            // A policy whose signer is not the pinned key moved the pin from
+            // it, also in a record written before the ids were listed.
+            val retired = if (signerId == pinned.keyId) listed else listed + signerId
+            return Record(pinned, serial, envelope, policy, retired)
         }
 
         /**
@@ -452,6 +603,20 @@ class EnterprisePolicyStore(
             PolicyFile.read(bytes).text.toByteArray(Charsets.US_ASCII)
         } catch (e: PolicyFormatException) {
             null
+        }
+
+        /**
+         * The retired key ids in the rest of [buf], or null unless they are
+         * whole, each there once and none of them the id of [pin].
+         */
+        private fun readRetiredKeyIds(buf: ByteBuffer, pin: PinnedKey): Set<String>? {
+            if (buf.remaining() % KEY_ID_BYTES != 0) return null
+            val ids = LinkedHashSet<String>()
+            while (buf.hasRemaining()) {
+                val id = Hex.toHexString(ByteArray(KEY_ID_BYTES).also { buf.get(it) })
+                if (id == pin.keyId || !ids.add(id)) return null
+            }
+            return ids
         }
 
         private fun readBlock(buf: ByteBuffer, max: Int): ByteArray? {

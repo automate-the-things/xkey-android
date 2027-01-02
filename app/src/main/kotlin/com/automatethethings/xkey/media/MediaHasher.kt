@@ -16,6 +16,8 @@ package com.automatethethings.xkey.media
 
 import android.content.ContentResolver
 import android.net.Uri
+import com.automatethethings.xkey.util.sha256
+import com.automatethethings.xkey.util.toLowerHex
 import java.io.InputStream
 import java.security.DigestInputStream
 import java.security.MessageDigest
@@ -30,7 +32,7 @@ object MediaHasher {
             val buffer = ByteArray(BUFFER_SIZE)
             while (dis.read(buffer) != -1) { /* consume */ }
         }
-        return digest.digest().joinToString("") { "%02x".format(it) }
+        return digest.digest().toLowerHex()
     }
 
     /**
@@ -52,8 +54,7 @@ object MediaHasher {
     }
 
     fun hashBytes(data: ByteArray): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        return digest.digest(data).joinToString("") { "%02x".format(it) }
+        return sha256(data).toLowerHex()
     }
 
     /**

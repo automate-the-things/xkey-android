@@ -17,6 +17,7 @@ package com.automatethethings.xkey.tcp
 import android.content.Context
 import android.content.Intent
 import com.automatethethings.xkey.ble.XKeyGattService
+import com.automatethethings.xkey.e2e.noteSettingsOfRun
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -37,6 +38,11 @@ import org.junit.runner.RunWith
  * because the setting lives in a DataStore only the app can write. It is
  * excluded from ordinary suites by name -- nothing runs it unless it is asked
  * for explicitly by class.
+ *
+ * With the instrumentation argument `settings=app` the setting is the app's own
+ * and outlasts the run. Without it the setting is the run's own: it holds while
+ * the helper keeps the process alive (`holdSeconds`) and ends with it, and the
+ * output says so.
  */
 @RunWith(AndroidJUnit4::class)
 class EnableTcpPairingHelper {
@@ -56,6 +62,8 @@ class EnableTcpPairingHelper {
         if (InstrumentationRegistry.getArguments().getString("disableUv") == "true") {
             runBlocking { BiometricSettingsRepository(context).setBiometricEnabled(false) }
         }
+
+        noteSettingsOfRun()
 
         // Pre-trust the probe's Noise static key when supplied: the trust the user would grant by approving once.
         InstrumentationRegistry.getArguments()

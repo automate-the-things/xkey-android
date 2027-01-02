@@ -98,6 +98,21 @@ class DesktopSessionsTest {
     }
 
     @Test
+    fun `the session names its connection, also with another client on it`() {
+        live = listOf(tcp.transport(peer = desktopA))
+        val first = sessions.session()!!
+        assertSame(tcp.sender.connection, first.connection)
+
+        // Other sessions keep no client of the first ones, as after the first was collected.
+        val again = DesktopSessions { live }.session()!!
+        assertNotSame(first.client, again.client)
+        assertSame(first.connection, again.connection)
+
+        tcp.reconnect(desktopA)
+        assertNotSame(first.connection, sessions.session()!!.connection)
+    }
+
+    @Test
     fun `A on BLE and B confirmed on TCP never yields B with A's client`() {
         val bleClient = sessions.client()
         live = listOf(ble.transport(peer = desktopA), tcp.transport(peer = desktopB))

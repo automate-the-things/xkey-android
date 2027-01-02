@@ -60,7 +60,8 @@ import org.junit.runner.RunWith
  *
  * The activity is launched per test, and the biometric, trusted-computing and
  * USB settings are snapshotted in @Before and restored in @After because other
- * suites read all three.
+ * suites of the run read all three. They are the run's own: the app's settings are
+ * not used.
  */
 @RunWith(AndroidJUnit4::class)
 class SettingsPersistenceAndDisclosureFlowTest {

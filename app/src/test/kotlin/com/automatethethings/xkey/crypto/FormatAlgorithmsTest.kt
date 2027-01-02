@@ -40,6 +40,8 @@ class FormatAlgorithmsTest {
         Row("ECDSA-SHA384", CLASSICAL, setOf(SIGNATURE, CERTIFICATE)),
         Row("ECDSA-SHA512", CLASSICAL, setOf(SIGNATURE, CERTIFICATE)),
         Row("SHA256-RSA", CLASSICAL, setOf(SIGNATURE)),
+        Row("SHA384-RSA", CLASSICAL, setOf(SIGNATURE)),
+        Row("SHA512-RSA", CLASSICAL, setOf(SIGNATURE)),
         Row("DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM", HYBRID, setOf(FILE)),
         Row("DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", CLASSICAL, setOf(FILE)),
         Row("ecdsa-sha2-nistp256-cert-v01@openssh.com", CLASSICAL, setOf(SSH_CERTIFICATE))
@@ -88,7 +90,7 @@ class FormatAlgorithmsTest {
     @Test
     fun `a name that is not in the table is refused`() {
         val names = listOf(
-            "", " ", "ES256", "RS256", "SHA256withECDSA", "SHA384-RSA", "SHA512-RSA", "ML-DSA-65",
+            "", " ", "ES256", "RS256", "SHA256withECDSA", "SHA384-RSA-PSS", "SHA512-RSA-PSS", "ML-DSA-65",
             "ML-DSA-65+ECDSA-SHA384", "ECDSA-SHA256+ML-DSA-65", "ECDSA-SHA1", "none"
         )
         for (name in names) for (use in AlgorithmUse.entries) assertRefused(name, use)
@@ -115,11 +117,13 @@ class FormatAlgorithmsTest {
         assertEquals("ECDSA-SHA384", FormatAlgorithms.forKeyAlgorithm("ES384")?.contractName)
         assertEquals("ECDSA-SHA512", FormatAlgorithms.forKeyAlgorithm("ES512")?.contractName)
         assertEquals("SHA256-RSA", FormatAlgorithms.forKeyAlgorithm("RS256")?.contractName)
+        assertEquals("SHA384-RSA", FormatAlgorithms.forKeyAlgorithm("RS384")?.contractName)
+        assertEquals("SHA512-RSA", FormatAlgorithms.forKeyAlgorithm("RS512")?.contractName)
     }
 
     @Test
     fun `a key algorithm without a contract name maps to none`() {
-        for (key in listOf("RS384", "RS512", "PS256", "EdDSA", "es256", " ES256", "")) {
+        for (key in listOf("PS256", "PS384", "PS512", "EdDSA", "es256", " ES256", "rs384", "")) {
             assertNull(key, FormatAlgorithms.forKeyAlgorithm(key))
         }
     }
@@ -139,5 +143,26 @@ class FormatAlgorithmsTest {
             "1.3.101.112", "2.16.840.1.101.3.4.3.18", ""
         )
         for (oid in oids) assertNull(oid, FormatAlgorithms.forCertificateOid(oid))
+    }
+
+    @Test
+    fun `a certificate signed with ECDSA or with RSA and SHA-2 is classical`() {
+        // ECDSA with SHA-256, SHA-384 and SHA-512, then RSA: PSS, SHA-256, SHA-384 and SHA-512.
+        val oids = listOf(
+            "1.2.840.10045.4.3.2", "1.2.840.10045.4.3.3", "1.2.840.10045.4.3.4",
+            "1.2.840.113549.1.1.10", "1.2.840.113549.1.1.11", "1.2.840.113549.1.1.12", "1.2.840.113549.1.1.13"
+        )
+        for (oid in oids) assertEquals(oid, CLASSICAL, FormatAlgorithms.certificateClass(oid))
+    }
+
+    @Test
+    fun `a certificate signed with any other algorithm has no class`() {
+        // RSA with SHA-1 and SHA-224, a plain RSA key, ECDSA with SHA-1 and SHA-224, Ed25519, ML-DSA-65.
+        val oids = listOf(
+            "1.2.840.113549.1.1.5", "1.2.840.113549.1.1.14", "1.2.840.113549.1.1.1",
+            "1.2.840.10045.4.1", "1.2.840.10045.4.3.1",
+            "1.3.101.112", "2.16.840.1.101.3.4.3.18", ""
+        )
+        for (oid in oids) assertNull(oid, FormatAlgorithms.certificateClass(oid))
     }
 }

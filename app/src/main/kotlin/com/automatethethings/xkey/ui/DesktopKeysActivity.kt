@@ -63,6 +63,8 @@ class DesktopKeysActivity : AppCompatActivity() {
     /** The last step launched, which Retry repeats. */
     private var lastStep: (suspend () -> Unit)? = null
 
+    private val messages = HeldMessages()
+
     /** The failure Snackbar on screen, dismissed when the user goes back. */
     private var failure: Snackbar? = null
 
@@ -190,7 +192,7 @@ class DesktopKeysActivity : AppCompatActivity() {
                 val failed = lastStep
                 failure = Snackbar.make(root, errorText(state.error), Snackbar.LENGTH_LONG)
                     .setAction(R.string.desktop_keys_retry) { if (failed != null && lastStep === failed) launch(failed) }
-                    .also { it.show() }
+                    .also { messages.show(it) }
             }
             else -> renderContent(state)
         }

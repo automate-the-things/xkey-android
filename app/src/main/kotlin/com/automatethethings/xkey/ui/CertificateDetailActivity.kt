@@ -47,7 +47,9 @@ import com.google.android.material.snackbar.Snackbar
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
 import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.AppAuthority
 import com.automatethethings.xkey.ca.CertificateEntity
+import com.automatethethings.xkey.ca.commonNameOf
 import com.automatethethings.xkey.crypto.AlgorithmClass
 import com.automatethethings.xkey.crypto.FormatAlgorithms
 import com.automatethethings.xkey.storage.XKeyDatabase
@@ -70,7 +72,7 @@ import kotlin.math.abs
  */
 @StringRes
 internal fun certificateClassLabel(certificate: X509Certificate): Int =
-    when (FormatAlgorithms.forCertificateOid(certificate.sigAlgOID)?.algorithmClass) {
+    when (FormatAlgorithms.certificateClass(certificate.sigAlgOID)) {
         AlgorithmClass.HYBRID -> R.string.algorithm_class_hybrid
         AlgorithmClass.CLASSICAL -> R.string.algorithm_class_classical
         null -> R.string.algorithm_class_unknown
@@ -90,8 +92,6 @@ class CertificateDetailActivity : AppCompatActivity() {
     companion object {
         private const val TAG = "CertificateDetail"
         const val EXTRA_SERIAL_NUMBER = "serial_number"
-
-        private val CN_REGEX = Regex("CN=([^,]+)")
 
 
         private val profileIcons = mapOf(
@@ -158,10 +158,11 @@ class CertificateDetailActivity : AppCompatActivity() {
     }
 
     private val certificateDao by lazy { XKeyDatabase.getInstance(this).certificateDao() }
-    private val androidCA by lazy { AndroidCA(this).also {
+    private val androidCA by lazy { AppAuthority.of(this).also {
         it.certificateDao = certificateDao
     }}
 
+    private val messages = HeldMessages()
     private lateinit var coordinatorLayout: CoordinatorLayout
     private lateinit var contentLayout: LinearLayout
     private lateinit var heroIconContainer: LinearLayout
@@ -913,11 +914,11 @@ class CertificateDetailActivity : AppCompatActivity() {
             format = "PEM"
         )
 
-        Snackbar.make(
+        messages.show(Snackbar.make(
             coordinatorLayout,
             getString(R.string.cert_export_copied),
             Snackbar.LENGTH_SHORT
-        ).show()
+        ))
     }
 
     private fun showRevokeConfirmation(cert: CertificateEntity) {
@@ -928,7 +929,7 @@ class CertificateDetailActivity : AppCompatActivity() {
                 revokeCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun revokeCertificate(cert: CertificateEntity) {
@@ -948,21 +949,21 @@ class CertificateDetailActivity : AppCompatActivity() {
                     reason = AndroidCA.CRLReason.UNSPECIFIED
                 )
 
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     coordinatorLayout,
                     getString(R.string.cert_revoke_success),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
 
                 // Reload to reflect new status
                 loadCertificate(cert.serialNumber)
             } catch (e: Exception) {
                 Log.e(TAG, "Certificate revocation failed", e)
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     coordinatorLayout,
                     getString(R.string.cert_revoke_error, e.message ?: "Unknown error"),
                     Snackbar.LENGTH_SHORT
-                ).show()
+                ))
             }
         }
     }
@@ -975,7 +976,7 @@ class CertificateDetailActivity : AppCompatActivity() {
                 deleteCertificate(cert)
             }
             .setNegativeButton(getString(R.string.button_cancel), null)
-            .show()
+            .showCounted()
     }
 
     private fun deleteCertificate(cert: CertificateEntity) {
@@ -996,19 +997,18 @@ class CertificateDetailActivity : AppCompatActivity() {
                 }
             }
             if (outcome != TrustedCertificateDelete.DELETED) {
-                Snackbar.make(
+                messages.show(Snackbar.make(
                     coordinatorLayout,
-                    outcome.failure?.let { getString(it) }
-                        ?: "Certificate could not be removed; it is still trusted",
+                    outcome.failure ?: R.string.trust_cert_still_trusted,
                     Snackbar.LENGTH_LONG
-                ).show()
+                ))
                 return@launch
             }
-            Snackbar.make(
+            messages.show(Snackbar.make(
                 coordinatorLayout,
                 getString(R.string.cert_delete_success),
                 Snackbar.LENGTH_SHORT
-            ).show()
+            ))
             finish()
         }
     }
@@ -1069,7 +1069,7 @@ class CertificateDetailActivity : AppCompatActivity() {
     // -------------------------------------------------------------------------
 
     private fun extractCN(subjectDN: String): String {
-        return CN_REGEX.find(subjectDN)?.groupValues?.getOrNull(1) ?: subjectDN
+        return commonNameOf(subjectDN) ?: subjectDN
     }
 
     private fun formatFingerprint(fingerprint: String): String {

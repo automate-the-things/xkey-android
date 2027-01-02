@@ -1,6 +1,6 @@
 # Password vault architecture
 
-> **Status: REFERENCE** · Scope: the phone's password store, its vault lock and its sync · Last verified: 2026-12-27
+> **Status: REFERENCE** · Scope: the phone's password store, its vault lock and its sync · Last verified: 2026-12-28
 > As-built description of the phone's password store, the vault lock in front of it, the phone's own vault key, and the store's sync with the desktop.
 
 ## Summary
@@ -57,8 +57,11 @@ USB `Password*` methods are described in
 | `PasswordVaultCredential` | `app/src/main/kotlin/com/automatethethings/xkey/password/PasswordVaultCredential.kt` | Credential types `Passphrase`, `Passkey`, `Key` |
 | `VaultKeyRef` | same file | The optional `key_ref` object of a key factor's enroll body: `backend`, `key_id` and `tpm_policy`, all optional strings. A `key_ref` that is not an object is refused. A key factor's enroll body carries exactly one of `public_key` and `certificate`; a `certificate` factor must send `certificate` |
 | `VaultKeySeal` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeySeal.kt` | Seals a key factor's secret to its public key: ECDH-ES and HKDF-SHA256 on P-256, P-384 or P-521, or RSA-OAEP-256 (at least 2048 bits). `VaultKeyring` calls it |
+| `KeyUseEvidence` | `app/src/main/kotlin/com/automatethethings/xkey/password/KeyUseEvidence.kt` | Checks evidence that a factor's key is used only with its PIN: `check` for a key factor and for a passkey. Answers verified, with the format, whether the key needs its PIN and the root's SHA-256, or not verified, with a reason. Nothing calls it yet |
+| `PivKeyEvidence` | `app/src/main/kotlin/com/automatethethings/xkey/password/PivKeyEvidence.kt` | Reads the key and the PIN policy of a PIV slot's attestation certificate, for `KeyUseEvidence` |
+| `WebAuthnKeyEvidence` | `app/src/main/kotlin/com/automatethethings/xkey/password/WebAuthnKeyEvidence.kt` | Reads and checks a passkey's registration with a `packed` attestation, for `KeyUseEvidence` |
 | `VaultRecoveryCode` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultRecoveryCode.kt` | A recovery code: 20 random bytes in unpadded base32, in groups of four joined by "-". `PasswordVault` makes one at the first enrollment and at each recovery, `PhoneVaultKeyring` when its vault is made, recovered or given a new code |
-| `VaultKeyring`, `VaultFactorRecord` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeyring.kt` | Keeps one record file per factor in `<root>/<subject>/`. Each record wraps the vault's data key with AES-256-GCM, under a key from Argon2id of a passphrase, HKDF-SHA256 of a key factor's secret, or HKDF-SHA256 of the recovery code; a passkey is refused. A stored or removed record survives a power loss once `put` or `remove` returns. A failed sync is an `IOException`, and the call can be repeated. `exchange` stores new records and then removes the one they replace, and takes the change back if either fails. `PasswordVault` and `PhoneVaultKeyring` are its callers, and each serialises the calls for one vault |
+| `VaultKeyring`, `VaultFactorRecord` | `app/src/main/kotlin/com/automatethethings/xkey/password/VaultKeyring.kt` | Keeps one record file per factor in `<root>/<subject>/`. Each record wraps the vault's data key with AES-256-GCM, under a key from Argon2id or PBKDF2 of a passphrase, whose derivation the record names, HKDF-SHA256 of a key factor's secret, or HKDF-SHA256 of the recovery code; a passkey is refused. A stored or removed record survives a power loss once `put` or `remove` returns. A failed sync is an `IOException`, and the call can be repeated. `exchange` stores new records and then removes the one they replace, and takes the change back if either fails. `PasswordVault` and `PhoneVaultKeyring` are its callers, and each serialises the calls for one vault |
 | `PasswordSync` | `app/src/main/kotlin/com/automatethethings/xkey/sync/PasswordSync.kt` | Sync gather and merge behind the lock |
 | `PasswordStoreMethods` | `app/src/main/kotlin/com/automatethethings/xkey/usb/PasswordStoreMethods.kt` | USB `Password*` methods; `routingContext()` adds `SessionPasswordVault` to every USB request |
 | `XKeyGattService` | `app/src/main/kotlin/com/automatethethings/xkey/ble/XKeyGattService.kt` | Builds one `PasswordVault` per USB accessory attach, and only when "Native USB Mode" is on; BLE and TCP get no vault |
@@ -86,6 +89,33 @@ derives the unlock secret from the challenge with its private key and compares
 it with the check before it sends it. Neither is a secret. The salt, the wrap
 and the nonce of a record are never told.
 
+## Evidence of how a factor's key is used
+
+`KeyUseEvidence` tells from evidence that a desktop sends whether a key factor's
+key, or a passkey, is used only with its PIN. Nothing calls it yet. The caller
+gives the makers' root certificates; the phone's trust store is not asked, and
+without a root nothing verifies. The certificates must lead to one of these
+roots (PKIX, without a revocation check), and a statement that is itself a
+listed root does not verify.
+
+- `piv`: the attestation certificate of a PIV slot. It must hold the factor's
+  key. The key needs its PIN when the PIN policy in the certificate is `once` or
+  `always`.
+- `webauthn`: the registration of a passkey, with a `packed` attestation signed
+  by a certificate in `x5c`. The signed relying party and credential id must be
+  the passkey's. The answer says that the key needs its PIN when the signed user
+  verification flag is set. Self-attestation and `none` do not verify. The registration shows what
+  the key is, not that it is fresh: the challenge and the origin are not compared.
+  The passkey is recognized by its relying party and credential id; the public
+  key in the registration is not compared with one.
+
+  The flag shows that the user was verified when the passkey was made. It does
+  not show that every later use asks for the PIN: a security key holds to that
+  only for a credential made with `credProtect` level 3
+  (`userVerificationRequired`), and the level is not read here.
+
+Any other format does not verify.
+
 ## One vault for each desktop
 
 A vault is named by its subject, the SHA-256 of the desktop's Noise static key
@@ -96,7 +126,21 @@ every call with `PasswordStoreLockedException`, and reads and writes nothing.
 
 - **Records**: `filesDir/password_vault/<subject>/`, one file per factor
   (`VaultKeyring`). Every wrap authenticates the tenant `xkey`, the subject and
-  the factor's id, so a record does not open under another desktop's name.
+  the factor's id, so a record does not open under another desktop's name. A
+  passphrase factor's record has no `salt` of its own: its member `derivation` is
+  the [derivation record](../pin/architecture.md#derivation-records) a PIN has,
+  with the salt and the costs. Its wrap also authenticates that record's text, so
+  it opens under no other derivation. A passphrase record whose derivation is
+  missing or not known is unreadable, and the vault stays shut.
+- **Derivation**: a new passphrase factor is version 1 (Argon2id), or version 2
+  (Android's own PBKDF2) while the organization's policy asks for approved
+  algorithms. Under that policy an unlock with the passphrase of a version 1
+  factor replaces its record with one of version 2 before it is answered. The
+  factor keeps its id, its label and its creation time, and the data key stays.
+  If that fails, the vault stays shut and the attempt is not counted. A factor
+  whose passphrase nobody enters stays version 1, and nothing converts back. Key
+  and recovery factors use HKDF-SHA256 and do not change. An unlock that
+  converts takes longer that one time; how long has not been measured.
 - **Counter**: `filesDir/password_vault_attempts/<subject>.json`.
 - **Changes**: all changes to one vault are serialised across every
   `PasswordVault` of the process, because a new attach builds a new one.
@@ -107,7 +151,7 @@ every call with `PasswordStoreLockedException`, and reads and writes nothing.
 | `rotate` | Needs the vault open and a credential of the same type. It writes the new record before it removes the old one |
 | `removeFactor` | Needs the vault open. The last factor besides recovery stays |
 | `recover` | Takes the recovery code and a new credential: enrolls the credential, opens the vault and returns a new code. The used code is rejected from then on |
-| `unlock` | Any factor of the credential's type that unwraps the data key opens the vault. The recovery factor is refused |
+| `unlock` | Any factor of the credential's type that unwraps the data key opens the vault. The recovery factor is refused. Under a policy that asks for approved algorithms, the first unlock with a version 1 passphrase factor also replaces its record |
 | `lock` | Zeroes the data key at once, then waits for a call under way and zeroes what it opened |
 | `close` | Zeroes the data key at once, without waiting, and for good: an unlock under way cannot open the vault again, and every later call is refused. A change that is stored by then stands |
 
@@ -337,7 +381,7 @@ the store open.
 
 | Test class | Covers |
 |------------|--------|
-| `PasswordVaultTest`, `PasswordVaultCredentialTest` (`app/src/test/.../password/`) | Binding, unlock, lock, enrollment, rotation, removal, recovery, lockout, interrupted and concurrent changes; credential parsing |
+| `PasswordVaultTest`, `PasswordVaultCredentialTest` (`app/src/test/.../password/`) | Binding, unlock, lock, enrollment, rotation, removal, recovery, lockout, interrupted and concurrent changes, the derivation a policy asks for; credential parsing |
 | `PhoneVaultKeyringTest` (`app/src/test/.../password/`) | The phone's own vault: its Keystore key and file, opening, closing, a locked device, a gone and a refused key, a damaged file, recovery, confirming and renewing the code, lockout, failed writes |
 | `DeviceLockFollowerTest` (`app/src/test/.../password/`) | Closing at screen off, a lock that comes later, a screen that turns on again, stopping |
 | `PhoneVaultKeyringInstrumentedTest` (`app/src/androidTest/.../password/`) | The phone's own vault with the real Keystore: the screen lock closes it, and the recovery code opens it once the screen lock is removed. For an emulator without a screen lock |
@@ -346,8 +390,12 @@ the store open.
 | `ExistingInstallUpgradeTest` (`app/src/test/.../pin/`) | The start-up deletion keeps the PIN's settings and the vaults |
 | `StreamPairingSessionSealedTest` (`app/src/test/.../transport/`) | A confirmed desktop's key names the session's vault |
 | `VaultKeySealTest` (`app/src/test/.../password/`) | Sealing a key factor's secret, against the shared vectors in `app/src/test/resources/usb-vault/usb_vault_vectors.json` |
+| `KeyUseEvidenceTest` (`app/src/test/.../password/`) | The chain to a listed root, unknown formats, random, cut, changed and deeply nested evidence |
+| `KeyUseEvidenceInstrumentedTest` (`app/src/androidTest/.../password/`) | The chain to a listed root with Android's own certificate reader and path validator |
+| `PivKeyEvidenceTest` (`app/src/test/.../password/`) | Each PIN policy and an attestation of another key |
+| `WebAuthnKeyEvidenceTest` (`app/src/test/.../password/`) | A registration with each part changed: signed data, signature, ids, certificate, algorithm and document |
 | `VaultRecoveryCodeTest` (`app/src/test/.../password/`) | Size, alphabet, grouping and normal form of a recovery code |
-| `VaultKeyringTest` (`app/src/test/.../password/`) | Wrapping, unwrapping, storing and removing factor records, known answers, malformed records, directory syncs |
+| `VaultKeyringTest` (`app/src/test/.../password/`) | Wrapping, unwrapping, storing and removing factor records, known answers, the derivation of a passphrase factor, malformed records, directory syncs |
 | `VaultFilesTest` (`app/src/test/.../password/`) | Replacing a file when a rename or a sync fails |
 | `VaultFilesAndroidJsonTest` (`app/src/test/.../password/`) | Strict reading of factor records and counters with Android's JSON parser |
 | `VaultKeyringInstrumentedTest` (`app/src/androidTest/.../password/`) | Storing, listing and removing a factor on Android's file system |

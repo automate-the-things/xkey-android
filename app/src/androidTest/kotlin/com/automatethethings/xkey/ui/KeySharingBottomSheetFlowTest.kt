@@ -21,6 +21,8 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.RadioButton
 import android.widget.TextView
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentManager
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
@@ -458,16 +460,25 @@ class KeySharingBottomSheetFlowTest {
         val scenario = launchKeyDetail(seedKey("missing-host", SharingPolicyType.PRIVATE))
         awaitText(scenario, context.getString(R.string.sharing_manage_button))
 
-        // The attachment has to be observed inside the same main-thread block
-        // that shows the sheet: the key lookup runs on the main dispatcher and
-        // dismisses the sheet at the very next chance the looper gets, so a
-        // second onActivity() would routinely find it already gone.
-        val attached = withActivity(scenario) { activity ->
-            KeySharingBottomSheet.show(activity.supportFragmentManager, "sharing-missing-$runId")
-            activity.supportFragmentManager.executePendingTransactions()
-            activity.supportFragmentManager.fragments
-                .filterIsInstance<KeySharingBottomSheet>()
-                .any { it.isAdded }
+        // The attachment has to be recorded while it happens. The key lookup
+        // dismisses the sheet as soon as it has its answer, and an answer that
+        // is there before the main thread waits for it does so within this very
+        // executePendingTransactions(): the sheet is then already gone again.
+        var attached = false
+        withActivity(scenario) { activity ->
+            val manager = activity.supportFragmentManager
+            val attachments = object : FragmentManager.FragmentLifecycleCallbacks() {
+                override fun onFragmentAttached(fm: FragmentManager, f: Fragment, context: Context) {
+                    if (f is KeySharingBottomSheet) attached = true
+                }
+            }
+            manager.registerFragmentLifecycleCallbacks(attachments, false)
+            try {
+                KeySharingBottomSheet.show(manager, "sharing-missing-$runId")
+                manager.executePendingTransactions()
+            } finally {
+                manager.unregisterFragmentLifecycleCallbacks(attachments)
+            }
         }
         assertTrue("Precondition: the sheet attached", attached)
 

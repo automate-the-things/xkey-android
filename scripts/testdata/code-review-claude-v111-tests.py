@@ -1,4 +1,4 @@
-"""code-review-claude-template v1.1.1 (Tenant Agent order 2026-12-08 05:14Z):
+"""code-review-claude-template v1.1.1:
 every run block is shellcheck clean.
 
 v1.1.0 had seven `A && B || C` lines (SC2015): the three input checks,

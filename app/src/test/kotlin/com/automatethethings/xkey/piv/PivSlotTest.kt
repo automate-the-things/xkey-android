@@ -222,7 +222,7 @@ class PivSlotTest {
     }
 
     @Test
-    fun `curve 25519 algorithms need Android 13 and the others run on API 28`() {
+    fun `curve 25519 algorithms need Android 13 and the others run on API 31`() {
         assertFalse(PivAlgorithm.ED25519.isAvailableOn(32))
         assertTrue(PivAlgorithm.ED25519.isAvailableOn(33))
         assertFalse(PivAlgorithm.X25519.isAvailableOn(32))
@@ -231,7 +231,7 @@ class PivSlotTest {
             PivAlgorithm.ES256, PivAlgorithm.ES384, PivAlgorithm.RS2048,
             PivAlgorithm.RS3072, PivAlgorithm.RS4096
         ).forEach {
-            assertTrue("$it on API 28", it.isAvailableOn(28))
+            assertTrue("$it on API 31", it.isAvailableOn(31))
         }
     }
 

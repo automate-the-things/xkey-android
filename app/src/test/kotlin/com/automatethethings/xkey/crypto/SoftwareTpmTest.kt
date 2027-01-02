@@ -17,6 +17,7 @@ package com.automatethethings.xkey.crypto
 import org.bouncycastle.jce.provider.BouncyCastleProvider
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Before
 import org.junit.Test
@@ -88,6 +89,19 @@ class SoftwareTpmTest {
     }
 
     @Test
+    fun `a software TPM with an RSA 4096 endorsement key activates the phone's challenge`() {
+        val tpm = SoftwareTpm(ekRsaBits = 4096)
+        val ek = tpm.ekCertificate.publicKey as java.security.interfaces.RSAPublicKey
+        assertEquals(4096, ek.modulus.bitLength())
+        val challenge = TpmMakeCredential.make(ek, tpm.iak.name())
+
+        assertArrayEquals(
+            challenge.secret,
+            tpm.activateCredential(challenge.credentialBlob, challenge.encryptedSecret)
+        )
+    }
+
+    @Test
     fun `an ECC endorsement key recovers the secret made for its own IAK`() {
         val tpm = SoftwareTpm(ecEndorsementKey = true)
         val challenge = TpmMakeCredential.make(
@@ -134,6 +148,26 @@ class SoftwareTpmTest {
 
         TpmQuoteVerifier.verify(tpm.iak, quote.quoted, quote.signature, nonce, quote.pcrBank, quote.pcrValues)
         assertArrayEquals(nonce, quote.nonce)
+    }
+
+    @Test
+    fun `a TPM whose IAK names itself with another hash quotes that hash's bank`() {
+        val digestSizes = mapOf(TpmAlg.SHA1 to 20, TpmAlg.SHA384 to 48, TpmAlg.SHA512 to 64)
+        digestSizes.forEach { (nameAlg, size) ->
+            val tpm = SoftwareTpm(iakNameAlg = nameAlg)
+            val bank = TpmAlg.bankName(nameAlg)!!
+            val nonce = ByteArray(32) { it.toByte() }
+            val quote = tpm.quote(nonce, bank, (0..7).toList())
+
+            val attest =
+                TpmQuoteVerifier.verify(tpm.iak, quote.quoted, quote.signature, nonce, bank, quote.pcrValues)
+            assertEquals(bank, listOf(nameAlg), attest.pcrSelections.map { it.hashAlg })
+            assertEquals(bank, setOf(size), quote.pcrValues.values.map { it.size }.toSet())
+            assertEquals("$bank: the IAK signs with SHA-256", 32, attest.pcrDigest.size)
+            assertThrows(bank, IllegalArgumentException::class.java) {
+                tpm.quote(nonce, "sha256", (0..7).toList())
+            }
+        }
     }
 
     @Test

@@ -22,7 +22,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import kotlinx.coroutines.flow.first
+import com.automatethethings.xkey.audit.NoAuditEntries
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -30,6 +30,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
@@ -47,47 +48,35 @@ import org.junit.runner.RunWith
  * `act_as_ca_server` boolean and a `ca_server_url`, and those users must land on
  * the authority they actually configured rather than on "nobody signs". The
  * legacy state has no setter, so those tests write the retired preference keys
- * straight into the store; the whole store is snapshotted raw in @Before and put
- * back verbatim in @After, because the legacy keys are outside what
- * [TrustedComputingSettingsData] can carry.
+ * straight into the store.
+ *
+ * Each test has a settings file of its own ([RunPreferences]), so it starts
+ * empty and the settings of the app stay as they are.
  */
 @RunWith(AndroidJUnit4::class)
 class TrustedComputingSettingsRepositoryTest {
 
+    /** The changes are made in the store of the test, so the log of the app says nothing of them. */
+    @get:Rule
+    val noAuditEntries = NoAuditEntries()
+
     private lateinit var repository: TrustedComputingSettingsRepository
 
-    /**
-     * The very DataStore the repository writes, reached through its own field.
-     *
-     * DataStore refuses a second instance over the same file, so the legacy keys
-     * cannot be written through a store the test builds for itself.
-     */
-    private lateinit var dataStore: DataStore<Preferences>
+    private lateinit var preferences: RunPreferences
 
-    private lateinit var snapshot: Preferences
+    /** The store of [repository], for the keys it has no setter for. */
+    private val dataStore: DataStore<Preferences> get() = preferences.store
 
     @Before
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        repository = TrustedComputingSettingsRepository(context)
-        dataStore = dataStoreOf(repository)
-        runBlocking {
-            snapshot = dataStore.data.first()
-            repository.clearSettings()
-        }
+        preferences = RunPreferences(context.cacheDir, "TrustedComputingSettingsRepositoryTest")
+        repository = TrustedComputingSettingsRepository(preferences.store)
     }
 
     @After
     fun tearDown() {
-        runBlocking {
-            dataStore.edit { mutable ->
-                mutable.clear()
-                snapshot.asMap().forEach { (key, value) ->
-                    @Suppress("UNCHECKED_CAST")
-                    mutable[key as Preferences.Key<Any>] = value
-                }
-            }
-        }
+        preferences.close()
     }
 
     @Test
@@ -106,7 +95,8 @@ class TrustedComputingSettingsRepositoryTest {
             caSubjectProvince = "Texas",
             caSubjectCountry = "US",
             caSubjectCommonName = "xKey Test CA",
-            platformCAAlias = "xkey_root_ca"
+            platformCAAlias = "xkey_root_ca",
+            tpmCertificateDays = 90
         )
 
         repository.updateSettings(written)
@@ -313,23 +303,6 @@ class TrustedComputingSettingsRepositoryTest {
             actAsCAServer?.let { preferences[ACT_AS_CA_SERVER_KEY] = it }
             caServerURL?.let { preferences[CA_SERVER_URL_KEY] = it }
         }
-    }
-
-    private fun dataStoreOf(
-        repository: TrustedComputingSettingsRepository
-    ): DataStore<Preferences> {
-        val field = try {
-            TrustedComputingSettingsRepository::class.java.getDeclaredField("dataStore")
-        } catch (e: NoSuchFieldException) {
-            throw AssertionError(
-                "TrustedComputingSettingsRepository.dataStore is the only handle on the " +
-                    "legacy preference keys these migration tests seed",
-                e
-            )
-        }
-        field.isAccessible = true
-        @Suppress("UNCHECKED_CAST")
-        return field.get(repository) as DataStore<Preferences>
     }
 
     private companion object {

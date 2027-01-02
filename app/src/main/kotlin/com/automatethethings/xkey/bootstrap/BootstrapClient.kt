@@ -14,29 +14,35 @@
  */
 package com.automatethethings.xkey.bootstrap
 
+import android.content.Context
 import android.util.Log
 import com.automatethethings.xkey.bootstrap.TlsPolicy.narrowedToTls13
 import com.automatethethings.xkey.bootstrap.TlsPolicy.tls13Only
 import com.automatethethings.xkey.ble.X25519
 import com.automatethethings.xkey.settings.BootstrapMethod
 import com.automatethethings.xkey.settings.BootstrapSettingsData
+import com.automatethethings.xkey.truststore.PemCertificates
+import com.automatethethings.xkey.truststore.parsePemCertificates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.IOException
+import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.security.cert.CertificateFactory
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.concurrent.TimeUnit
@@ -69,30 +75,46 @@ import javax.net.ssl.X509TrustManager
  *         serverStaticKey = "0102030405..." // 64 hex chars
  *     )
  * )
- * val client = BootstrapClient(settings)
+ * val client = BootstrapClient(settings, context)
  * val result = client.fetchCABundle()
  * println("Fetched ${result.certificates.size} certificates via ${result.method}")
  * ```
  *
  * @property settings The bootstrap configuration.
- * @param httpClient Optional custom OkHttpClient instance. Its TLS connections are
+ * @param httpClient The client for the HTTPS connections. Its TLS connections are
  *   restricted to TLS 1.3 ([TlsPolicy]); the rest of it is used as supplied.
+ * @param lookup Every method uses it for every name, in place of [httpClient]'s own.
+ *   All lookups of one method share the method's time limit. A lookup that fails
+ *   ends the whole download: the name is not looked up in another way, and
+ *   [fetchCABundle] tries no other method. DANE runs with the lookup over TLS only.
+ *   Without a lookup the names are looked up by [httpClient], and DANE does not run.
  */
-class BootstrapClient(
+class BootstrapClient internal constructor(
     private val settings: BootstrapSettingsData,
-    httpClient: OkHttpClient = defaultHttpClient(settings.timeoutSeconds)
+    httpClient: OkHttpClient,
+    private val lookup: NameLookup? = null
 ) {
+    /** A client that looks names up as [settings] say; [context] tells the phone's Private DNS server. */
+    constructor(settings: BootstrapSettingsData, context: Context) :
+        this(settings, defaultHttpClient(settings.timeoutSeconds), NameLookup.of(settings, context))
+
     /**
      * Narrowed here, so that no path can use the client as it was supplied. The
      * DANE and SPKI clients are built from it and inherit its connection specs.
      */
     private val httpClient: OkHttpClient = httpClient.narrowedToTls13()
 
+    /** What one method uses to reach the network, until [deadline]. */
+    private class Run(val httpClient: OkHttpClient, val dns: Dns?, val deadline: Deadline)
+
+    private fun startRun(limitMs: Long): Run {
+        val dns = lookup?.forOneRun(limitMs)
+        return Run(httpClient.lookingUpThrough(dns), dns, Deadline.after(limitMs))
+    }
+
     companion object {
         private const val TAG = "BootstrapClient"
         private const val BOOTSTRAP_PATH = "/v1/ca/bootstrap"
-        private const val PEM_CERT_BEGIN = "-----BEGIN CERTIFICATE-----"
-        private const val PEM_CERT_END = "-----END CERTIFICATE-----"
         private const val MAX_RESPONSE_SIZE = 1 * 1024 * 1024 // 1 MB
         private const val READ_CHUNK_SIZE = 8192
         private const val FRAME_HEADER_SIZE = 2
@@ -108,7 +130,7 @@ class BootstrapClient(
          */
         internal const val MAX_BUNDLE_CERTIFICATES = 64
 
-        /** The client used when none is injected: TLS 1.3 only ([TlsPolicy]). */
+        /** The client the app uses: TLS 1.3 only ([TlsPolicy]). */
         internal fun defaultHttpClient(timeoutSeconds: Int): OkHttpClient {
             return OkHttpClient.Builder()
                 .tls13Only()
@@ -121,56 +143,18 @@ class BootstrapClient(
         /**
          * Parses every PEM certificate block in [pemData]. Bundles declaring
          * more than [maxCertificates] blocks are rejected before any parsing
-         * work is done; individual blocks that fail to decode are skipped, and
-         * callers treat an empty result as a failure.
+         * work is done; blocks that fail to decode are counted, and callers
+         * treat a result without a certificate as a failure.
          */
         internal fun parsePemBundle(
             pemData: ByteArray,
             maxCertificates: Int = MAX_BUNDLE_CERTIFICATES
-        ): List<X509Certificate> {
-            val pemString = String(pemData, Charsets.UTF_8)
-            val blocks = countPemBlocks(pemString)
+        ): PemCertificates = parsePemCertificates(String(pemData, Charsets.UTF_8)) { blocks ->
             if (blocks > maxCertificates) {
                 throw CertificateParseException(
                     "bundle contains $blocks certificates, limit is $maxCertificates"
                 )
             }
-
-            val certFactory = CertificateFactory.getInstance("X.509")
-            val certificates = mutableListOf<X509Certificate>()
-            var startIndex = 0
-            while (true) {
-                val beginIndex = pemString.indexOf(PEM_CERT_BEGIN, startIndex)
-                if (beginIndex == -1) break
-
-                val endIndex = pemString.indexOf(PEM_CERT_END, beginIndex)
-                if (endIndex == -1) break
-
-                val certPem = pemString.substring(beginIndex, endIndex + PEM_CERT_END.length)
-                try {
-                    certificates.add(
-                        certFactory.generateCertificate(
-                            ByteArrayInputStream(certPem.toByteArray(Charsets.UTF_8))
-                        ) as X509Certificate
-                    )
-                } catch (_: Exception) {
-                    // Undecodable block; the caller fails if nothing parses.
-                }
-
-                startIndex = endIndex + PEM_CERT_END.length
-            }
-
-            return certificates
-        }
-
-        private fun countPemBlocks(pem: String): Int {
-            var count = 0
-            var index = pem.indexOf(PEM_CERT_BEGIN)
-            while (index >= 0) {
-                count++
-                index = pem.indexOf(PEM_CERT_BEGIN, index + PEM_CERT_BEGIN.length)
-            }
-            return count
         }
     }
 
@@ -181,9 +165,14 @@ class BootstrapClient(
      * and returns the first successful result. If all methods fail, throws
      * [BootstrapFailedException] containing errors from all attempts.
      *
+     * A failed lookup of the [NameLookup], also of a name that does not exist,
+     * ends the download with a [BootstrapFailedException] of the attempts so far:
+     * another method would ask again, or go on without the answer. If methods
+     * were left over, the exception says so and not that all methods failed.
+     *
      * @return The CA bundle result from the first successful method.
      * @throws NoMethodsConfiguredException If no methods are enabled.
-     * @throws BootstrapFailedException If all methods fail.
+     * @throws BootstrapFailedException If all methods fail, or a lookup does.
      */
     suspend fun fetchCABundle(): CABundleResult = withContext(Dispatchers.IO) {
         val enabledMethods = settings.getEnabledMethods()
@@ -202,6 +191,12 @@ class BootstrapClient(
             } catch (e: Exception) {
                 Log.w(TAG, "Bootstrap method $method failed: ${e.message}")
                 attempts.add(MethodAttemptError(method, e))
+                if (lookup != null && TlsPolicy.isLookupFailure(e)) {
+                    throw BootstrapFailedException(
+                        attempts,
+                        lookupEndedDownload = attempts.size < enabledMethods.size
+                    )
+                }
             }
         }
 
@@ -214,16 +209,18 @@ class BootstrapClient(
      * @param method The bootstrap method to use.
      * @return The CA bundle result.
      * @throws BootstrapException If the fetch fails.
+     * @throws NameLookupException If the stored DNS servers cannot be read.
      */
     suspend fun fetchWithMethod(method: BootstrapMethod): CABundleResult = withContext(Dispatchers.IO) {
         val timeoutMillis = settings.timeoutSeconds * 1000L
 
         withTimeout(timeoutMillis) {
+            val run = startRun(timeoutMillis)
             when (method) {
-                BootstrapMethod.DANE -> fetchWithDANE()
-                BootstrapMethod.NOISE -> fetchWithNoise()
-                BootstrapMethod.SPKI -> fetchWithSPKI()
-                BootstrapMethod.DIRECT -> fetchWithDirect()
+                BootstrapMethod.DANE -> fetchWithDANE(run)
+                BootstrapMethod.NOISE -> fetchWithNoise(run)
+                BootstrapMethod.SPKI -> fetchWithSPKI(run)
+                BootstrapMethod.DIRECT -> fetchWithDirect(run)
             }
         }
     }
@@ -231,16 +228,19 @@ class BootstrapClient(
     /**
      * Fetch CA bundle using DANE/TLSA verification (RFC 6698/7671).
      *
-     * Resolves TLSA records for `_<port>._tcp.<host>` against the configured
-     * DNS server (optionally over DNS-over-TLS, optionally requiring the
-     * DNSSEC AD flag) and fetches the bundle over TLS whose sole certificate
-     * verification is DANE validation of the presented chain — the same
-     * custom-verifier pattern and policy as go-xkms/go-truststrap
+     * Resolves TLSA records for `_<port>._tcp.<host>` through the lookup over
+     * TLS (optionally requiring the DNSSEC AD flag), which also gives the
+     * address of the host, and fetches the bundle over TLS whose sole
+     * certificate verification is DANE validation of the presented chain.
+     * Records that came in clear text could be anybody's, and the phone's
+     * resolver gives none, so without the lookup over TLS nothing is asked and
+     * no connection is made. The verification is the same custom-verifier
+     * pattern and policy as go-xkms/go-truststrap
      * (`NewVerifiedTLSConfigFromRecords`): DANE-EE (usage 3) matches the leaf
      * with no name check; DANE-TA (usage 2) requires the anchor in the chain,
      * PKIX validation, and a hostname check.
      */
-    private suspend fun fetchWithDANE(): CABundleResult = withContext(Dispatchers.IO) {
+    private suspend fun fetchWithDANE(run: Run): CABundleResult = withContext(Dispatchers.IO) {
         val config = settings.daneConfig
         if (config.serverUrl.isBlank()) {
             throw DANEException("DANE server URL not configured")
@@ -255,12 +255,12 @@ class BootstrapClient(
         val host = parsedUrl.host
         val port = if (parsedUrl.port > 0) parsedUrl.port else 443
 
+        val dns = run.dns as? EncryptedDns ?: throw DANEException(
+            "DANE needs DNS over TLS, which the setting \"Name lookup\" does not use now"
+        )
+
         val records = try {
-            DnsTlsaResolver(
-                dnsServer = config.dnsServer,
-                dnsOverTls = config.dnsOverTls,
-                requireDnssec = config.requireDnssec
-            ).lookupTlsa(host, port)
+            DnsTlsaResolver(dns, config.requireDnssec).lookupTlsa(host, port)
         } catch (e: Exception) {
             throw DANEException(
                 TlsPolicy.failureMessage("TLSA lookup failed for $host:$port", e, server = "the DNS server"),
@@ -269,7 +269,7 @@ class BootstrapClient(
         }
         Log.i(TAG, "DANE: resolved ${records.size} TLSA record(s) for _$port._tcp.$host")
 
-        val daneClient = createDaneHttpClient(records, host)
+        val daneClient = createDaneHttpClient(run.httpClient, records, host)
 
         val request = Request.Builder()
             .url(url)
@@ -289,15 +289,16 @@ class BootstrapClient(
 
             val body = readBoundedBody(resp) { DANEException("$it from $url") }
 
-            val certificates = parsePEMCertificates(body)
-            if (certificates.isEmpty()) {
+            val parsed = parsePEMCertificates(body)
+            if (parsed.certificates.isEmpty()) {
                 throw DANEException("No valid certificates in response")
             }
 
             CABundleResult(
                 bundlePEM = body,
-                certificates = certificates.map { it.encoded },
-                method = BootstrapMethod.DANE
+                certificates = parsed.certificates.map { it.encoded },
+                method = BootstrapMethod.DANE,
+                malformed = parsed.malformed
             )
         }
     }
@@ -310,7 +311,7 @@ class BootstrapClient(
      *   -> e (initiator sends ephemeral)
      *   <- e, ee (responder sends ephemeral, performs DH)
      */
-    private suspend fun fetchWithNoise(): CABundleResult = withContext(Dispatchers.IO) {
+    private suspend fun fetchWithNoise(run: Run): CABundleResult = withContext(Dispatchers.IO) {
         val config = settings.noiseConfig
         if (config.serverAddress.isBlank()) {
             throw NoiseBootstrapException("Noise server address not configured")
@@ -342,11 +343,17 @@ class BootstrapClient(
 
         // Create socket and perform Noise_NK handshake
         val socket = try {
-            Socket(host, port).apply {
-                soTimeout = settings.timeoutSeconds * 1000
+            val connected = if (run.dns != null) {
+                connectToFirst(run.dns.lookup(host), port, run.deadline)
+            } else {
+                Socket(host, port)
             }
+            connected.apply { soTimeout = settings.timeoutSeconds * 1000 }
         } catch (e: Exception) {
-            throw NoiseBootstrapException("Failed to connect to $host:$port", e)
+            throw NoiseBootstrapException(
+                TlsPolicy.lookupFailureMessage("Failed to connect to $host:$port", e),
+                e
+            )
         }
 
         try {
@@ -382,6 +389,7 @@ class BootstrapClient(
             val certsArray = response.optJSONArray("certificates")
 
             val derCerts = mutableListOf<ByteArray>()
+            var malformed = 0
             if (certsArray != null) {
                 if (certsArray.length() > MAX_BUNDLE_CERTIFICATES) {
                     throw NoiseBootstrapException(
@@ -394,6 +402,7 @@ class BootstrapClient(
                     try {
                         derCerts.add(Base64.getDecoder().decode(certB64))
                     } catch (e: Exception) {
+                        malformed++
                         Log.w(TAG, "Skipping malformed certificate at index $i")
                     }
                 }
@@ -402,7 +411,8 @@ class BootstrapClient(
             CABundleResult(
                 bundlePEM = bundlePEM.toByteArray(),
                 certificates = derCerts,
-                method = BootstrapMethod.NOISE
+                method = BootstrapMethod.NOISE,
+                malformed = malformed
             )
         } catch (e: BootstrapException) {
             throw e
@@ -421,12 +431,35 @@ class BootstrapClient(
     }
 
     /**
+     * Connects to the first of [addresses] that accepts, giving each a share of
+     * the time that is left.
+     */
+    private fun connectToFirst(addresses: List<InetAddress>, port: Int, deadline: Deadline): Socket {
+        var failure: IOException? = null
+        addresses.forEachIndexed { index, address ->
+            val remainingMs = deadline.remainingMs()
+            if (remainingMs == 0) throw SocketTimeoutException("no time was left to connect")
+            val endpoint = InetSocketAddress(address, port)
+            val socket = Socket()
+            try {
+                socket.connect(endpoint, (remainingMs / (addresses.size - index)).coerceAtLeast(1))
+                return socket
+            } catch (e: IOException) {
+                socket.close()
+                failure?.let(e::addSuppressed)
+                failure = e
+            }
+        }
+        throw failure ?: IOException("no address to connect to")
+    }
+
+    /**
      * Fetch CA bundle using SPKI-pinned TLS.
      *
      * Verifies the server certificate against a SHA-256 hash of its
      * Subject Public Key Info (SPKI).
      */
-    private suspend fun fetchWithSPKI(): CABundleResult = withContext(Dispatchers.IO) {
+    private suspend fun fetchWithSPKI(run: Run): CABundleResult = withContext(Dispatchers.IO) {
         val config = settings.spkiConfig
         if (config.serverUrl.isBlank()) {
             throw SPKIException("", "SPKI server URL not configured")
@@ -440,7 +473,7 @@ class BootstrapClient(
             throw BootstrapConfigException("SPKI pin must be 64 hex characters (SHA-256)")
         }
 
-        val pinnedClient = createSPKIPinnedHttpClient(expectedPin)
+        val pinnedClient = createSPKIPinnedHttpClient(run.httpClient, expectedPin)
         val url = normalizeUrl(config.serverUrl) + BOOTSTRAP_PATH
 
         val request = Request.Builder()
@@ -470,15 +503,16 @@ class BootstrapClient(
 
             val body = readBoundedBody(resp) { DirectException("$it from $url") }
 
-            val certificates = parsePEMCertificates(body)
-            if (certificates.isEmpty()) {
+            val parsed = parsePEMCertificates(body)
+            if (parsed.certificates.isEmpty()) {
                 throw CertificateParseException("No valid certificates in response")
             }
 
             CABundleResult(
                 bundlePEM = body,
-                certificates = certificates.map { it.encoded },
-                method = BootstrapMethod.SPKI
+                certificates = parsed.certificates.map { it.encoded },
+                method = BootstrapMethod.SPKI,
+                malformed = parsed.malformed
             )
         }
     }
@@ -488,7 +522,7 @@ class BootstrapClient(
      *
      * This is the fallback method that uses standard HTTPS verification.
      */
-    private suspend fun fetchWithDirect(): CABundleResult = withContext(Dispatchers.IO) {
+    private suspend fun fetchWithDirect(run: Run): CABundleResult = withContext(Dispatchers.IO) {
         val config = settings.directConfig
         if (config.serverUrl.isBlank()) {
             throw DirectException("Direct server URL not configured")
@@ -502,7 +536,7 @@ class BootstrapClient(
             .build()
 
         val response = try {
-            httpClient.newCall(request).execute()
+            run.httpClient.newCall(request).execute()
         } catch (e: Exception) {
             throw DirectException(TlsPolicy.failureMessage("Network error fetching from $url", e), cause = e)
         }
@@ -514,15 +548,16 @@ class BootstrapClient(
 
             val body = readBoundedBody(resp) { DirectException("$it from $url") }
 
-            val certificates = parsePEMCertificates(body)
-            if (certificates.isEmpty()) {
+            val parsed = parsePEMCertificates(body)
+            if (parsed.certificates.isEmpty()) {
                 throw CertificateParseException("No valid certificates in response")
             }
 
             CABundleResult(
                 bundlePEM = body,
-                certificates = certificates.map { it.encoded },
-                method = BootstrapMethod.DIRECT
+                certificates = parsed.certificates.map { it.encoded },
+                method = BootstrapMethod.DIRECT,
+                malformed = parsed.malformed
             )
         }
     }
@@ -558,13 +593,12 @@ class BootstrapClient(
      * Parse PEM-encoded certificates from raw bytes, bounded by
      * [MAX_BUNDLE_CERTIFICATES].
      */
-    private fun parsePEMCertificates(pemData: ByteArray): List<X509Certificate> {
-        val certificates = parsePemBundle(pemData)
-        val blocks = countPemBlocks(String(pemData, Charsets.UTF_8))
-        if (certificates.size < blocks) {
-            Log.w(TAG, "Skipped ${blocks - certificates.size} malformed certificate(s) in bundle")
+    private fun parsePEMCertificates(pemData: ByteArray): PemCertificates {
+        val parsed = parsePemBundle(pemData)
+        if (parsed.malformed > 0) {
+            Log.w(TAG, "Skipped ${parsed.malformed} malformed certificate(s) in bundle")
         }
-        return certificates
+        return parsed
     }
 
     /**
@@ -574,11 +608,15 @@ class BootstrapClient(
      * itself (none for DANE-EE, PKIX + hostname for DANE-TA) — the same
      * custom-verifier pattern go-truststrap uses.
      */
-    private fun createDaneHttpClient(records: List<TlsaRecord>, hostname: String): OkHttpClient {
+    private fun createDaneHttpClient(
+        base: OkHttpClient,
+        records: List<TlsaRecord>,
+        hostname: String
+    ): OkHttpClient {
         val daneTrustManager = DaneVerifier.trustManager(records, hostname)
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(daneTrustManager), SecureRandom())
-        return httpClient.newBuilder()
+        return base.newBuilder()
             .sslSocketFactory(sslContext.socketFactory, daneTrustManager)
             .hostnameVerifier { _, _ -> true }
             .build()
@@ -587,7 +625,7 @@ class BootstrapClient(
     /**
      * Create an OkHttpClient that verifies SPKI pin.
      */
-    private fun createSPKIPinnedHttpClient(expectedPin: String): OkHttpClient {
+    private fun createSPKIPinnedHttpClient(base: OkHttpClient, expectedPin: String): OkHttpClient {
         val spkiTrustManager = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<X509Certificate>, authType: String) {}
 
@@ -614,7 +652,7 @@ class BootstrapClient(
         val sslContext = SSLContext.getInstance("TLS")
         sslContext.init(null, arrayOf<TrustManager>(spkiTrustManager), SecureRandom())
 
-        return httpClient.newBuilder()
+        return base.newBuilder()
             .sslSocketFactory(sslContext.socketFactory, spkiTrustManager)
             .build()
     }

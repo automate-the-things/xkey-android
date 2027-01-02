@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// `make notices`: lists the files of every part of the release SBOM $NOTICES_SBOM
+// for scripts/notices.sh. The task noticesParts of :app writes one line per file
+// to $NOTICES_OUT: kind (library, sources, pom), part (group:name:version) and
+// path, with tabs between. Gradle fetches what it lacks from the repositories
+// of the build. An archive no repository has gives no line. One that is there and
+// could not be fetched gives a line of the kind unfetched, with the reason in
+// place of the path, and scripts/notices.sh stops at it.
+import groovy.json.JsonSlurper
+import org.gradle.api.artifacts.result.ResolvedArtifactResult
+import org.gradle.api.artifacts.result.UnresolvedComponentResult
+import org.gradle.api.internal.artifacts.DefaultModuleIdentifier
+import org.gradle.internal.component.external.model.DefaultModuleComponentIdentifier
+import org.gradle.jvm.JvmLibrary
+import org.gradle.language.base.artifact.SourcesArtifact
+import org.gradle.maven.MavenModule
+import org.gradle.maven.MavenPomArtifact
+
+allprojects { project ->
+    if (project.path != ':app') return
+    project.tasks.register('noticesParts') {
+        doLast {
+            def sbom = new JsonSlurper().parse(new File(System.getenv('NOTICES_SBOM')))
+            // A part with a purl of another kind is in this repository.
+            def ids = sbom.components.findAll { it.purl.startsWith('pkg:maven/') }.collect {
+                DefaultModuleComponentIdentifier.newId(DefaultModuleIdentifier.newId(it.group, it.name), it.version)
+            }
+            def lines = new TreeSet<String>()
+            def add = { String kind, id, File file -> lines << "$kind\t${id.group}:${id.module}:${id.version}\t$file".toString() }
+            def unfetched = { String kind, id, Throwable failure ->
+                def reason = "$kind: ${failure.message}".replaceAll(/\s+/, ' ')
+                lines << "unfetched\t${id.group}:${id.module}:${id.version}\t$reason".toString()
+            }
+            def query = { Class type, Class artifact, String kind ->
+                def found = project.dependencies.createArtifactResolutionQuery()
+                    .forComponents(ids).withArtifacts(type, artifact).execute()
+                found.components.each { component ->
+                    if (component instanceof UnresolvedComponentResult) {
+                        unfetched(kind, component.id, component.failure)
+                        return
+                    }
+                    component.getArtifacts(artifact).each {
+                        if (it instanceof ResolvedArtifactResult) add(kind, component.id, it.file)
+                        else unfetched(kind, component.id, it.failure)
+                    }
+                }
+            }
+            query(MavenModule, MavenPomArtifact, 'pom')
+            query(JvmLibrary, SourcesArtifact, 'sources')
+            project.configurations.releaseRuntimeClasspath.incoming.artifactView {
+                // The files as published: no transform of the Android plugin.
+                componentFilter { it instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            }.artifacts.each { add('library', it.id.componentIdentifier, it.file) }
+            new File(System.getenv('NOTICES_OUT')).text = lines.join('\n') + '\n'
+        }
+    }
+}

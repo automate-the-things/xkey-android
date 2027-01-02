@@ -1,6 +1,6 @@
 # Enterprise policy architecture
 
-> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-27
+> **Status: REFERENCE** · Scope: how the enterprise policy is signed, delivered, pinned and applied, and what it locks · Last verified: 2026-12-28
 
 The phone side of the signed policy is built: the check of the signed file, the
 store, the three carriers, the locks and the TCP gate. The signed file is a JWS
@@ -23,7 +23,7 @@ the policy decides the value in force:
 | Setting | File |
 |---|---|
 | `UserVerificationPolicy`, `BiometricAuthMode`, `AttestationBiometricPolicy`, `AuthTimeWindow` | `app/src/main/kotlin/com/automatethethings/xkey/settings/BiometricSettings.kt` |
-| `requireFullAttestation`, `requireTrustedIDevID`, `trustNewDevices` and the `DEFAULT`, `PERMISSIVE` and `STRICT` presets | `app/src/main/kotlin/com/automatethethings/xkey/settings/TrustedComputingSettings.kt` |
+| `requireFullAttestation`, `requireTrustedIDevID`, `trustNewDevices`, `tpmCertificateDays` and the `DEFAULT`, `PERMISSIVE` and `STRICT` presets | `app/src/main/kotlin/com/automatethethings/xkey/settings/TrustedComputingSettings.kt` |
 | Per-key sharing policy | [key-sharing](../key-sharing/architecture.md) |
 | Native USB and TCP transports | `app/src/main/kotlin/com/automatethethings/xkey/usb/UsbHsmSettings.kt` |
 
@@ -141,25 +141,53 @@ every route, and nothing converts it.
   then moves its pin to it. The only other way to move the pin is a managed
   configuration whose `so_key_pin` names another key and whose `so_key` brings
   that key, with a policy signed by it.
-- **Storage.** The pin, the serial and the applied policy live in the
-  app-private file `enterprise_policy.bin`, sealed with AES-256-GCM under an
-  Android Keystore key. The file is separate from the app lock's seal, so the
-  policy is in force while the app is sealed. The record keeps the signed file
-  as it was delivered, without the line break at its end. When the store loads
-  it, it reads the file's form and its payload and does not check the signature
-  again: the signature was checked when the policy was accepted, the seal
-  protects the record since, and after a key rotation the pin is the next key,
-  not the one that signed the file.
+- **Retired keys.** A key is retired when the pin moves from it to another key,
+  in either of the two ways. The phone never goes back to a retired key. A
+  managed configuration that names and brings a retired key is refused
+  `RETIRED_KEY` before the signature is checked; a policy whose
+  `next_so_key_spki` names a retired key is refused the same way, on every
+  route, after its signature is verified. The pin, the policy in force and the
+  stored file stay. A file or a push signed by a retired key is checked with the
+  pinned key and refused `WRONG_KEY`. To undo a rotation, the organization moves
+  to a new key.
+- **Two moves in one delivery.** A managed configuration can name a new key
+  whose policy names the next one. The phone judges this as one step: both keys
+  it leaves are retired in the same write, and a policy that names the key the
+  same delivery replaces is refused `RETIRED_KEY` with nothing changed.
+- **Storage.** The pin, the serial, the applied policy and the ids of the
+  retired keys live in the app-private file `enterprise_policy.bin`, sealed with
+  AES-256-GCM under an Android Keystore key. The file is separate from the app
+  lock's seal, so the policy is in force while the app is sealed. The record
+  keeps the signed file as it was delivered, without the line break at its end.
+  When the store loads it, it reads the file's form, its `kid` and its payload
+  and does not check the signature again: the signature was checked when the
+  policy was accepted, the seal protects the record since, and after a key
+  rotation the pin is the next key, not the one that signed the file.
+- **List of retired keys.** The ids (SHA-256 of the SPKI) follow the policy file
+  in the record, 32 bytes each, up to its end. They are written in the same atomic
+  write as the new pin and are never dropped. The key that signed the stored
+  policy also counts as retired when it is not the pinned key, whether or not
+  the list has it. So a record without a list is read, and the key its last
+  rotation left is refused; keys left before that are not known from such a
+  record. A record with a cut id, a repeated id or the id of the pinned key is
+  unreadable.
 - **Unreadable store.** A stored policy that cannot be read counts as in force
   with the strictest values, not as absent. New policies are refused
-  `STORE_UNREADABLE`. This includes a record that holds a file in the format
-  before the JWS: only clearing the app's data ends that state.
+  `STORE_UNREADABLE`. The store is read again at each later use until a read
+  succeeds, so a Keystore that failed once does not lock a phone, with or
+  without a policy, until the app restarts. A damaged record fails every read
+  and stays refused. After a failed read, a use starts a new one only when five
+  seconds have passed, in which time the phone sleeps may not count; until
+  then the policy stays unreadable. A record that holds a file in the format
+  before the JWS fails every read too: only clearing the app's data ends that
+  state.
 - **Removal.** Only by wiping the app (clear data or uninstall), which also
   destroys every Keystore key the app holds. A user cannot drop to personal
   mode and keep the keys, which is stronger than the desktop, where deleting
   the HMAC file keeps them.
 - **Audit.** Every apply, key rotation, pin replacement and refused policy is
-  an [audit-log](../audit-log/architecture.md) event.
+  an [audit-log](../audit-log/architecture.md) event. The entry of a
+  `RETIRED_KEY` refusal also holds the id of the retired key (`keyId`).
 
 The verifier makes its checks in this order and stops at the first that fails:
 
@@ -167,10 +195,12 @@ The verifier makes its checks in this order and stops at the first that fails:
 2. The key to check with, from `so_key_pin`, the stored pin and the key the
    carrier brings, never from the file: `NO_KEY` or `PIN_MISMATCH`.
 3. `alg`: `BAD_ALG`.
-4. `kid`: `WRONG_KEY`.
-5. The signature: `BAD_SIGNATURE`.
-6. The payload, which is read as JSON only now: `BAD_FORMAT`.
-7. The serial, then the two times: `LOW_SERIAL`, `NOT_YET_VALID`, `EXPIRED`.
+4. Whether the key to check with is retired: `RETIRED_KEY`.
+5. `kid`: `WRONG_KEY`.
+6. The signature: `BAD_SIGNATURE`.
+7. The payload, which is read as JSON only now: `BAD_FORMAT`.
+8. Whether the next key the policy names is retired: `RETIRED_KEY`.
+9. The serial, then the two times: `LOW_SERIAL`, `NOT_YET_VALID`, `EXPIRED`.
 
 A payload with the member `policy_signature_class` is refused `BAD_FORMAT`: the
 phone cannot enforce it yet and does not drop it silently.
@@ -187,6 +217,7 @@ A refusal has one reason (`RefusalReason`):
 | `LOW_SERIAL` | The serial is not above the stored one |
 | `NOT_YET_VALID`, `EXPIRED` | Outside `not_before` to `expires` |
 | `PIN_MISMATCH` | The key does not match `so_key_pin`, or `so_key_pin` is malformed |
+| `RETIRED_KEY` | The managed configuration names, or the policy changes to, a key the phone has moved away from |
 | `STORE_UNREADABLE`, `STORE_WRITE_FAILED` | The stored policy cannot be read, or the new one cannot be saved |
 
 ## Delivery routes (E4, E5)
@@ -228,14 +259,18 @@ or operation throws `PolicyLockedException` and is audited; over the wire it is
 | Transports | `phone_allow_tcp_transport`, `phone_allow_native_usb`, `phone_allow_ble` | `false` forces the transport off and disables its switch; BLE has no switch, and `false` stops its advertising |
 | Algorithms | `phone_allowed_key_algorithms`, `phone_require_strongbox` | Key creation refuses other algorithms; names are compared without case, `-` or `_`, and `EdDSA` and `Ed25519` are the same name. StrongBox required refuses every new key outside StrongBox, so also software and exportable keys |
 | Attestation | `attestation_mode`, `pairing_allow_unattestable_devices` | `attestation_mode` turns `requireFullAttestation` and `requireTrustedIDevID` on, unless it is `auto`, `software` or empty. `pairing_allow_unattestable_devices` `false` turns `trustNewDevices` off. All three settings are enforced only while the user's `enabled` (Trusted computing) is on; it is off by default and no policy field sets it. What each setting refuses is in [trusted-computing-enrollment](../trusted-computing-enrollment/architecture.md) |
+| Certificates of a desktop's TPM keys | `phone_tpm_certificate_validity` (duration) | Replaces the user's `tpmCertificateDays`, longer or shorter: how long the two certificates this phone issues at an enrollment are valid. A whole number of days from 1 to 41666666 when written in hours (`999999984h`), since each part of a duration has at most nine digits; with minutes and seconds added, up to 42372685 days (`999999999h999999999m999987660s`). Any other value refuses the whole policy. A policy that cannot be read keeps the user's value up to 365 days. Certificates already issued are not changed. See [the issued certificates](../trusted-computing-enrollment/architecture.md#the-issued-certificates) |
+| PCR banks of a desktop's quote | `allowed_pcr_banks` (list of strings) | The PCR banks a desktop's quote may use, at the enrollment and at each later check. See [Allowed PCR banks](#allowed-pcr-banks) |
 | User verification | `fido2_always_uv`, `phone_attestation_biometric_policy`, `phone_auth_time_window_max` | `fido2_always_uv` `true` sets `UserVerificationPolicy.REQUIRED`; `phone_attestation_biometric_policy` sets `AttestationBiometricPolicy` (`paired_devices_skip`, `never`, any other value is `ALWAYS`); the time window and the length of a session are capped |
 | PIN | `min_pin_length`, `pin_max_attempts` | Read and type-checked only; the app does not apply them to its PINs yet |
+| PIN and passphrase derivation | `phone_require_approved_algorithms` (boolean) | `true` derives every new hash of a PIN and key of a vault passphrase with Android's own PBKDF2 in place of Argon2id, and replaces an Argon2id record at its next correct entry, before that entry is answered (`EnterprisePolicyGate.requiresApprovedAlgorithms`, asked at each derivation). A policy that cannot be read asks for it too. An absent field, `null`, `false` and no policy do not; records made with PBKDF2 then stay and still verify. See [derivation records](../pin/architecture.md#derivation-records) |
 | Backup and export | `phone_allow_desktop_backup`, `phone_allow_key_export`, `phone_allowed_sharing_policies` | Refuses backup storage, export and the creation of exportable keys, or sharing policies outside the list; `PRIVATE` is always allowed |
 | Sync | `phone_sync_allow_secret_export`, `lock_phone_sync_policy` (desktop), `phone_allow_store_sync` (phone) | `phone_allow_store_sync` `false` turns store sync off; `phone_sync_allow_secret_export` is read but not acted on |
 | Audit | `user_can_view_audit_log` | `false` hides the audit log |
 | Verified boot | `phone_trusted_boot_keys` | See below |
 | App lock | `phone_max_idle_timeout`, `phone_seal_timeout`, `phone_lock_on_screen_off`, `phone_allow_requests_while_locked` | See [app-lock](../app-lock/architecture.md) (L4) |
 | Reads without a prompt | `phone_allow_unprompted_read` (boolean) | Whether the phone may give a paired desktop an entry of the phone's own password vault without a prompt. Only `true` allows it: an absent field, `null` and `false` do not, and neither does a policy that cannot be read. Without a policy the user decides. The app has no such read yet, so the field is read and type-checked and changes nothing today. The reads of a desktop's own password store over USB are not part of it |
+| Vault factors | `vault_factor_rule`, `phone_vault_factor_roots` | None yet; see [Vault factor rule](#vault-factor-rule) |
 
 ### Trusted verified-boot keys
 
@@ -252,6 +287,59 @@ list; an unlocked bootloader is never accepted. With the list empty only
 The phone checks its own boot state when a desktop calls `local.attestDevice`,
 and answers `ATTESTATION_FAILED` when the state is not accepted
 (`BootStateGate`).
+
+### Vault factor rule
+
+Two fields say which factors may open the vault of a paired desktop:
+
+| Field | Value |
+|---|---|
+| `vault_factor_rule` | `any` or `key_with_pin`, exact characters. Absent or `null` means `any`. The field is shared with the desktop |
+| `phone_vault_factor_roots` | A list of at most 16 root certificates of the makers whose keys can show that they are used with a PIN. Each entry is the DER of one X.509 certificate as unpadded base64url. Its basic constraints must say CA, and a key usage, when it has one, must allow `keyCertSign` |
+
+- **`key_with_pin` is refused for now.** The phone does not enforce it yet, and a
+  rule it does not enforce must not pass as applied. A policy with this value is
+  refused as a format error (`BAD_FORMAT`), as is any other value.
+- **The roots are read and checked, and not used yet.** Nothing compares a key
+  with them. One entry that is not such a certificate, or a seventeenth entry,
+  refuses the whole policy. The dates of a root, and whether it is self-signed,
+  are not checked. An empty list is allowed and means no roots.
+- **The answer of the gate.** `EnterprisePolicyGate.vaultFactorRule` returns the
+  rule and its roots. Without a policy the rule is `any` with no roots. A policy
+  that cannot be read counts as `key_with_pin` with no roots, the strictest
+  answer: with no root, no key can show that it is used with its PIN.
+
+The two fields are not in the golden policy file described below. They join it
+with the change that makes the phone enforce the rule.
+
+### Allowed PCR banks
+
+A desktop's TPM quotes its PCR values in the bank of the hash algorithm its
+attestation key names itself with. `allowed_pcr_banks` lists the banks the phone
+accepts: one or more of `sha256`, `sha384` and `sha512`, in exactly these
+characters. The field is shared with the desktop.
+
+- **The format.** An absent field and `null` are the same: not set. An empty
+  list, a value that is not a list of strings, and a list with any other name,
+  also beside allowed ones, refuse the whole policy as a format error
+  (`BAD_FORMAT`). `sha1` is such a name.
+- **The answer of the gate.** `EnterprisePolicyGate.allowedPcrBanks` returns the
+  listed banks. Without a policy, or with the field not set, it returns all
+  three. A policy that cannot be read allows none, because it may have allowed
+  fewer and which ones is not known.
+- **The one place it is enforced.** `DesktopQuoteCheck.run` asks for the allowed
+  banks at each check, so a changed policy counts from the next check on. A
+  desktop whose bank is not allowed is refused before it is asked for a quote.
+  The SHA-1 bank is refused there under every policy, and with no policy.
+- **What the user sees.** The reason names the desktop's bank and the allowed
+  ones. At an enrollment it is stored as a `QuoteInvalid` refusal; at a later
+  check the desktop is not verified, and its earlier check is removed. See
+  [the ceremony and the later check](../trusted-computing-enrollment/architecture.md#the-later-check).
+- **A recorded check is not looked at again.** One that is still within its
+  accepted age serves operations until it is too old, also when the policy has
+  changed since.
+
+The field is not in the golden policy file described below.
 
 ## One YAML block for both sides
 
@@ -280,8 +368,8 @@ policy:
 
 The desktop is to ignore the `phone_*` fields. The phone ignores desktop-only
 fields (`allowed_backends`, `storage_type`, `extension_*`, `api_explorer_*`).
-Shared fields such as the PIN rules, `fido2_always_uv` and `attestation_mode`
-are meant for both. The phone refuses a policy with an unknown `phone_*` field, because a
+Shared fields such as the PIN rules, `fido2_always_uv`, `attestation_mode` and
+`allowed_pcr_banks` are meant for both. The phone refuses a policy with an unknown `phone_*` field, because a
 restriction it cannot enforce must not pass as applied; other unknown fields
 are ignored on both sides, so either side can add its own fields first.
 Durations are hours, minutes and seconds in that order, such as `5m`, `30s` or
@@ -293,7 +381,8 @@ each repository. The phone has the fixture and its test,
 [go-xkey issue 40](https://github.com/automate-the-things/go-xkey/issues/40).
 
 The fixture is `app/src/test/resources/enterprise-policy/golden-policy.json`:
-a payload that sets every phone and shared field, plus desktop-only and unknown
+a payload that sets every phone and shared field except `vault_factor_rule`,
+`phone_vault_factor_roots` and `allowed_pcr_banks`, plus desktop-only and unknown
 fields. It is a payload alone, without header and signature. It is laid out as
 RFC 8785 canonical JSON, which the signature does not need. Its SHA-256 is in
 `golden-policy.json.sha256` next to it. The desktop repository is to hold the
@@ -309,9 +398,11 @@ repositories with the new hash.
 - In the app only the user's "TCP Pairing (ADB)" switch writes it, under
   Developer Options in Settings
   (`app/src/main/kotlin/com/automatethethings/xkey/ui/SettingsActivity.kt`).
-  Device tests under `app/src/androidTest` write it too, for example
-  `TcpHsmSettingEnabler` and `EnableTcpPairingHelper`. There is no debug source
-  set, first-run code or build config field that turns it on.
+  Device tests under `app/src/androidTest` write it too, in settings of their own
+  run. The setup helpers `TcpHsmSettingEnabler`, `NativeUsbSettingEnabler` and
+  `EnableTcpPairingHelper` write the app's own when they are started with the
+  instrumentation argument `settings app`. There is no debug source set,
+  first-run code or build config field that turns it on.
 - A backup or device transfer cannot restore it as true, since backup is off
   (above).
 - The service applies the setting, together with USB debugging, on start and
@@ -372,14 +463,14 @@ procedure and the results table for U2 are in
 
 | Component | Role |
 |---|---|
-| `PolicyEnvelopeVerifier` | Checks the form, the trusted key, `alg`, `kid`, the ES256 signature over the bytes as delivered, the payload, the serial, `not_before` and `expires`, in this order |
+| `PolicyEnvelopeVerifier` | Checks the form, the trusted key, `alg`, whether the key is retired, `kid`, the ES256 signature over the bytes as delivered, the payload, whether the next key is retired, the serial, `not_before` and `expires`, in this order |
 | `EnterprisePolicyStore` | Holds the pin, serial and applied policy under a Keystore key; exposes the effective policy as a flow (`None`, `Unreadable` or `Applied`) |
 | `PolicyIntake` | The one path from every carrier to the store; refuses what is not a policy file |
 | `ManagedConfigPolicySource`, `ManagedConfigWatcher` | The managed configuration carrier |
 | `PolicyImportActivity`, `EnterprisePolicySection.kt` | The user import carrier: preview and confirmation, and the Settings card |
 | `DesktopPushPolicySource` | The desktop push carrier; implements `PolicySource` and records the pushing desktop in the audit entry |
 | Settings enforcement | Each settings repository reads the effective policy and refuses writes to a locked field |
-| `EnterprisePolicyGate` | The locks on key creation, sharing, export, store sync and desktop backup, and the answer whether a read of the phone's own vault without a prompt is allowed (`allowsUnpromptedRead`), which nothing asks yet |
+| `EnterprisePolicyGate` | The locks on key creation, sharing, export, store sync and desktop backup, and two answers nothing asks for yet: whether a read of the phone's own vault without a prompt is allowed (`allowsUnpromptedRead`), and which factors may open a desktop's vault (`vaultFactorRule`) |
 | `BootStateGate` | The trusted verified-boot keys |
 | Audit events | Apply, refuse, rotate and pin replacement events |
 

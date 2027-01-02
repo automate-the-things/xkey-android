@@ -24,7 +24,19 @@ import io.mockk.every
 import io.mockk.mockk
 import com.automatethethings.xkey.testing.releaseMocks
 import java.io.File
+import java.io.IOException
+import java.math.BigInteger
+import java.nio.file.Files
+import java.nio.file.Paths
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.SecureRandom
 import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
+import java.security.spec.ECGenParameterSpec
+import java.time.Instant
+import java.time.temporal.ChronoUnit
+import java.util.Date
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -35,6 +47,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.ResponseBody.Companion.toResponseBody
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.KeyUsage
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509v1CertificateBuilder
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.After
@@ -43,10 +63,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+
+private const val ANCHOR_NAME = "CN=Anchor under test"
+private const val ROOT_NAME = "CN=StrongBox Test Root"
+private const val INTERMEDIATE_NAME = "CN=Intermediate under test"
 
 /**
  * Unit tests for [TrustStoreRepository].
@@ -599,6 +624,251 @@ class TrustStoreRepositoryTest {
 
         assertTrue("expected Valid but was $result", result is VerificationResult.Valid)
         assertEquals("tee-backed", (result as VerificationResult.Valid).trustLevel)
+    }
+
+    // -------------------------------------------------------------------------
+    // Chain verification — which stored certificates anchor
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `a stored CA that may sign certificates anchors its leaf`() = runTest {
+        assertValid(verifyLeafUnder(issued(ANCHOR_NAME, anchorKeys)))
+    }
+
+    @Test
+    fun `a stored CA without a KeyUsage extension anchors its leaf`() = runTest {
+        assertValid(verifyLeafUnder(issued(ANCHOR_NAME, anchorKeys, keyUsage = null)))
+    }
+
+    @Test
+    fun `a stored certificate that is not a CA does not anchor`() = runTest {
+        val result = verifyLeafUnder(issued(ANCHOR_NAME, anchorKeys, ca = false))
+
+        assertEquals(VerificationResult.NoTrustAnchors, result)
+    }
+
+    /** A version 1 certificate has no extensions, so it cannot say that it is a CA. */
+    @Test
+    fun `a stored self-signed version 1 certificate does not anchor`() = runTest {
+        val now = Instant.now()
+        val builder = JcaX509v1CertificateBuilder(
+            X500Name(ANCHOR_NAME),
+            BigInteger.ONE,
+            Date.from(now.minus(1, ChronoUnit.DAYS)),
+            Date.from(now.plus(30, ChronoUnit.DAYS)),
+            X500Name(ANCHOR_NAME),
+            anchorKeys.public
+        )
+        val signer = JcaContentSignerBuilder("SHA256withECDSA").build(anchorKeys.private)
+        val stored = JcaX509CertificateConverter().getCertificate(builder.build(signer))
+        assertEquals("the version", 1, stored.version)
+
+        assertEquals(VerificationResult.NoTrustAnchors, verifyLeafUnder(stored))
+    }
+
+    @Test
+    fun `a stored CA whose KeyUsage lacks keyCertSign does not anchor`() = runTest {
+        val usage = KeyUsage.digitalSignature or KeyUsage.cRLSign
+        val result = verifyLeafUnder(issued(ANCHOR_NAME, anchorKeys, keyUsage = usage))
+
+        assertEquals(VerificationResult.NoTrustAnchors, result)
+    }
+
+    @Test
+    fun `an expired stored CA does not anchor`() = runTest {
+        val result = verifyLeafUnder(
+            issued(ANCHOR_NAME, anchorKeys, startDays = -30, endDays = -1)
+        )
+
+        assertEquals(VerificationResult.NoTrustAnchors, result)
+    }
+
+    @Test
+    fun `a stored CA that is not yet valid does not anchor`() = runTest {
+        val result = verifyLeafUnder(
+            issued(ANCHOR_NAME, anchorKeys, startDays = 1, endDays = 30)
+        )
+
+        assertEquals(VerificationResult.NoTrustAnchors, result)
+    }
+
+    @Test
+    fun `an expired stored CA beside a valid one with its name and key leaves the valid one anchoring`() =
+        runTest {
+            val expired = issued(ANCHOR_NAME, anchorKeys, startDays = -30, endDays = -1)
+            repository.importInternalCACertificate(expired, "expired")
+
+            assertValid(verifyLeafUnder(issued(ANCHOR_NAME, anchorKeys)))
+            assertEquals(2, repository.getAllCertificates().size)
+        }
+
+    @Test
+    fun `a successful check leaves no file of the store open`() = runTest {
+        assumeOpenFilesAreListed()
+        assertValid(verifyLeafUnder(issued(ANCHOR_NAME, anchorKeys)))
+
+        assertEquals(emptyList<String>(), openStoreFiles())
+    }
+
+    @Test
+    fun `a check that meets a stored file that does not parse leaves no file of the store open`() = runTest {
+        assumeOpenFilesAreListed()
+        repository.importInternalCACertificate(issued(ANCHOR_NAME, anchorKeys), "issuer")
+        val certFile = checkNotNull(storeDir.listFiles()).single { it.name != "metadata.json" }
+        certFile.writeText("not a certificate")
+
+        val result = repository.verifyIDevIDChain(listOf(leafUnder(ANCHOR_NAME, anchorKeys).encoded))
+
+        assertEquals(VerificationResult.NoTrustAnchors, result)
+        assertEquals(emptyList<String>(), openStoreFiles())
+    }
+
+    /**
+     * Skips the test on a host that is not Linux and has no /proc/self/fd; Linux never skips.
+     * A test that reads [openStoreFiles] calls this first, before it does anything else.
+     */
+    private fun assumeOpenFilesAreListed() = assumeTrue(
+        "this host does not list its open files",
+        System.getProperty("os.name") == "Linux" || File("/proc/self/fd").isDirectory
+    )
+
+    /** The files of the store this process holds open; an entry that closes meanwhile is left out. */
+    private fun openStoreFiles(): List<String> {
+        return checkNotNull(File("/proc/self/fd").list())
+            .mapNotNull { fd ->
+                try {
+                    Files.readSymbolicLink(Paths.get("/proc/self/fd", fd)).toString()
+                } catch (e: IOException) {
+                    null
+                }
+            }
+            .filter { it.startsWith(storeDir.canonicalPath + File.separator) }
+    }
+
+    @Test
+    fun `a chain below a trusted intermediate is accepted with the intermediate sent last or not sent`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+        val leaf = leafUnder(INTERMEDIATE_NAME, intermediateKeys)
+
+        assertEquals(VerificationResult.Valid("external-ca"), verify(leaf))
+        // The trust level comes from the whole sent chain, which names the root here.
+        assertEquals(VerificationResult.Valid("hardware-backed"), verify(leaf, intermediate))
+    }
+
+    @Test
+    fun `another certificate with the name of the trusted intermediate sent last is refused`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+        val otherKeys = newKeys()
+        val other = issued(INTERMEDIATE_NAME, otherKeys, ROOT_NAME, rootKeys)
+
+        assertInvalid(verify(leafUnder(INTERMEDIATE_NAME, otherKeys), other))
+    }
+
+    @Test
+    fun `a leaf another key signed is refused with the trusted intermediate sent last`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+
+        assertInvalid(verify(leafUnder(INTERMEDIATE_NAME, newKeys()), intermediate))
+    }
+
+    @Test
+    fun `a chain longer than the path length of the trusted root sent last is refused`() = runTest {
+        val root = issued(ROOT_NAME, rootKeys, pathLength = 0)
+        repository.importInternalCACertificate(root, "root")
+
+        assertInvalid(verify(leafUnder(INTERMEDIATE_NAME, intermediateKeys), intermediate, root))
+    }
+
+    @Test
+    fun `a chain that is only the trusted intermediate is refused`() = runTest {
+        repository.importInternalCACertificate(intermediate, "intermediate")
+
+        assertInvalid(verify(intermediate))
+    }
+
+    @Test
+    fun `a whole chain under its trusted root is accepted with and without the intermediate in the store`() =
+        runTest {
+            val root = issued(ROOT_NAME, rootKeys, pathLength = 1)
+            val leaf = leafUnder(INTERMEDIATE_NAME, intermediateKeys)
+            repository.importInternalCACertificate(root, "root")
+
+            assertValid(verify(leaf, intermediate, root))
+            assertValid(verify(leaf, intermediate))
+
+            repository.importInternalCACertificate(intermediate, "intermediate")
+
+            assertValid(verify(leaf, intermediate, root))
+            assertValid(verify(leaf, intermediate))
+        }
+
+    private val anchorKeys: KeyPair by lazy { newKeys() }
+    private val rootKeys: KeyPair by lazy { newKeys() }
+    private val intermediateKeys: KeyPair by lazy { newKeys() }
+    private val intermediate: X509Certificate by lazy {
+        issued(INTERMEDIATE_NAME, intermediateKeys, ROOT_NAME, rootKeys)
+    }
+
+    private suspend fun verify(vararg chain: X509Certificate): VerificationResult =
+        repository.verifyIDevIDChain(chain.map { it.encoded })
+
+    private fun assertInvalid(result: VerificationResult) {
+        assertTrue("expected Invalid but was $result", result is VerificationResult.Invalid)
+    }
+
+    /**
+     * Stores [issuer] and verifies a valid leaf signed with [anchorKeys], sent
+     * alone, so that only the store looks at the issuer itself.
+     */
+    private suspend fun verifyLeafUnder(issuer: X509Certificate): VerificationResult {
+        repository.importInternalCACertificate(issuer, "issuer")
+        return repository.verifyIDevIDChain(listOf(leafUnder(ANCHOR_NAME, anchorKeys).encoded))
+    }
+
+    private fun assertValid(result: VerificationResult) {
+        assertTrue("expected Valid but was $result", result is VerificationResult.Valid)
+    }
+
+    private fun newKeys(): KeyPair = KeyPairGenerator.getInstance("EC")
+        .apply { initialize(ECGenParameterSpec("secp256r1")) }
+        .generateKeyPair()
+
+    private fun leafUnder(issuerName: String, issuerKeys: KeyPair): X509Certificate = issued(
+        "CN=Leaf under test",
+        newKeys(),
+        issuerName,
+        issuerKeys,
+        ca = false,
+        keyUsage = KeyUsage.digitalSignature
+    )
+
+    /** A certificate valid from [startDays] to [endDays] from now; self-issued unless an issuer is named. */
+    private fun issued(
+        subject: String,
+        keys: KeyPair,
+        issuerName: String = subject,
+        issuerKeys: KeyPair = keys,
+        ca: Boolean = true,
+        keyUsage: Int? = KeyUsage.keyCertSign or KeyUsage.cRLSign,
+        startDays: Long = -1,
+        endDays: Long = 30,
+        pathLength: Int? = null
+    ): X509Certificate {
+        val now = Instant.now()
+        val constraints = if (pathLength != null) BasicConstraints(pathLength) else BasicConstraints(ca)
+        val builder = JcaX509v3CertificateBuilder(
+            X500Name(issuerName),
+            BigInteger(64, SecureRandom()).add(BigInteger.ONE),
+            Date.from(now.plus(startDays, ChronoUnit.DAYS)),
+            Date.from(now.plus(endDays, ChronoUnit.DAYS)),
+            X500Name(subject),
+            keys.public
+        ).addExtension(Extension.basicConstraints, true, constraints)
+        if (keyUsage != null) {
+            builder.addExtension(Extension.keyUsage, true, KeyUsage(keyUsage))
+        }
+        val signer = JcaContentSignerBuilder("SHA256withECDSA").build(issuerKeys.private)
+        return JcaX509CertificateConverter().getCertificate(builder.build(signer))
     }
 
     // -------------------------------------------------------------------------

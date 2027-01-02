@@ -54,11 +54,10 @@ class AppSealKeyringTest {
      * [AppSeal.sealOnReboot] that the default reads: another class in the same
      * test JVM can leave that on, and then no resume copy is written.
      */
-    private fun keyring(sdkInt: Int = 34) =
+    private fun keyring() =
         AppSealKeyring(
             dir,
             bootCount = { boots },
-            sdkInt = sdkInt,
             screenLockSet = { lockSet },
             sealOnReboot = { false }
         )
@@ -307,15 +306,6 @@ class AppSealKeyringTest {
         assertEquals(KeyProperties.AUTH_DEVICE_CREDENTIAL, spec.userAuthenticationType)
         assertEquals(0, spec.userAuthenticationValidityDurationSeconds)
         assertEquals(KeyProperties.PURPOSE_DECRYPT, spec.purposes and KeyProperties.PURPOSE_DECRYPT)
-    }
-
-    @Test
-    fun `below API 30 the credential key asks for a fresh unlock`() {
-        keyring(sdkInt = 29).create()
-
-        val spec = FakeAndroidKeyStore.specs.getValue(KeystoreAeadCipher.APP_SEAL_CREDENTIAL_ALIAS)
-        assertTrue(spec.isUserAuthenticationRequired)
-        assertEquals(AppSealKeyring.LEGACY_UNLOCK_WINDOW_SECONDS, spec.userAuthenticationValidityDurationSeconds)
     }
 
     @Test

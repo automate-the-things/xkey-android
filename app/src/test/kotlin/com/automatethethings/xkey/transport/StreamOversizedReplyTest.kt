@@ -87,7 +87,7 @@ class StreamOversizedReplyTest {
         assertFalse(refused.has("result"))
         val error = refused.getJSONObject("error")
         assertEquals(ErrorCodes.INTERNAL_ERROR, error.getInt("code"))
-        assertTrue(error.getString("message"), error.getString("message").contains("does not fit one frame"))
+        assertEquals("Response does not fit one frame", error.getString("message"))
 
         // The same connection, and the next nonce on both sides, still work.
         val next = desktop.sized(id = 5, generation = 41, size = 200)
@@ -119,10 +119,7 @@ class StreamOversizedReplyTest {
         assertEquals(7, reply.getInt("id"))
         assertEquals(43, reply.getInt("generation"))
         assertEquals(ErrorCodes.INTERNAL_ERROR, reply.getJSONObject("error").getInt("code"))
-        assertTrue(
-            reply.getJSONObject("error").getString("message"),
-            reply.getJSONObject("error").getString("message").contains("${LARGEST_PLAINTEXT + 1} bytes")
-        )
+        assertEquals("Response does not fit one frame", reply.getJSONObject("error").getString("message"))
 
         val next = desktop.sized(id = 8, generation = 44, size = 200)
         assertEquals(8, next.getInt("id"))

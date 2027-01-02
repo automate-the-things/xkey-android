@@ -78,8 +78,8 @@ is paused, or notifications are off.
 On Android 15 and later the `dataSync` services of an app may run for 6 hours
 in 24 hours together. At the limit the system calls `onTimeout`, and the app
 crashes if the service does not stop within a few seconds. The system can also
-refuse a start (`ForegroundServiceStartNotAllowedException`, API 31 and
-later): when the limit is used up, or when `START_STICKY` restarts the service
+refuse a start (`ForegroundServiceStartNotAllowedException`):
+when the limit is used up, or when `START_STICKY` restarts the service
 in the background.
 
 In each case signing is paused:
@@ -110,6 +110,8 @@ and records a pause from there first.
    made while it was off stays unsigned, and so does what was missed before.
 2. It skips an item that already has a signature: embedded, in a sidecar, or
    in the private store. Signature data with an empty list is no signature.
+   An item whose signature data cannot be read is not skipped here; step 3
+   leaves it unsigned and records the failure.
 3. Every other item takes the same path as a change event, four at a time.
    The catch-up waits for the results.
 
@@ -161,6 +163,7 @@ sequenceDiagram
     Svc->>AH: contentHashUri(contentResolver, uri, mimeType)
     Note over AH: JPEG: canonical hash, refused above 32 MiB<br/>Other: whole-file hash, streamed
     AH-->>Svc: Content hash (hex)
+    Svc->>XMP: Look for signature data: stop if it has this hash or cannot be read
     Note over Svc,KM: Inside KeyPolicyStore.withUsableKey
     Svc->>KM: publicKeyDERAt(generalKeyAlias(keyId), permit)
     Svc->>KM: signApproved(alias, publicKeyDer, hashBytes, JCA algorithm)
@@ -177,15 +180,18 @@ The service returns without signing, and without an audit entry, when:
 - no signing key is set, or the key's row is gone;
 - the item was deleted, or has no row yet;
 - the item has no file path and its MIME type is not JPEG;
-- the content cannot be read yet (a pending capture).
+- the content cannot be read yet (a pending capture);
+- the content already has a signature, in the file, in its sidecar or in the
+  private store. Signing would replace it, co-signatures included.
 
 The URI is released, so a later change event for it tries again. Without a
 key, a row, a path or readable content the capture is also
 [unfinished](#unfinished-captures).
 
-A JPEG over 32 MiB is refused. Any failure after hashing (a deleted key,
-signing, or storing the signature) is final for that capture too. In both
-cases the service logs a failed `media_auto_sign` key use in the audit log and
+A JPEG over 32 MiB is refused. Any failure after hashing (signature data that is
+there but cannot be read, a deleted key, signing, or storing the signature) is
+final for that capture too. Unreadable signature data is left as it is. In all
+these cases the service logs a failed `media_auto_sign` key use in the audit log and
 does not try the URI again.
 
 The key signs with no prompt. `signApproved` checks that the public key under
@@ -212,7 +218,7 @@ is the whole-file hash, which the sidecar leaves untouched.
 
 Without a file path, a JPEG is written through the `ContentResolver`.
 
-The app declares no permission to write shared storage, and on API 30+ it may
+The app declares no permission to write shared storage, and it may
 not write to another app's media. When the write is refused with an
 `IOException` or a `SecurityException`, `persistSignature` keeps the signature
 in app-private storage (`noBackupFilesDir/media-signatures/<content hash>.json`).

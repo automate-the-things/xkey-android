@@ -105,24 +105,30 @@ class DirectException(
 )
 
 /**
- * Exception thrown when all bootstrap methods fail.
+ * Exception thrown when all bootstrap methods fail, or a failed lookup ends the
+ * download before all were tried.
  *
  * The auto-bootstrap mechanism tries multiple methods in priority order.
  * When all configured methods fail, this exception is thrown containing
  * the individual errors from each attempt.
  *
  * @param attempts List of method-specific errors from each failed attempt.
+ * @param lookupEndedDownload Whether a failed DNS lookup, that of the last
+ *   attempt, ended the download before every method was tried.
  */
 class BootstrapFailedException(
-    val attempts: List<MethodAttemptError>
-) : BootstrapException(buildAggregateMessage(attempts)) {
+    val attempts: List<MethodAttemptError>,
+    val lookupEndedDownload: Boolean = false
+) : BootstrapException(buildAggregateMessage(attempts, lookupEndedDownload)) {
     companion object {
-        private fun buildAggregateMessage(attempts: List<MethodAttemptError>): String {
+        private fun buildAggregateMessage(attempts: List<MethodAttemptError>, lookupEndedDownload: Boolean): String {
             if (attempts.isEmpty()) {
                 return "Bootstrap failed: no methods configured"
             }
             val details = attempts.joinToString(", ") { "${it.method}: ${it.error.message}" }
-            return "Bootstrap failed: all methods failed [$details]"
+            val outcome =
+                if (lookupEndedDownload) "a DNS lookup failed and the download stopped" else "all methods failed"
+            return "Bootstrap failed: $outcome [$details]"
         }
     }
 }

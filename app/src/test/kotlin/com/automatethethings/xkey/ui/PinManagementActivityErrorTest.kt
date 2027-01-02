@@ -22,6 +22,7 @@ import android.view.ViewGroup
 import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import com.automatethethings.xkey.R
+import com.automatethethings.xkey.pin.ApprovedDerivationException
 import com.automatethethings.xkey.pin.Argon2MemoryException
 import com.automatethethings.xkey.pin.PinManager
 import com.automatethethings.xkey.testing.releaseMocks
@@ -41,7 +42,8 @@ import org.robolectric.shadows.ShadowDialog
 /**
  * A heap that cannot hold the Argon2id matrix fails a PIN set, change or
  * reset with [Argon2MemoryException]. The PIN screen reports it as a failed
- * operation and stays open instead of crashing the app.
+ * operation and stays open instead of crashing the app. The same holds for
+ * the PBKDF2 of the platform, which fails with [ApprovedDerivationException].
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36], application = Application::class)
@@ -65,15 +67,39 @@ class PinManagementActivityErrorTest {
     @Test
     fun `reset lockout reports a heap failure`() = assertHeapFailureReported("showResetLockoutDialog")
 
-    private fun assertHeapFailureReported(opener: String) {
+    @Test
+    fun `set SO PIN reports a failure of the platform's PBKDF2`() = assertPbkdf2FailureReported("showSetSoPinDialog")
+
+    @Test
+    fun `set user PIN reports a failure of the platform's PBKDF2`() = assertPbkdf2FailureReported("showSetUserPinDialog")
+
+    @Test
+    fun `change SO PIN reports a failure of the platform's PBKDF2`() =
+        assertPbkdf2FailureReported("showChangeSoPinDialog")
+
+    @Test
+    fun `change user PIN reports a failure of the platform's PBKDF2`() =
+        assertPbkdf2FailureReported("showChangeUserPinDialog")
+
+    @Test
+    fun `reset lockout reports a failure of the platform's PBKDF2`() =
+        assertPbkdf2FailureReported("showResetLockoutDialog")
+
+    private fun assertHeapFailureReported(opener: String) = assertFailureReported(
+        opener, Argon2MemoryException("Argon2id PIN hash: test heap", OutOfMemoryError("test heap"))
+    )
+
+    private fun assertPbkdf2FailureReported(opener: String) =
+        assertFailureReported(opener, ApprovedDerivationException("PBKDF2 PIN hash: example"))
+
+    private fun assertFailureReported(opener: String, failure: Exception) {
         val activity = Robolectric.buildActivity(PinManagementActivity::class.java).create().get()
-        val heap = Argon2MemoryException("Argon2id PIN hash: test heap", OutOfMemoryError("test heap"))
         val pinManager = mockk<PinManager>()
-        coEvery { pinManager.setSOPIN(any(), any()) } throws heap
-        coEvery { pinManager.setUserPIN(any(), any()) } throws heap
-        coEvery { pinManager.changeSOPIN(any(), any()) } throws heap
-        coEvery { pinManager.changeUserPIN(any(), any()) } throws heap
-        coEvery { pinManager.resetLockout(any()) } throws heap
+        coEvery { pinManager.setSOPIN(any(), any()) } throws failure
+        coEvery { pinManager.setUserPIN(any(), any()) } throws failure
+        coEvery { pinManager.changeSOPIN(any(), any()) } throws failure
+        coEvery { pinManager.changeUserPIN(any(), any()) } throws failure
+        coEvery { pinManager.resetLockout(any()) } throws failure
         PinManagementActivity::class.java.getDeclaredField("pinManager")
             .apply { isAccessible = true }
             .set(activity, pinManager)

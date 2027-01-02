@@ -27,6 +27,7 @@ import com.automatethethings.xkey.password.PasswordDao
 import com.automatethethings.xkey.password.PasswordEntity
 import com.automatethethings.xkey.password.PasswordRepository
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.automatethethings.xkey.testing.ScreenWork
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import io.mockk.every
 import io.mockk.mockk
@@ -117,6 +118,7 @@ class PasswordAuditWriteFailureTest : WriteFailureTestBase() {
         await("the failure is shown") { toast() == text(R.string.password_not_saved) }
 
         assertTrue("the dialog stays open", latestDialog().isShowing)
+        assertTrue("Save can be pressed again", saveButton().isEnabled)
         assertEquals("every field is as typed", typed, fields().map { it.text.toString() })
         assertEquals(listOf(ROW), storedNames())
         assertLoggedByClassName(controller)
@@ -126,6 +128,27 @@ class PasswordAuditWriteFailureTest : WriteFailureTestBase() {
         await("the dialog closes") { !latestDialog().isShowing }
         assertEquals(listOf("added", ROW), storedNames())
     }
+
+    @Test
+    fun `a second press of Save before the first write ends stores one password`() {
+        val controller = openPasswords()
+        typeAnEntry(controller)
+        insertMayEnd = CompletableDeferred()
+
+        confirm()
+        await("the write starts") { callsOf("insert") > 0 }
+        val enabledDuringWrite = saveButton().isEnabled
+        confirm()
+        insertMayEnd.complete(Unit)
+        await("the dialog closes") { !latestDialog().isShowing }
+        ScreenWork.awaitEnd(controller.get())
+
+        assertEquals(listOf("added", ROW), storedNames())
+        assertEquals("one write", 1, callsOf("insert"))
+        assertFalse("Save is off while the write runs", enabledDuringWrite)
+    }
+
+    private fun saveButton() = latestDialog().getButton(DialogInterface.BUTTON_POSITIVE)
 
     @Test
     fun `a password that is not deleted is still stored and the screen says so`() {

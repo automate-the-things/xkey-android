@@ -1,4 +1,13 @@
-# codeql-template: v1.4 — CodeQL on main, in the merge queue and weekly, never on a pull request.
+# codeql-template: v1.7 — CodeQL on main, in the merge queue and weekly, never on a pull request.
+# v1.7 (2027-01-01): the c-cpp job fails when its database does not hold every
+# C file of the app, or when a file was not compiled for every ABI
+# (scripts/codeql-sources.sh, after Analyze). The other languages are unchanged.
+# v1.6 (2027-01-01): github/codeql-action v3.38.3 -> v3.39.7.
+# v1.5 (2026-12-31): c-cpp joins the matrix with a manual build of the app's
+# native code. Both manual builds take the Android SDK, the NDK and CMake from
+# the published toolchain image, or from archives checked against
+# scripts/tool-pins.sh when it is not published yet (scripts/ci-android-sdk.sh);
+# the analyze job reads packages for the pull.
 # v1.4: a push to main that changes documentation only starts no run; the
 # merge queue and the weekly run are unchanged. The failure issue job does not
 # run when analyze was skipped.
@@ -76,46 +85,69 @@ jobs:
             build-mode: none
           - language: java-kotlin
             build-mode: manual
+          # v1.5: the app's native code (app/src/main/cpp).
+          - language: c-cpp
+            build-mode: manual
     runs-on: ubuntu-latest
     timeout-minutes: 60       # CUSTOMIZE: ceil(1.5 x this job's 72-hour p95)
     permissions:
       contents: read
       security-events: write  # upload the results to code scanning
       actions: read
+      packages: read          # v1.5: pull the published toolchain image from ghcr.io
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@9f759ee644a3e7c15c1390abf49868036c00067b # v3.38.3
+        uses: github/codeql-action/init@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
 
-      # v1.3: the manual build for java-kotlin. The JDK and sdkmanager come
-      # from the runner image (no setup action); the SDK packages are the
-      # pins in scripts/tool-pins.sh (ANDROID_PLATFORM, ANDROID_BUILD_TOOLS).
+      # CUSTOMIZE (per repository): the manual builds, down to Analyze.
+      # v1.3: the JDK comes from the runner image (no setup action). v1.5: the
+      # SDK, NDK and CMake come from the published toolchain image and are
+      # checked against the pins in scripts/tool-pins.sh.
       - name: Use the runner's JDK 17
         if: matrix.build-mode == 'manual'
         run: |
           echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
           echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
 
-      - name: Install the Android SDK packages
+      - name: Take the Android SDK from the toolchain image
         if: matrix.build-mode == 'manual'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}   # v1.5: packages: read
+          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
         run: |
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          printf 'y\n%.0s' $(seq 1 30) | "$sdkmanager" --licenses > /dev/null
-          "$sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
+          sdk=$(scripts/ci-android-sdk.sh "$RUNNER_TEMP/android-sdk")
+          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
 
       # CodeQL must see every compiler call, so nothing comes from a cache.
       - name: Build (Kotlin and Java)
-        if: matrix.build-mode == 'manual'
+        if: matrix.language == 'java-kotlin'
         run: ./gradlew --no-daemon --no-build-cache --no-configuration-cache --rerun-tasks :app:compileDebugKotlin :app:compileDebugJavaWithJavac
 
+      # v1.5: every C file for every ABI, and no Kotlin or Java.
+      - name: Build (C)
+        if: matrix.language == 'c-cpp'
+        run: ./gradlew --no-daemon --no-build-cache --no-configuration-cache --rerun-tasks :app:externalNativeBuildDebug
+
       - name: Analyze
-        uses: github/codeql-action/analyze@9f759ee644a3e7c15c1390abf49868036c00067b # v3.38.3
+        id: analyze   # v1.7: its db-locations names the database
+        uses: github/codeql-action/analyze@107d1bed955603d0450c957e04541fd3660ec063 # v3.39.7
         with:
           category: /language:${{ matrix.language }}
+
+      # CUSTOMIZE (per repository), v1.7: a build that succeeds does not show
+      # that CodeQL saw each compiler call. env is evaluated even when the step
+      # is skipped, hence the '{}' for an Analyze that left no output.
+      - name: Check that the database holds every C file
+        if: matrix.language == 'c-cpp'
+        env:
+          DATABASE: ${{ fromJSON(steps.analyze.outputs.db-locations || '{}').cpp }}
+        run: scripts/codeql-sources.sh "$DATABASE" app/build/cxx
 
   # v1.1 (ci-template v1.81): the workflow's ONE failure issue, opened or
   # updated by a failed weekly run and closed by a green one; never on a

@@ -79,6 +79,12 @@ class BootstrapResultTest {
     }
 
     @Test
+    fun equalsRejectsADifferentNumberOfMalformedCertificates() {
+        val malformed = CABundleResult(pem, result().certificates, BootstrapMethod.DIRECT, result().fetchedAt, malformed = 1)
+        assertNotEquals(result(), malformed)
+    }
+
+    @Test
     fun equalsRejectsAnUnrelatedType() {
         val other: Any = "not a bundle"
         assertFalse(result().equals(other))

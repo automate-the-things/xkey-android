@@ -40,7 +40,7 @@ gets its own regression test without hardware. The plan is
 ### Phone
 
 - **Hardware and Android version:** USB accessory support
-  (`android.hardware.usb.accessory`), Bluetooth LE, and Android 9 (API 28) or
+  (`android.hardware.usb.accessory`), Bluetooth LE, and Android 12 (API 31) or
   later.
 - **App build:** the debug APK (`com.automatethethings.xkey.debug`) and its
   androidTest APK, from the app commit under test. `make e2e-device-usb` builds
@@ -106,11 +106,12 @@ record any difference in the results.
    make e2e-device-usb
    ```
    It needs no desktop checkout (`make e2e-setup-usb` does the same after
-   checking a go-xkey checkout at `GOXKMS`). It builds and installs both APKs
-   and runs `NativeUsbSettingEnabler`, which turns on Native USB Mode through
-   `UsbHsmSettingsRepository.setNativeUsbEnabled` (an audited write) and, for
-   the run, sets the user verification policy to `DISABLED` and the attestation
-   biometric policy to `NEVER`. It forwards no port.
+   checking a go-xkey checkout at `GOXKEY_DIR`). It builds and installs both APKs
+   and runs `NativeUsbSettingEnabler` with the instrumentation argument
+   `settings app`, so that it changes the app's own settings. It turns on
+   Native USB Mode through `UsbHsmSettingsRepository.setNativeUsbEnabled` (an
+   audited write) and, for the run, sets the user verification policy to
+   `DISABLED` and the attestation biometric policy to `NEVER`. It forwards no port.
 4. Open the app, tap **Start xKey** if the service is not running, and grant the
    Bluetooth permissions it asks for.
 5. Check that Settings shows **Native USB Mode** on.

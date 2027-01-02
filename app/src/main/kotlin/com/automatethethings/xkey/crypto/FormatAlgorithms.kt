@@ -56,6 +56,8 @@ enum class FormatAlgorithm(
     ECDSA_SHA384("ECDSA-SHA384", CLASSICAL, setOf(SIGNATURE, CERTIFICATE)),
     ECDSA_SHA512("ECDSA-SHA512", CLASSICAL, setOf(SIGNATURE, CERTIFICATE)),
     RSA_SHA256("SHA256-RSA", CLASSICAL, setOf(SIGNATURE)),
+    RSA_SHA384("SHA384-RSA", CLASSICAL, setOf(SIGNATURE)),
+    RSA_SHA512("SHA512-RSA", CLASSICAL, setOf(SIGNATURE)),
     HPKE_P256_ML_KEM_768("DHKEM-P-256+ML-KEM-768/HKDF-SHA-256/AES-256-GCM", HYBRID, setOf(FILE)),
     HPKE_P256("DHKEM-P-256/HKDF-SHA-256/AES-256-GCM", CLASSICAL, setOf(FILE)),
     SSH_ECDSA_P256("ecdsa-sha2-nistp256-cert-v01@openssh.com", CLASSICAL, setOf(SSH_CERTIFICATE))
@@ -65,7 +67,8 @@ enum class FormatAlgorithm(
 object FormatAlgorithms {
 
     /**
-     * The algorithm [name] names in the format [use].
+     * The algorithm [name] names in the format [use]. A name that is accepted here, or
+     * returned by [default], does not mean that the app can already produce that form.
      *
      * @throws UnsupportedAlgorithmException when [name] is not exactly a name of the
      *   contract, or is one that is not valid for [use].
@@ -87,6 +90,8 @@ object FormatAlgorithms {
         "ES384" -> FormatAlgorithm.ECDSA_SHA384
         "ES512" -> FormatAlgorithm.ECDSA_SHA512
         "RS256" -> FormatAlgorithm.RSA_SHA256
+        "RS384" -> FormatAlgorithm.RSA_SHA384
+        "RS512" -> FormatAlgorithm.RSA_SHA512
         else -> null
     }
 
@@ -99,5 +104,19 @@ object FormatAlgorithms {
         "1.2.840.10045.4.3.3" -> FormatAlgorithm.ECDSA_SHA384
         "1.2.840.10045.4.3.4" -> FormatAlgorithm.ECDSA_SHA512
         else -> null
+    }
+
+    /**
+     * The class of a certificate signed with the signature algorithm [oid], or null when
+     * the app does not know it. RSA with SHA-2 has a class here and no [FormatAlgorithm]:
+     * an imported certificate can be signed with it, but no format of the app names it
+     * for certificates.
+     */
+    fun certificateClass(oid: String): AlgorithmClass? = when (oid) {
+        "1.2.840.113549.1.1.10", // RSASSA-PSS
+        "1.2.840.113549.1.1.11", // RSA with SHA-256
+        "1.2.840.113549.1.1.12", // RSA with SHA-384
+        "1.2.840.113549.1.1.13" -> CLASSICAL // RSA with SHA-512
+        else -> forCertificateOid(oid)?.algorithmClass
     }
 }

@@ -33,6 +33,8 @@ import com.automatethethings.xkey.ui.SettingsFlowSupport.awaitInitialized
 import com.automatethethings.xkey.ui.awaitCondition
 import java.io.File
 import java.security.KeyStore
+import java.time.Clock
+import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -43,7 +45,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * A user import end to end on a device, against the app's real policy store.
+ * A user import end to end on a device, through the app's own screens.
  *
  * A user import never offers a key: with no key pinned it is refused. So the
  * test first pins a throwaway security officer key by applying a serial-1
@@ -52,31 +54,33 @@ import org.junit.runner.RunWith
  * Settings shows the organization and serial 2. Sharing the serial-1
  * envelope again is refused as a lower serial, and serial 2 stays in force.
  *
- * The test touches only the app's own policy record and its Keystore keys,
- * which it deletes before and after.
+ * The store the screens open is this test's own ([RunPolicyStore]), so a policy
+ * the app holds or receives meanwhile is neither read nor changed.
  */
 @RunWith(AndroidJUnit4::class)
 class PolicyImportFlowTest {
 
     private lateinit var context: Context
+    private lateinit var policy: RunPolicyStore
     private val soKey = p256()
 
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
-        clearPolicyStore()
+        policy = RunPolicyStore(context)
+        policy.install()
     }
 
     @After
     fun tearDown() {
-        clearPolicyStore()
+        if (::policy.isInitialized) policy.remove()
     }
 
     @Test
     fun userImport_afterPinnedKey_appliesHigherSerialAndRefusesLowerOne() {
         val serial1 = sign(payload(1), soKey)
         val serial2 = sign(payload(2), soKey)
-        val store = EnterprisePolicyStoreHolder.get(context)
+        val store = policy.store
         val pinned = runBlocking {
             store.applyPolicy(serial1, PolicySourceKind.MANAGED_CONFIGURATION, null, spki(soKey))
         }
@@ -128,16 +132,41 @@ class PolicyImportFlowTest {
 
     private fun appliedSerial(store: EnterprisePolicyStore): Long? =
         (store.effectivePolicy.value as? EffectivePolicy.Applied)?.policy?.policySerial
+}
 
-    /** Deletes the app's policy record, its Keystore keys and the process's store. */
-    private fun clearPolicyStore() {
-        val record = File(context.filesDir, EnterprisePolicyStore.FILE_NAME)
-        record.delete()
-        File(record.path + ".tmp").delete()
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        keyStore.aliases().toList()
-            .filter { it.startsWith(KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX) }
-            .forEach { keyStore.deleteEntry(it) }
+/**
+ * A policy store that belongs to one test: its record is in a directory and its
+ * keys are under an alias prefix that both carry an id of the run. A run that is
+ * killed leaves files and keys the app never opens, so no policy stays in force.
+ */
+internal class RunPolicyStore(context: Context, audit: PolicyAuditSink = PolicyAuditSink.Default) {
+
+    private val id = UUID.randomUUID().toString()
+
+    private val directory = File(context.cacheDir, "policy-test-$id").apply { mkdirs() }
+
+    /**
+     * Key sync lists each Keystore entry it does not know as a key of the user.
+     * It leaves out what starts with the probe prefix, and nothing deletes by
+     * that prefix, so these keys are not listed while a test runs.
+     */
+    private val aliasPrefix = "${KeystoreAeadCipher.PQC_PROBE_ALIAS_PREFIX}policy_test_$id."
+
+    val store = EnterprisePolicyStore(
+        File(directory, EnterprisePolicyStore.FILE_NAME),
+        Clock.systemUTC(),
+        audit,
+        aliasPrefix
+    )
+
+    /** Makes the app's screens and settings that open the store from now on get this one. */
+    fun install() = EnterprisePolicyStoreHolder.installForTest(store)
+
+    /** Hands the app its own store back, and deletes this test's directory and keys. */
+    fun remove() {
         EnterprisePolicyStoreHolder.resetForTest()
+        directory.deleteRecursively()
+        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        keyStore.aliases().toList().filter { it.startsWith(aliasPrefix) }.forEach(keyStore::deleteEntry)
     }
 }

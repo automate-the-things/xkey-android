@@ -4,6 +4,9 @@ import android.app.Application
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.automatethethings.xkey.crypto.AppSealKeyring
+import com.automatethethings.xkey.enterprise.PolicyAuditSink
+import com.automatethethings.xkey.enterprise.PolicySourceKind
+import com.automatethethings.xkey.enterprise.RefusalReason
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.ui.FakeAndroidKeyStore
 import kotlinx.coroutines.CoroutineScope
@@ -106,6 +109,21 @@ class AuditLoggerPolicyTest {
         assertEquals("BAD_FORMAT", second.getString("reason"))
         assertEquals("DESKTOP_PUSH", second.getString("source"))
         assertFalse(second.has("serial"))
+    }
+
+    @Test
+    fun refusedForARetiredKeyWritesTheKeyId() {
+        val source = PolicySourceKind.MANAGED_CONFIGURATION
+        PolicyAuditSink.Default.refused(RefusalReason.RETIRED_KEY, source, 5L, origin = null, keyId = "ab12")
+        PolicyAuditSink.Default.refused(RefusalReason.PIN_MISMATCH, source, null)
+
+        val refused = entries(AuditOperationType.POLICY_REFUSED).map(::detailsOf)
+        assertEquals(2, refused.size)
+        assertEquals("RETIRED_KEY", refused[0].getString("reason"))
+        assertEquals("MANAGED_CONFIGURATION", refused[0].getString("source"))
+        assertEquals(5L, refused[0].getLong("serial"))
+        assertEquals("ab12", refused[0].getString("keyId"))
+        assertFalse(refused[1].has("keyId"))
     }
 
     @Test

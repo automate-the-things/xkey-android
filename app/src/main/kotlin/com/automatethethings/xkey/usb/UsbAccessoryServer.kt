@@ -19,7 +19,9 @@ import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import com.automatethethings.xkey.ble.EnrollmentRequester
 import com.automatethethings.xkey.ble.NoiseSession
+import com.automatethethings.xkey.protocol.AttestationHelper
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.TransportMethods
 import com.automatethethings.xkey.remote.BidirectionalMessageRouter
@@ -79,6 +81,8 @@ import java.util.UUID
  *   [disconnect]: a detach, a session that ended by itself, or a refused
  *   open. The owner can drop this server and build a fresh one on the next
  *   attach.
+ * @param checkDesktop Checks a desktop at an operation that needs it, as
+ *   [StreamPairingSession] describes; null refuses such an operation.
  */
 class UsbAccessoryServer(
     private val requestHandler: RequestHandler,
@@ -88,6 +92,7 @@ class UsbAccessoryServer(
     storeMethods: List<TransportMethods> = emptyList(),
     private val detachWatcher: AccessoryDetachWatcher = BroadcastAccessoryDetachWatcher(),
     private val onClosed: () -> Unit = {},
+    checkDesktop: (suspend (String, EnrollmentRequester) -> AttestationHelper.AttestationResult)? = null,
 ) {
     companion object {
         private const val TAG = "UsbAccessoryServer"
@@ -100,6 +105,8 @@ class UsbAccessoryServer(
         pairedDeviceRepository = pairedDeviceRepository,
         transportLabel = "USB",
         transportMethods = storeMethods,
+        keySource = RequestHandler.KEY_SOURCE_REMOTE_USB,
+        checkDesktop = checkDesktop,
     )
 
     private val _state = MutableStateFlow<UsbAccessoryState>(UsbAccessoryState.Disconnected)

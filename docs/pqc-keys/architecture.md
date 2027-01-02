@@ -1,6 +1,7 @@
 # Post-quantum ML-DSA keys
 
-> **Status: REFERENCE** · Scope: ML-DSA signing keys, software and hardware · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: ML-DSA signing keys, software and hardware · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
 
 xKey makes ML-DSA-44, ML-DSA-65 and ML-DSA-87 (FIPS 204) signing keys. Each
 key has one of two backings:

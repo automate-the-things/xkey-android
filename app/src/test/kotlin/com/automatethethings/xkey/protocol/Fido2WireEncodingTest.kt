@@ -365,13 +365,12 @@ class Fido2WireEncodingTest {
         val assertion = bodyRange(source, "private suspend fun signRpcAssertion(", null)
         val text = source.substring(assertion)
 
-        val digests = occurrences(text, "MessageDigest")
+        assertEquals("the assertion path may digest only through sha256", 0, occurrences(text, "MessageDigest").size)
+        val digests = occurrences(text, "sha256")
         assertEquals("the assertion path may digest only the rpId: $digests", 1, digests.size)
         assertTrue(
             "the assertion path's one digest must be the rpIdHash",
-            text.startsWith("MessageDigest.getInstance(\"SHA-256\")\n", digests.single()) &&
-                text.indexOf(".digest(assertionParams.rpId.toByteArray(", digests.single()) in
-                digests.single()..digests.single() + 120
+            text.startsWith("sha256(assertionParams.rpId.toByteArray(Charsets.UTF_8))\n", digests.single())
         )
         assertTrue("the assertion path calls .sign( directly", occurrences(text, ".sign(").isEmpty())
         assertEquals("the assertion path must sign through signWebAuthn", 1, occurrences(text, ".signWebAuthn(").size)

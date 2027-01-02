@@ -77,6 +77,10 @@ RUN . /tmp/tool-pins.sh; \
 # each installed package is compared file by file with its SHA-256-pinned
 # archive, so the bytes in the image are the pinned ones. sdkmanager installs the
 # build tools 0744 root, so the last chmod lets the non-root user run them (no write bit).
+# The archives of the platform, the build tools and the NDK hold one folder, that
+# of CMake holds the files themselves. After the comparison the NDK loses its
+# profiler, its shader compiler's source and the Python of its debugger: the build
+# uses none of them, and they bring old packages (pip, setuptools) into the image.
 ENV JAVA_HOME=/opt/jbr ANDROID_HOME=/opt/android-sdk
 RUN . /tmp/tool-pins.sh; \
     cd /tmp; \
@@ -84,11 +88,17 @@ RUN . /tmp/tool-pins.sh; \
     unzip -q clt.zip -d /tmp/clt; \
     (yes || true) | /tmp/clt/cmdline-tools/bin/sdkmanager --sdk_root="${ANDROID_HOME}" --licenses > /dev/null; \
     /tmp/clt/cmdline-tools/bin/sdkmanager --sdk_root="${ANDROID_HOME}" \
-      "platforms;${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}" > /dev/null; \
-    check() { fetch "https://dl.google.com/android/repository/$1" pkg.zip "$2"; rm -rf pkg; unzip -q pkg.zip -d pkg; \
-      diff -r -x package.xml -x .installer pkg/* "${ANDROID_HOME}/$3"; rm -rf pkg pkg.zip; }; \
+      "platforms;${ANDROID_PLATFORM}" "build-tools;${ANDROID_BUILD_TOOLS}" \
+      "ndk;${ANDROID_NDK}" "cmake;${ANDROID_CMAKE}" > /dev/null; \
+    unpack() { fetch "https://dl.google.com/android/repository/$1" pkg.zip "$2"; rm -rf pkg; unzip -q pkg.zip -d pkg; rm -f pkg.zip; }; \
+    same() { diff -r -x package.xml -x .installer "$1" "${ANDROID_HOME}/$2"; rm -rf pkg; }; \
+    check() { unpack "$1" "$2"; same pkg/* "$3"; }; \
     check "${ANDROID_PLATFORM_ARCHIVE}" "${ANDROID_PLATFORM_SHA256}" "platforms/${ANDROID_PLATFORM}"; \
     check "${ANDROID_BUILD_TOOLS_ARCHIVE}" "${ANDROID_BUILD_TOOLS_SHA256}" "build-tools/${ANDROID_BUILD_TOOLS}"; \
+    check "${ANDROID_NDK_ARCHIVE}" "${ANDROID_NDK_SHA256}" "ndk/${ANDROID_NDK}"; \
+    unpack "${ANDROID_CMAKE_ARCHIVE}" "${ANDROID_CMAKE_SHA256}"; same pkg "cmake/${ANDROID_CMAKE}"; \
+    ndk="${ANDROID_HOME}/ndk/${ANDROID_NDK:?}"; \
+    rm -r "${ndk}/simpleperf" "${ndk}/sources/third_party/shaderc" "${ndk}/toolchains/llvm/prebuilt/linux-x86_64/python3"; \
     rm -rf /tmp/clt clt.zip "${ANDROID_HOME}/.temp"; \
     chmod -R a+rX "${ANDROID_HOME}"
 
@@ -102,6 +112,7 @@ WORKDIR /src
 # The stub modules make every gate task resolve the real modules' dependencies; directories made as uid 1000 so Gradle can write.
 RUN mkdir -p gradle/wrapper app/src/main/res/values app/src/main/res/layout \
       app/src/main/kotlin/com/automatethethings/xkey/warm app/src/test/kotlin/com/automatethethings/xkey/warm \
+      app/src/main/cpp/argon2 \
       tlsproof/src/main/kotlin tlsproof/src/test/kotlin
 COPY --chown=1000:1000 <<EOF app/src/main/AndroidManifest.xml
 <?xml version="1.0" encoding="utf-8"?>
@@ -147,8 +158,20 @@ COPY --chown=1000:1000 <<EOF tlsproof/src/main/AndroidManifest.xml
     <application android:label="warm" />
 </manifest>
 EOF
+# The native stub: the NDK and CMake build it, and the source check of
+# app/build.gradle.kts compares argon2/ with the list the RUN below writes.
+COPY --chown=1000:1000 <<EOF app/src/main/cpp/argon2/warm.c
+int warm(int a, int b) { return a + b; }
+EOF
+COPY --chown=1000:1000 <<EOF app/src/main/cpp/CMakeLists.txt
+cmake_minimum_required(VERSION 4.4)
+project(warm LANGUAGES C)
+add_library(warm SHARED argon2/warm.c)
+EOF
 RUN cp app/src/main/kotlin/com/automatethethings/xkey/warm/Warm.kt tlsproof/src/main/kotlin/; \
-    cp app/src/test/kotlin/com/automatethethings/xkey/warm/WarmTest.kt tlsproof/src/test/kotlin/
+    cp app/src/test/kotlin/com/automatethethings/xkey/warm/WarmTest.kt tlsproof/src/test/kotlin/; \
+    cd app/src/main/cpp/argon2; \
+    sha256sum warm.c > SHA256SUMS
 # gradle-quiesce: stop the Gradle daemons and wait for every java process before the cache is copied or deleted (TERM 10 s, KILL 20 s, fail 30 s).
 COPY --chmod=0755 <<'EOF' /usr/local/bin/gradle-quiesce
 #!/bin/bash
@@ -297,7 +320,7 @@ FROM base AS toolchain
 USER root
 RUN --mount=type=secret,id=apt_proxy,required=false \
     if [ -s /run/secrets/apt_proxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/apt_proxy)" > /etc/apt/apt.conf.d/01proxy; fi \
- && apt-get update && apt-get install -y --no-install-recommends bash curl git jq make openssh-client shellcheck \
+ && apt-get update && apt-get install -y --no-install-recommends bash curl gcc git jq libc6-dev make openssh-client shellcheck \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
 COPY --from=trivy /go/bin/trivy /usr/local/bin/
 COPY --from=actionlint /go/bin/actionlint /usr/local/bin/
@@ -311,7 +334,7 @@ ARG APT_INDEX_SUM=
 USER root
 RUN --mount=type=secret,id=apt_proxy,required=false \
     if [ -s /run/secrets/apt_proxy ]; then printf 'Acquire::http::Proxy "%s";\n' "$(cat /run/secrets/apt_proxy)" > /etc/apt/apt.conf.d/01proxy; fi \
- && apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && apt-get install -y --no-install-recommends make \
+ && apt-get -o APT::Update::Error-Mode=any update && apt-get upgrade -y && apt-get install -y --no-install-recommends make openssh-client \
  && rm -rf /var/lib/apt/lists/* /etc/apt/apt.conf.d/01proxy
 USER 1000
 COPY --chown=1000:1000 . /src

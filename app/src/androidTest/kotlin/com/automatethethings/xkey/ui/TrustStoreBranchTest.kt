@@ -284,6 +284,10 @@ class TrustStoreBranchTest {
         val expected = certificate.subjectX500Principal.name.take(SUBJECT_TRUNCATION)
 
         val scenario = launch()
+        // The list comes from a coroutine, and the scan below only looks at the
+        // rows it finds: an empty list would be scanned once and given up. The
+        // store may hold other certificates, so the row itself is waited for.
+        awaitText(scenario, expected, TRUST_STORE_LIST_TIMEOUT_MS)
 
         assertShownTextInList(scenario, expected)
         RowFlowInteractions.longClickText(scenario, expected)

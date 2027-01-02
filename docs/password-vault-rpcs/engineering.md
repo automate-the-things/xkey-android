@@ -1,6 +1,8 @@
 # Password vault RPCs
 
-> **Status: REFERENCE** · Scope: the `Password*` and `SealStore*` methods served over USB · Last verified: 2026-12-26
+> **Status: NORMATIVE** · Scope: the `Password*` and `SealStore*` methods served over USB · Last verified: 2026-12-26
+> Conflicts with this document are defects. Fix them here first.
+>
 > As-built contract of the `Password*` and `SealStore*` methods the desktop sends over USB.
 
 `usb/PasswordStoreMethods.kt` and `usb/SealStoreMethods.kt` answer the

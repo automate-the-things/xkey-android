@@ -1,10 +1,12 @@
 # Co-signing architecture
 
-> **Status: REFERENCE** · Scope: how a second signature is added to a signed photo · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: how a second signature is added to a signed photo · Last verified: 2026-12-27
+> Conflicts with this document are defects. Fix them here first.
+>
 > How xKey adds a second signature to a signed photo: the QR exchange in `CoSignActivity` and the `cosign.request` handler that answers a paired peer.
 
-Co-signing adds an `ATTESTOR` entry to the signature block of a JPEG that
-already carries one (see [media signing](../media-signing/architecture.md)).
+Co-signing adds an `ATTESTOR` entry to the signature data of a JPEG that xKey
+has already signed (see [media signing](../media-signing/architecture.md)).
 The parts are:
 
 | Part | Where | Job |
@@ -13,7 +15,8 @@ The parts are:
 | `RequestHandler.handleCosignRequest` | `protocol/Handler.kt` | Answers `cosign.request` from a paired peer such as the desktop |
 | `CoSignRequest`, `CoSignResponse` | `media/CoSignPayload.kt` | The two QR payloads |
 | `CoSignPayload` | `media/CoSignPayload.kt` | Parses the payloads (`parseRequest`, `parseResponse`), checks a response against its request (`acceptResponse`), and adds the entry unless the signer is already present (`appendAttestor`) |
-| `XmpMetadataHelper.appendSignature` | `media/` | Adds a `SignatureEntry` to the EXIF `UserComment` block |
+| `XmpMetadataHelper.appendSignature` | `media/` | Adds a `SignatureEntry` to the EXIF `UserComment` block of a photo that has one |
+| `PrivateSignatureStore.put` | `media/` | Replaces the private entry of a photo whose signature is kept in the app's private storage |
 | `CosignApprovalPrompts` | `protocol/` | The owner's biometric approval for a `cosign.request` |
 
 The phone never sends `cosign.request`. `CoSignActivity` exchanges payloads
@@ -35,7 +38,7 @@ sequenceDiagram
     participant WApp as Witness's xKey
 
     Owner->>OApp: Pick a JPEG (OpenDocument, image/jpeg) and a key
-    OApp->>OApp: readSignatureFromUri: EXIF UserComment "XKEY_SIG:" block
+    OApp->>OApp: readSignatureFromUri: EXIF UserComment "XKEY_SIG:" block, else the private entry
     OApp->>OApp: CoSignRequest.of(data, owner key fingerprint)
     OApp-->>Owner: Request QR {"v":1,"hash","alg","from"}
     OApp->>OApp: AuditLogger.logCoSignInitiated(contentHash)
@@ -51,29 +54,46 @@ sequenceDiagram
     Owner->>OApp: Scan the response QR
     OApp->>OApp: CoSignPayload.parseResponse (refuses a response without "hash" or "pub")
     OApp->>OApp: acceptResponse: hash == shown request, fp == SHA-256(pub), sig verifies under pub
-    OApp->>OApp: Copy to a cache temp file, check the hash in its block is the request's
+    OApp->>OApp: Copy to a cache temp file, read its block, else the private entry for its content
+    OApp->>OApp: Check the hash in that data is the request's
     OApp->>OApp: appendAttestor (refuses a signer already present)
-    OApp->>OApp: appendSignature, write back over the URI
+    alt The photo has a block
+        OApp->>OApp: appendSignature, write back over the URI
+    else The signature is in the private store
+        OApp->>OApp: Replace the private entry, the photo is not written
+    end
     OApp->>OApp: AuditLogger.logCoSignReceived(hash, fingerprint)
 ```
 
 Things that follow from the code:
 
 - The photo must be a JPEG that xKey has already signed. The picker accepts
-  only `image/jpeg`, and the request comes from the existing signature block,
+  only `image/jpeg`, and the request comes from the existing signature data,
   so an unsigned photo cannot start a co-sign.
-- The signature must be inside the file for a response to be appended.
-  `readSignatureFromUri` also finds a signature kept in the app's private
-  storage, so such a photo can show a request QR, but the append then fails
-  because the file has no block to add to.
+- A co-signature goes where the photo's signature is. When the photo has a
+  block, the co-signature is added to it. When it has none and the app's
+  [private storage](../media-signing/architecture.md) holds an entry for its
+  content, the co-signature is added to that entry and the photo is not
+  opened for writing. The block comes first: when writing the photo fails,
+  the co-signature is not stored privately instead.
+- Reading the signature data, the check for a signer already present and the
+  write are one step, for the block in the photo and for the private entry.
+  The co-sign screens, the signing of a file and the automatic signer take
+  the same lock for the same content (`XmpMetadataHelper.withContentLock`),
+  so of two answers that arrive together both are kept, and a second answer
+  of the same witness is refused.
+- A co-signature in the private entry stays on this device, as the signature
+  it joins does. xKey shows and checks it here, but a shared copy of the
+  photo carries neither.
 - The owner picks a key as well. The SHA-256 of its public key is the `from`
   field. If the public key cannot be read, no QR is shown. Changing the photo
   or the key takes the QR down.
 - The owner's picker asks for a persistable read and write grant, because the
-  new signature is written back over the same document (`openOutputStream`
-  in `rwt` mode). If the document provider refuses it, the screen uses the
-  grant that came with the pick. The temporary copy in `cacheDir` is deleted
-  whether the write works or not.
+  new signature of a photo with a block is written back over the same document
+  (`openOutputStream` in `rwt` mode). If the document provider refuses the
+  persistable grant, the screen uses the grant that came with the pick. No
+  grant is used to write a signature kept in private storage into the photo.
+  The temporary copy in `cacheDir` is deleted whether the append works or not.
 - The witness signs the hash from the QR. It does not see the photo, so it
   vouches for whatever hash the owner shows.
 - The witness approves in a confirmation dialog. A key that needs user

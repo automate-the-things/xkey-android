@@ -23,11 +23,24 @@ internal class RecordingPolicyAudit : PolicyAuditSink {
     /** The origin of each refusal, in the order of [refusals]. */
     val origins = mutableListOf<String?>()
 
+    /** The retired key id of each refusal, in the order of [refusals]; null where the reason has none. */
+    val keyIds = mutableListOf<String?>()
+
     override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String, origin: String?) = Unit
 
-    override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?) {
+    override fun refused(reason: RefusalReason, source: PolicySourceKind, serial: Long?, origin: String?) =
+        refused(reason, source, serial, origin, keyId = null)
+
+    override fun refused(
+        reason: RefusalReason,
+        source: PolicySourceKind,
+        serial: Long?,
+        origin: String?,
+        keyId: String?,
+    ) {
         refusals += Triple(reason, source, serial)
         origins += origin
+        keyIds += keyId
     }
 
     override fun keyRotated(fromKeyId: String, toKeyId: String, serial: Long) = Unit

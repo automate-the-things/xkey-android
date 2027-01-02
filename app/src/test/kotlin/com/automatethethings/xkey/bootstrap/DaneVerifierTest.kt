@@ -141,6 +141,44 @@ class DaneVerifierTest {
         }
     }
 
+    private fun spkiRecord(usage: Int = 3, selector: Int = 1, matchingType: Int = 1) =
+        TlsaRecord(usage, selector, matchingType, sha256(cert.publicKey.encoded))
+
+    /** What counts as usable is what the certificate data can be computed for. */
+    @Test
+    fun usableRecordsAreThoseTheVerifierCanCheck() {
+        assertEquals(listOf(2, 3), (0..255).filter { DaneVerifier.isUsable(spkiRecord(usage = it)) })
+        for (selector in 0..255) {
+            for (matchingType in 0..255) {
+                val computed = runCatching { DaneVerifier.computeTlsaData(cert, selector, matchingType) }.isSuccess
+                assertEquals(
+                    "selector $selector, matching type $matchingType",
+                    computed,
+                    DaneVerifier.isUsable(spkiRecord(selector = selector, matchingType = matchingType))
+                )
+            }
+        }
+        assertEquals(listOf(0, 1), (0..255).filter { DaneVerifier.isUsable(spkiRecord(selector = it)) })
+        assertEquals(listOf(0, 1, 2), (0..255).filter { DaneVerifier.isUsable(spkiRecord(matchingType = it)) })
+    }
+
+    @Test
+    fun unusableRecordsArePassedOverAndMatchNoCertificate() {
+        val unusable = listOf(
+            spkiRecord(usage = 0), spkiRecord(usage = 1), spkiRecord(usage = 4),
+            spkiRecord(selector = 2), spkiRecord(usage = 2, selector = 2),
+            spkiRecord(matchingType = 3), spkiRecord(usage = 2, matchingType = 3)
+        )
+        DaneVerifier.verifyPeerChain(listOf(cert), unusable + spkiRecord(), "kms.example.com")
+
+        val wrong = TlsaRecord(3, 1, 1, ByteArray(32))
+        (unusable.map { listOf(it) } + listOf(unusable, unusable + wrong)).forEach { records ->
+            assertThrows("$records", DaneTlsaException::class.java) {
+                DaneVerifier.verifyPeerChain(listOf(cert), records, "kms.example.com")
+            }
+        }
+    }
+
     @Test
     fun emptyChainFails() {
         val record = TlsaRecord(
@@ -363,6 +401,13 @@ class DaneVerifierTest {
         assertThrows(DaneTlsaException::class.java) { resolver.parseResponse(response, query) }
     }
 
+    /** Only a lookup with an [EncryptedDns] refuses them; here the verifier does. */
+    @Test
+    fun returnsRecordsThatCannotBeUsed() {
+        val response = buildResponse(listOf(Answer(QNAME, TYPE_TLSA, rdata = tlsaRdata(usage = 1))))
+        assertEquals(listOf(1), resolver.parseResponse(response, query).map { it.usage })
+    }
+
     @Test(timeout = 10_000)
     fun rejectsSelfReferentialCompressionPointer() {
         val out = ByteArrayOutputStream()
@@ -438,7 +483,7 @@ class DaneVerifierTest {
     @Test
     fun bundleWithinTheCapParsesEveryCertificate() {
         val bundle = (1..4).joinToString("\n") { certPem }.toByteArray()
-        assertEquals(4, BootstrapClient.parsePemBundle(bundle, maxCertificates = 4).size)
+        assertEquals(4, BootstrapClient.parsePemBundle(bundle, maxCertificates = 4).certificates.size)
     }
 
     @Test

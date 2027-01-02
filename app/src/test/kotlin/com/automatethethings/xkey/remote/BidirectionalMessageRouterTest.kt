@@ -15,6 +15,8 @@
 package com.automatethethings.xkey.remote
 
 import com.automatethethings.xkey.protocol.ErrorCodes
+import com.automatethethings.xkey.protocol.MalformedResultException
+import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.RpcId
@@ -29,6 +31,7 @@ import org.json.JSONException
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -228,6 +231,69 @@ class BidirectionalMessageRouterTest {
 
         assertNull(out)
         assertFalse(deferred.isCompleted)
+    }
+
+    /** What the request registered under 81 ends with when [reply] arrives; null while it still waits. */
+    private suspend fun endOfRequest81(reply: String): Result<Response>? {
+        val deferred = CompletableDeferred<Response>()
+        router.registerPendingResponse(81L, deferred)
+        assertNull("a reply gets no reply", router.processMessage(bytes(reply)))
+        router.removePendingResponse(81L)
+        return if (deferred.isCompleted) runCatching { deferred.await() } else null
+    }
+
+    @Test
+    fun `a reply whose result is not an object ends the matching request at once`() = runTest {
+        for (result in listOf("\"text\"", "[1]", "7", "null")) {
+            val end = endOfRequest81("""{"id":81,"result":$result}""")
+
+            assertNotNull("$result: the request still waits", end)
+            val thrown = end!!.exceptionOrNull()
+            assertTrue("$result: $thrown", thrown is MalformedResultException)
+            assertEquals(result, ErrorCodes.INTERNAL_ERROR, (thrown as ProtocolException).errorCode)
+        }
+        val end = endOfRequest81("""{"id":"81","result":"text"}""")
+        assertTrue("an id is matched as in any other reply", end?.exceptionOrNull() is MalformedResultException)
+    }
+
+    @Test
+    fun `a malformed error ends the request as an error reply`() = runTest {
+        for (reply in listOf(
+            """{"id":81,"error":"broken"}""",
+            """{"id":81,"error":{"code":-32000,"message":"m","data":"text"}}""",
+            """{"id":81,"result":"text","error":[1]}"""
+        )) {
+            val end = endOfRequest81(reply)
+
+            assertNotNull("$reply: the request still waits", end)
+            assertEquals(reply, ErrorCodes.INTERNAL_ERROR, end!!.getOrThrow().error!!.code)
+        }
+    }
+
+    @Test
+    fun `an error beside a malformed result is the error the desktop sent`() = runTest {
+        val end = endOfRequest81("""{"id":81,"result":"text","error":{"code":-32000,"message":"key not found"}}""")
+
+        assertEquals(ErrorCodes.KEY_NOT_FOUND, end!!.getOrThrow().error!!.code)
+    }
+
+    @Test
+    fun `a reply with both a readable result and an error leaves the request waiting`() = runTest {
+        for (error in listOf("{\"code\":-32603,\"message\":\"nope\"}", "\"broken\"")) {
+            assertNull(error, endOfRequest81("""{"id":81,"result":{"ok":true},"error":$error}"""))
+        }
+    }
+
+    @Test
+    fun `a malformed reply that names no waiting request leaves the others waiting`() = runTest {
+        for (reply in listOf(
+            """{"result":"text"}""",
+            """{"id":"x","result":"text"}""",
+            """{"id":-1,"result":"text"}""",
+            """{"id":82,"result":"text"}"""
+        )) {
+            assertNull(reply, endOfRequest81(reply))
+        }
     }
 
     // -------------------------------------------------------------------------

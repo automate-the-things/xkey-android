@@ -1,4 +1,17 @@
-# ci-template: v1.89.2 — canonical CI for all first-party Go repos.
+# ci-template: v1.90.0 — canonical CI for all first-party Go repos.
+# v1.90.0: two changes under CI_RUNNER_POOL=balanced, because every run waited
+# for a hosted runner to start while our own units were idle. (1) The light
+# jobs (Preflight, Template Harness, Gitleaks, CI Gate, Queue sweep) run on a
+# self-hosted unit when the new repository variable CI_LIGHT_RUNNER names its
+# pool label (`light`, `bigdisk` or `bigdisk-docker`; the unit also carries
+# `pr-tier`). Unset: as before. A fork never takes it. (2) The pool of the
+# other jobs follows the measured queues, not the fixed shares: self-hosted
+# while no job of the repository waits there, then hosted while none waits
+# there, then the shorter wait. The step no longer reads this run's own job
+# count. Preflight and Gitleaks may take 25 minutes, not 10: they check the
+# repository out, which is slow on an own unit with a slow path to GitHub.
+# No check is dropped. scripts/runner-select-test.sh.
+# Not applicable here: the template's Row job and its `Runner labels` step.
 # v1.89.2: raises the time limit of the template's Row job. This repository has
 # no such job, so only the version changes here.
 # v1.89.1: Preflight, Gitleaks and Queue sweep run on ubuntu-latest on every
@@ -905,8 +918,17 @@ jobs:
     # v1.76: ubuntu-latest on every event. The v1.65/v1.66
     # CI_RUNNER_POOL=balanced placement and the CI_PREFLIGHT_RUNS_ON fallback
     # described above are withdrawn here.
-    runs-on: ubuntu-latest   # v1.76
-    timeout-minutes: 10
+    # v1.90.0: the light jobs (this one, Template Harness, Gitleaks, CI Gate
+    # and Queue sweep) take a self-hosted unit when CI_RUNNER_POOL is
+    # `balanced` and the repository variable CI_LIGHT_RUNNER names its pool
+    # label: `light` (small units that no heavy job asks for), `bigdisk` or
+    # `bigdisk-docker`. The unit must also carry `pr-tier`. Only a push to
+    # main, a merge_group run and a pull request from this repository take it:
+    # a fork never does. Unset, or any other value: as in v1.89.2. The value
+    # picks from three literals, so it cannot add a label.
+    # scripts/runner-select-test.sh holds this exact text.
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # v1.90.0: a light job
+    timeout-minutes: 25       # v1.90.0: room for a slow checkout on an own unit; it was 10
     permissions:
       actions: read     # Balanced runner pool: list this repository's runs and jobs
       contents: read
@@ -1145,8 +1167,7 @@ jobs:
       # v1.85.2 (ruling 1914: hosted runners kept saturated first; the Dells
       # take the overflow and the jobs that need a host): with both pools
       # below their limit the run goes hosted; the Dells count as full when
-      # S2 plus this run's RUN_D bigdisk-docker jobs passes C2, or when any
-      # self-hosted job of this repository is queued (the shared units are
+      # any self-hosted job of this repository is queued (the shared units are
       # busy); a hosted backlog counts only at the hosted share (H >= HS), so
       # matrix legs held by max-parallel are no backlog. merge_group jobs
       # keep their queue label (ruling 1910). The v1.62 WAIT_LIMIT branch,
@@ -1174,6 +1195,22 @@ jobs:
       # so does a cap or share that is unset, 0 or not a whole number. A
       # fork's pull request and an event the self-hosted runners refuse run
       # hosted under every valid value; a job pinned in its runs-on keeps its pin.
+      # v1.90.0 replaces the choice of `balanced` above (v1.54, v1.79, v1.85.2,
+      # v1.86.x). The account runs far fewer hosted jobs at once than the sum
+      # of the shares, so hosted first left the self-hosted units idle while
+      # whole runs queued. The step measures instead: a queued job shows a full
+      # pool.
+      #   - no job of this repository waits for the units this run would use
+      #     (pool label plus the event's extra label): self-hosted;
+      #   - one waits there and no hosted job is queued: hosted;
+      #   - both have queued jobs: the pool whose oldest job waited less, a
+      #     tie self-hosted.
+      # HS, C1 and C2 no longer decide for a public repository: they are
+      # checked and printed. A repository that is not public goes hosted only
+      # below HS, because its hosted minutes are paid. A merge_group run with
+      # the queue label keeps v1.89.0. The step sees this repository's jobs
+      # only, so runs that start together can make the same choice; the next
+      # run sees their queue.
       - name: Balanced runner pool
         id: runner
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
@@ -1188,8 +1225,7 @@ jobs:
           JOB_TOKEN: ${{ github.token }}
           HS: ${{ vars.CI_HOSTED_SHARE }}
           PRIVATE: ${{ github.event.repository.private }}
-          OW: 90                                              # v1.79 two-way overflow
-          RUN_D: 17   # v1.85.2 CUSTOMIZE: this run's bigdisk-docker jobs, matrix legs counted (lint, build, 6 unit, coverage, lint-gates, integration-image, 6 integration)
+          OW: 90                                              # merge queue overflow (v1.89.0)
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
@@ -1412,6 +1448,8 @@ jobs:
           # v1.62). A job of this run is not counted.
           # v1.79: HW, the seconds the oldest queued hosted job has waited.
           # v1.89.0: QW, the same for a job that asks for the queue label.
+          # v1.90.0: SQ, W1 and W2 count only the jobs that ask for the label
+          # this run would ask for (QEXTRA): the others wait for other units.
           read -r H S1 S2 HQ SQ W1 W2 HW QW < <(jq -rs --arg ql "$QEXTRA" --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
@@ -1419,6 +1457,7 @@ jobs:
                       w: ((try (.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) catch $now) as $c
                           | if $now > $c then ($now - $c | floor) else 0 end),
                       m: ($ql != "" and ($l | any(. == "self-hosted")) and ($l | any(. == $ql))),
+                      a: ($ql == "" or ($l | any(. == $ql))),
                       p: (if ($l | any(. == "self-hosted")) then
                             (if ($l | any(. == "bigdisk-docker")) then "s2"
                              elif ($l | any(. == "bigdisk")) then "s1" else "x" end)
@@ -1426,9 +1465,9 @@ jobs:
                           else "x" end)}] as $j
               | def n(f): $j | map(select(f)) | length;
               [n(.p == "h"), n(.p == "s1"), n(.p == "s2"), n(.p == "h" and .q),
-               n((.p == "s1" or .p == "s2") and .q),
-               ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
-               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0),
+               n((.p == "s1" or .p == "s2") and .q and .a),
+               ([$j[] | select(.p == "s1" and .q and .a) | .w] | max // 0),
+               ([$j[] | select(.p == "s2" and .q and .a) | .w] | max // 0),
                ([$j[] | select(.p == "h" and .q) | .w] | max // 0),
                ([$j[] | select(.m and .q) | .w] | max // 0)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
@@ -1436,16 +1475,10 @@ jobs:
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
           # v1.59: a short listing is a lower bound; still choose.
           [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
-          pick=hosted hfull=0 sfull=0
-          [ "$H" -lt "$HS" ] || hfull=1
-          [[ "${RUN_D:-}" =~ ^[0-9]{1,3}$ ]] || RUN_D=1
-          { [ "$S1" -lt "$C1" ] && [ $((S2 + 10#$RUN_D)) -le "$C2" ] && [ "$SQ" -eq 0 ]; } || sfull=1
-          # v1.79 two-way overflow: a backlog is a queued job of this
-          # repository older than OW seconds. Public repositories only.
+          pick=hosted
           [[ "${OW:-}" =~ ^[0-9]{1,6}$ ]] || OW=90
-          hback=0 sback=0
-          [ "$HW" -gt "$OW" ] && [ "$hfull" = 1 ] && hback=1
-          { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
+          # OQ: the longest wait on the self-hosted units this run would use.
+          OQ=$W1; [ "$W2" -le "$OQ" ] || OQ=$W2
           # v1.89.0: a merge_group run with the queue label: the queue units
           # first, whatever the counts of the other events' jobs say.
           if [ "$EVENT" = merge_group ] && [ -n "$QEXTRA" ]; then
@@ -1455,24 +1488,19 @@ jobs:
               pick=self
               why="merge queue units first (v1.89.0): the oldest queued job that asks for $QEXTRA waited ${QW}s (overflow past ${OW}s when hosted waits less), the oldest queued hosted job ${HW}s"
             fi
-          elif [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
-            why="two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past ${OW}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and no hosted job waits past it (oldest ${HW}s; hosted $H, CI_HOSTED_SHARE $HS)"
-          elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ] && [ "$sfull" = 0 ]; then
-            # v1.86.1 (owner order 12-11): overflow both ways. A hosted
-            # backlog at this repository's share, with the self-hosted pools
-            # under their caps and nothing of this repository queued there,
-            # sends the run self-hosted (v1.86.0 kept it hosted).
+          # v1.90.0: measured, not a fixed share. A queued job is the measure
+          # of a full pool.
+          elif [ "$SQ" -eq 0 ]; then
             pick=self
-            why="hosted backlogged (v1.86.1): the oldest queued hosted job waited ${HW}s, past ${OW}s, at the hosted share (hosted $H of $HS), and the self-hosted pools are under their caps (bigdisk $S1 of $C1, bigdisk-docker $S2 and this run's $RUN_D of $C2, none queued)"
-          elif [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
-            [ "$SQ" -le "$HQ" ] && pick=self
-            why="both pools full: hosted $HQ queued, self-hosted $SQ queued"
-          elif [ "$hfull" = 1 ]; then
-            pick=self; why="the hosted pool is full ($H of $HS)"
-          elif [ "$sfull" = 1 ]; then
-            why="the self-hosted pool is full (bigdisk $S1 of $C1, bigdisk-docker $S2 and this run's $RUN_D of $C2, $SQ self-hosted queued)"
+            why="own runners free (v1.90.0): no self-hosted job of this repository waits for the units this run would use (hosted: $H of $HS, $HQ queued)"
+          elif [ "$HQ" -eq 0 ] && { [ "${PRIVATE:-}" = false ] || [ "$H" -lt "$HS" ]; }; then
+            why="hosted free (v1.90.0): $SQ self-hosted queued, the oldest for ${OQ}s, and no hosted job is queued"
+          elif [ "${PRIVATE:-}" != false ] && [ "$H" -ge "$HS" ]; then
+            pick=self
+            why="hosted share used (v1.90.0): not a public repository, hosted $H of $HS, so the run waits for its own runners ($SQ queued)"
           else
-            why="hosted first (ruling 1914): hosted $H/$HS, bigdisk $S1/$C1, bigdisk-docker $S2/$C2"
+            [ "$OQ" -gt "$HW" ] || pick=self
+            why="both pools wait (v1.90.0), the shorter wait: self-hosted ${OQ}s ($SQ queued), hosted ${HW}s ($HQ queued)"
           fi
           if [ "$pick" = self ]; then
             echo "::notice::runner selection: $why; this run's jobs run on the self-hosted pool (bigdisk, bigdisk-docker) (ci-template v1.54)"
@@ -1502,7 +1530,7 @@ jobs:
           BEFORE: ${{ github.event.before }}        # v1.87.0
           PUSH_SHA: ${{ github.sha }}               # v1.87.0
           READ_TOKEN: ${{ github.token }}           # v1.87.0: contents: read, for the one fetch below
-          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/(release-(check|version|bundle-verify)|sbom-check|tool-pins)\.sh|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|build/docker/devcontainer/Dockerfile)$'
+          RELEASE_PATTERN: '^(\.github/workflows/release(-on-push)?\.yml|Makefile|scripts/(release-(check|version|bundle-verify)|sbom-check|tool-pins|notices|licence-check)\.sh|scripts/(licences\.jq|notices\.init\.gradle|licence-texts/.*)|app/src/main/res/raw/third_party_notices\.md|docs/licence-allowlist|(app/)?build\.gradle\.kts|settings\.gradle\.kts|gradle\.properties|gradle/.*|app/src/main/cpp/.*|build/docker/devcontainer/Dockerfile)$'
         run: |
           # v1.76: integration_paths is false only on a ci:full PR whose
           # changed files all miss INTEGRATION_PATTERN; any doubt (the diff
@@ -1516,6 +1544,11 @@ jobs:
           # CODE_PATTERN (grep's no-match, never its error); a PR with no
           # code change, or a docs-only one, runs no Integration.
           docs_only=false integration_paths=true code_paths=true
+          # A file the app packs, the third-party notices above all, and the
+          # licence allowlist are never documentation, whatever
+          # DOCS_ONLY_PATTERN says; as in release-on-push.yml.
+          APP_INPUT_PATTERN='^(app/src/main/res/|docs/licence-allowlist$)'
+          docs_files() { ! grep -qE "$APP_INPUT_PATTERN" <<< "$1" && ! grep -qvE "$DOCS_ONLY_PATTERN" <<< "$1"; }
           if [ "$EVENT" = pull_request ] && [ "$CI_FULL_LABEL" = true ]; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
               printf '%s\n' "$files" | grep -qE "$INTEGRATION_PATTERN" || integration_paths=false
@@ -1524,7 +1557,7 @@ jobs:
           fi
           if [ "$EVENT" = pull_request ] && { [ "$CI_FULL_LABEL" != true ] || [ "$MERGE_QUEUE" = true ]; }; then
             if files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
-              if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
+              if docs_files "$files"; then
                 docs_only=true
               fi
               if [ "$MERGE_QUEUE" = true ]; then
@@ -1552,7 +1585,7 @@ jobs:
                  GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $auth" \
                  timeout 120 git fetch -q --no-tags --depth=1 origin "$BEFORE"; } &&
                files=$(git diff --name-only --no-renames "$BEFORE" "$PUSH_SHA") && [ -n "$files" ]; then
-              if ! printf '%s\n' "$files" | grep -qvE "$DOCS_ONLY_PATTERN"; then
+              if docs_files "$files"; then
                 docs_push=true docs_only=true
                 printf '%s\n' "$files"
               fi
@@ -1619,9 +1652,12 @@ jobs:
           # (from the group's base to its head), whose diff touches the
           # release workflows, the Makefile, release-check, release-version,
           # release-bundle-verify, sbom-check, the tool pins (bundletool), the
-          # Gradle build or the toolchain Dockerfile runs make release-check
-          # and make sbom in the build job. An unreadable or empty diff runs
-          # them too. Every other event leaves it false.
+          # Gradle build, the native source (app/src/main/cpp), the toolchain
+          # Dockerfile, the third-party notices, the licence allowlist or the
+          # scripts that write and check the notices runs make release-check,
+          # make sbom and make licence-check in the build job.
+          # An unreadable or empty diff runs them too. Every other event leaves
+          # it false.
           release_paths=false release_range=
           case "$EVENT" in
             pull_request) release_range="$BASE...$HEAD" ;;
@@ -1969,6 +2005,15 @@ jobs:
       - name: Code review workflow tests (v5.24.0)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.25.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5250-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.26.0)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5260-tests.py .github/workflows/code-review.yml
+      - name: Code review workflow tests (v5.26.2)
+        if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
+        run: python3 -I scripts/testdata/code-review-v5262-tests.py .github/workflows/code-review.yml
       - name: Code review Claude fallback tests (code-review-claude v1.2.1)
         if: ${{ steps.hold.outputs.reason == '' }}   # v1.67
         run: python3 -I scripts/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
@@ -2273,8 +2318,9 @@ jobs:
   # A release build needs signing credentials, which CI is not given: a pull
   # request or a merge_group run that changes the release build (preflight's
   # release_paths) runs make release-check as well, signed with a throwaway
-  # key, and make sbom, the release SBOM and its shape check. A docs-only PR
-  # skips the job. A pull request that changes only a
+  # key, and make sbom, the release SBOM and its shape check. make
+  # licence-check runs on the same pull requests and on every other run of the
+  # job. A docs-only PR skips the job. A pull request that changes only a
   # release workflow has code_paths false under the merge queue, so
   # release_paths selects the job as well.
   build:
@@ -2432,6 +2478,20 @@ jobs:
           GIT_CONFIG_KEY_0: ""
           GIT_CONFIG_VALUE_0: ""
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make sbom GRADLE_OFFLINE="
+
+      # The licence of every part of that SBOM against docs/licence-allowlist,
+      # and its entry and licence text in the third-party notices. A pull
+      # request runs it when release_paths is true; every other run of this
+      # job, a push to main included, always does. The container has the
+      # network for the reason make sbom has it.
+      - name: make licence-check
+        if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && (github.event_name != 'pull_request' || needs.preflight.outputs.release_paths == 'true') }}
+        env:
+          IN_IMAGE_NETWORK: bridge
+          GIT_CONFIG_COUNT: ""
+          GIT_CONFIG_KEY_0: ""
+          GIT_CONFIG_VALUE_0: ""
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make licence-check GRADLE_OFFLINE="
 
       - name: Tear down
         if: always()
@@ -3045,14 +3105,20 @@ jobs:
   # nothing over the WAN (ruling 862) and the shards build on their hosts.
   # (adapted: the integration stage is FROM base, not the toolchain stage,
   # so this job needs only preflight; the tag hashes the whole tree, so there
-  # is no ghcr.io lookup or publish for it.) It runs whenever Integration or
-  # Soak runs, and CI Gate checks it as `full`, as Integration.
+  # is no ghcr.io lookup or publish for it. On a hosted runner the build takes
+  # the Android SDK, Gradle and the dependency cache from the published
+  # toolchain image that preflight resolved, instead of downloading them; a
+  # trusted run still builds every stage itself.) It runs whenever Integration
+  # or Soak runs, and CI Gate checks it as `full`, as Integration.
   integration-image:
     name: Integration image [build once, hand to the jobs]
     if: ${{ github.event_name == 'workflow_dispatch' || ((github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) && !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.integration_paths != 'false' && needs.preflight.outputs.proof == '') }}
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
     needs: [preflight]   # v1.48: reads runner_docker; v1.85.2: a list, as in every job
     timeout-minutes: 30       # ceil(1.5 x a cold integration image build, 8 to 9), plus the save and upload
+    permissions:            # packages: read pulls the toolchain image from ghcr.io
+      contents: read
+      packages: read
     outputs:
       artifact: ${{ steps.save.outputs.artifact }}
       id: ${{ steps.save.outputs.id }}
@@ -3060,6 +3126,7 @@ jobs:
       apt_index_sum: ${{ steps.apt.outputs.sum }}
     env:
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
+      CI_CACHE_CLASS: ${{ github.event_name == 'push' && 'main' || github.event_name == 'merge_group' && 'mq' || 'pr' }}   # v1.85.0: merge_group is `mq`
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
@@ -3112,6 +3179,23 @@ jobs:
 
       - name: Wait for the freed disk (v1.86.0)
         run: scripts/ci-free-disk.sh wait
+
+      # A hit names SDK_IMAGE (Makefile), from which the build takes the SDK,
+      # Gradle and the dependency cache; a miss, and every trusted run
+      # (IMAGE_FRESH), leaves it empty and builds those stages.
+      - name: Pull the toolchain image for the integration build
+        if: ${{ runner.environment == 'github-hosted' }}
+        env:
+          GHCR_TOKEN: ${{ github.server_url == 'https://github.com' && secrets.GITHUB_TOKEN || '' }}   # packages: read
+          IMAGE_ID_DIR: ${{ runner.temp }}/image-ids
+          IMAGE_REF: ${{ needs.preflight.outputs.toolchain_ref }}
+        run: |
+          if scripts/ci-image-cache.sh pull; then
+            sdk=$(make -s toolchain-image)
+            echo "SDK_IMAGE=$sdk" >> "$GITHUB_ENV"
+          else
+            echo "::notice title=toolchain-image::no cached toolchain image for this hash; the integration build downloads the SDK itself"
+          fi
 
       # Fresh on a trusted run, which writes the id the shards check.
       - name: Build the integration image once
@@ -3534,13 +3618,14 @@ jobs:
   # wrappers, on a hosted ubuntu-latest runner, which has python3. The
   # toolchain image has none and gets none, so the wrappers skip there;
   # CI_REQUIRE_PYTHON3=1 turns that skip into a failure here. Off github.com
-  # it runs on `bigdisk`. With no image job here it runs on every run that
+  # it runs on `bigdisk`. v1.90.0: a light job; hosted while CI_LIGHT_RUNNER
+  # is unset. With no image job here it runs on every run that
   # is not held, not on a docs-only PR, and CI Gate checks it as `code`. Under TEMPLATE_HARNESS_TEST=none (this repository) the first
   # step after the checkout exits 0 and no Go setup runs: there is no go.mod.
   template-harness:
     name: Template Harness [hosted, python3]
     needs: [preflight]
-    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # v1.78: hosted on every event, python3 on the runner
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # v1.90.0: a light job, python3 on the runner
     if: ${{ needs.preflight.outputs.hold == '' && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false' }}   # v1.84.0
     timeout-minutes: 15       # CUSTOMIZE: ceil(1.5 x this job's 72-hour p95)
     permissions:
@@ -3626,17 +3711,18 @@ jobs:
   # gitleaks release is downloaded and its SHA-256 checked before it runs;
   # a mismatch fails the job. Any finding fails it, with the secret redacted
   # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
-  # root are read; a change to either is reviewed like code. Hosted, with a
-  # read-only token and no credentials persisted. The job runs on every
+  # root are read; a change to either is reviewed like code. A light job
+  # (v1.90.0; hosted while CI_LIGHT_RUNNER is unset), with a read-only token
+  # and no credentials persisted. The job runs on every
   # event; DIFF_EVENT gates its scanning steps, so on any other event it
   # scans nothing and passes. CI Gate checks it as `diff`: required on
   # pull_request and merge_group.
   gitleaks:
     if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.hold == '' && !contains(needs.preflight.outputs.mq_skip, ',gitleaks,') }}   # ruling 214: a draft PR runs no CI
     name: Gitleaks [pull request diff]
-    runs-on: ubuntu-latest   # ruling 999: the literal hosted label, no host split
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # v1.90.0: a light job
     needs: [preflight]
-    timeout-minutes: 10
+    timeout-minutes: 25       # v1.90.0: as preflight; it was 10
     permissions:
       contents: read
     env:
@@ -3713,7 +3799,7 @@ jobs:
     name: CI Gate
     # v1.48: `|| '"ubuntu-latest"'`, since the gate also runs when preflight
     # was skipped or failed, and then fails on its own.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.90.0: a light job
     timeout-minutes: 10
     # v1.53: an always() gate in a cancelled main run read the cancelled
     # needs and failed. Off pull_request
@@ -3905,7 +3991,7 @@ jobs:
   # nothing out and runs no repository code. Not in CI Gate's needs.
   queue-sweep:
     name: Queue sweep [merge_group, v1.86.0]
-    runs-on: ubuntu-latest   # v1.86.0: hosted, API calls only
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # v1.90.0: a light job, API calls only
     if: ${{ github.event_name == 'merge_group' && github.server_url == 'https://github.com' }}
     timeout-minutes: 5
     permissions:

@@ -54,6 +54,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.io.IOException
 import java.time.Instant
 import java.util.UUID
@@ -164,7 +165,10 @@ internal class AutoSignQueue(
         /** Signed, or a failure audited: later events are ignored. */
         DONE,
 
-        /** Nothing to sign now (switched off, or deleted): handled, but a later event is looked at again. */
+        /**
+         * Nothing to sign now (switched off, deleted, or already signed):
+         * handled, but a later event is looked at again.
+         */
         SKIPPED,
 
         /** Could not be signed yet: still unfinished. */
@@ -370,7 +374,7 @@ class MediaSigningService : Service() {
 
         /** The system refused a foreground start: from the background, or with the daily time used up. */
         private fun isRefusedStart(e: IllegalStateException): Boolean =
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && e is ForegroundServiceStartNotAllowedException
+            e is ForegroundServiceStartNotAllowedException
 
         /**
          * Records the pause ([MediaSigningSettingsRepository.pause]) and
@@ -843,7 +847,7 @@ class MediaSigningService : Service() {
                 arrayOf(afterId.toString(), since, since, (onSince?.let(::firstSecondAfter) ?: 0L).toString())
             )
             putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, "$id ASC")
-            // Honoured from API 30; reading only a page keeps the bound below it.
+            // Reading only a page keeps the bound where a provider ignores the limit.
             putInt(ContentResolver.QUERY_ARG_LIMIT, CATCH_UP_PAGE)
         }
         val cursor = contentResolver.query(collection, arrayOf(id), query, null)
@@ -878,15 +882,19 @@ class MediaSigningService : Service() {
     /**
      * Whether the item at [uri] has a signature: embedded, in a sidecar, or
      * in the private store. Signature data with an empty list is none.
+     * The two reads fail apart, so an unreadable path does not hide a
+     * signature the read through the resolver finds.
      */
-    private fun carriesSignature(uri: Uri): Boolean = try {
-        fun ContentAuthenticityData?.isSigned() = this != null && signatures.isNotEmpty()
-        getFilePathFromUri(uri).path?.let(XmpMetadataHelper::readSignature).isSigned() ||
-            XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, contentResolver.getType(uri)).isSigned()
-    } catch (e: Exception) {
-        // Unreadable is not signed; signing it reports what is wrong.
-        Log.w(TAG, "Cannot check $uri for a signature: ${e.javaClass.simpleName}")
-        false
+    private fun carriesSignature(uri: Uri): Boolean {
+        fun isSigned(read: () -> ContentAuthenticityData?): Boolean = try {
+            read()?.signatures.orEmpty().isNotEmpty()
+        } catch (e: Exception) {
+            // Unreadable is not signed; signing it reports what is wrong.
+            Log.w(TAG, "Cannot check $uri for a signature: ${e.javaClass.simpleName}")
+            false
+        }
+        return isSigned { getFilePathFromUri(uri).path?.let(XmpMetadataHelper::readSignature) } ||
+            isSigned { XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, contentResolver.getType(uri)) }
     }
 
     /** The database row of the key [keyId]. */
@@ -894,9 +902,11 @@ class MediaSigningService : Service() {
 
     /**
      * Signs one capture. [AutoSignQueue.Outcome.SKIPPED] when its type is
-     * switched off or it counts as deleted; [AutoSignQueue.Outcome.RETRY]
-     * when there is no key, its row is not visible yet or the content could
-     * not be read yet (a pending capture throws). [capture] is its entry in
+     * switched off, it counts as deleted or its content already has a
+     * signature ([hasSignatureFor]); [AutoSignQueue.Outcome.RETRY] when
+     * there is no key, its row is not visible yet or the content could not
+     * be read yet (a pending capture throws). Signature data that cannot be
+     * read is left alone and audited as a failure. [capture] is its entry in
      * [unfinished], null for a URI that is no item.
      */
     private suspend fun signNewMedia(uri: Uri, type: CaptureType, capture: Unfinished?): AutoSignQueue.Outcome {
@@ -951,16 +961,7 @@ class MediaSigningService : Service() {
         // From here a failure is audited and the capture is done: retrying
         // on every later MediaStore event would fail the same way, and a
         // log line alone leaves the user believing the capture is signed.
-        val where = try {
-            // Under the material-use lock and its deleted-key recheck (#255 review).
-            val data = com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager)
-                .withUsableKey(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) { permit ->
-                    signContentHash(keyId, keyEntity, contentHash, permit)
-                }
-            XmpMetadataHelper.persistSignature(data) { writeIntoMedia(uri, filePath, hashType, data) }
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
+        fun failed(e: Exception): AutoSignQueue.Outcome {
             Log.w(TAG, "Auto-signing $uri failed: ${e.javaClass.simpleName}")
             AuditLogger.logKeyUsed(
                 keyId = keyId,
@@ -973,10 +974,87 @@ class MediaSigningService : Service() {
             return AutoSignQueue.Outcome.DONE
         }
 
+        // Signing replaces what is there, co-signatures included.
+        try {
+            if (hasSignatureFor(contentHash, uri, filePath, hashType)) return AutoSignQueue.Outcome.SKIPPED
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return failed(e)
+        }
+
+        val where = try {
+            // Under the material-use lock and its deleted-key recheck (#255 review).
+            val data = com.automatethethings.xkey.storage.KeyPolicyStore.of(db, keystoreManager)
+                .withUsableKey(keyId, com.automatethethings.xkey.crypto.UserKeyKind.GENERAL) { permit ->
+                    signContentHash(keyId, keyEntity, contentHash, permit)
+                }
+            // Asked again with the write: while the key was used, a copy of this
+            // capture may have been signed into the private store and co-signed.
+            XmpMetadataHelper.withContentLock(contentHash) {
+                if (hasSignatureFor(contentHash, uri, filePath, hashType)) null
+                else XmpMetadataHelper.persistSignature(data) { writeIntoMedia(uri, filePath, hashType, data) }
+            } ?: return AutoSignQueue.Outcome.SKIPPED
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return failed(e)
+        }
+
         AuditLogger.logMediaAutoSigned(keyId, keyEntity.label, uriString)
         Log.i(TAG, "Auto-signed ${type.name.lowercase()} ($where): $uri")
         return AutoSignQueue.Outcome.DONE
     }
+
+    /**
+     * Whether the item at [uri] already has a signature for [contentHash]:
+     * at [filePath], in the JPEG behind [uri] or in the private store. It
+     * asks whether signature data is there, not whether it verifies. Data
+     * with an empty list or for other content (the file was edited after
+     * signing) does not count. Throws when no place has one and a place
+     * holds signature data that cannot be read.
+     */
+    private fun hasSignatureFor(contentHash: String, uri: Uri, filePath: String?, hashType: String?): Boolean {
+        fun matching(data: ContentAuthenticityData?): ContentAuthenticityData? =
+            data?.takeIf { it.signatures.isNotEmpty() && it.contentHash.equals(contentHash, ignoreCase = true) }
+
+        fun matchingIn(read: () -> ContentAuthenticityData?): ContentAuthenticityData? = try {
+            matching(read())
+        } catch (e: Exception) {
+            if (saysNotOpenToApp(e)) null else throw e
+        }
+
+        return XmpMetadataHelper.firstFound(
+            {
+                filePath?.let { path ->
+                    matchingIn {
+                        try {
+                            XmpMetadataHelper.readSignature(path)
+                        } catch (e: IOException) {
+                            // A directory in the sidecar's place holds no signature data.
+                            if (File(XmpMetadataHelper.getSidecarPath(path)).isDirectory) null else throw e
+                        }
+                    }
+                }
+            },
+            {
+                // The path may not be readable where the URI is. Other types have nothing at the URI.
+                if (!MediaHasher.isJpeg(hashType)) null
+                else matchingIn { XmpMetadataHelper.readSignatureFromUri(contentResolver, uri, hashType) }
+            },
+            // The reads above stop at the first data they find, which may be for other content.
+            { matchingIn { XmpMetadataHelper.privateStore?.get(contentHash) } }
+        ) != null
+    }
+
+    /**
+     * Whether [e] says that a file is not there or not open to the app, as
+     * other apps' files can be by path. That is no sign of
+     * signature data, and a write to it is refused too.
+     */
+    private fun saysNotOpenToApp(e: Exception): Boolean =
+        e is java.io.FileNotFoundException || e is java.nio.file.NoSuchFileException ||
+            e is java.nio.file.AccessDeniedException || e is SecurityException
 
     /**
      * The signature data for [contentHash] under the configured key. The key
@@ -1013,7 +1091,7 @@ class MediaSigningService : Service() {
     /**
      * Writes [data] into the capture itself: at [filePath] when there is one
      * (embedded in a JPEG, a sidecar otherwise), else a JPEG through the
-     * ContentResolver. On API 30+ another app's capture refuses the write
+     * ContentResolver. Another app's capture refuses the write
      * (EACCES, SecurityException), and [XmpMetadataHelper.persistSignature]
      * keeps the signature privately.
      */

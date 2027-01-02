@@ -40,6 +40,7 @@ import android.widget.RadioGroup
 import android.widget.Spinner
 import com.automatethethings.xkey.settings.CertificateAuthoritySource
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.VisibleForTesting
 import androidx.appcompat.app.AppCompatActivity
@@ -50,8 +51,10 @@ import androidx.lifecycle.repeatOnLifecycle
 import android.graphics.Typeface
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.ca.AndroidCA
+import com.automatethethings.xkey.ca.AppAuthority
 import com.automatethethings.xkey.ca.CAInitResult
 import com.automatethethings.xkey.ca.CASubject
+import com.automatethethings.xkey.ca.CertificateProfile
 import com.automatethethings.xkey.storage.XKeyDatabase
 import com.automatethethings.xkey.storage.entity.KeyEntity
 import com.automatethethings.xkey.bootstrap.BootstrapClient
@@ -73,6 +76,8 @@ import com.automatethethings.xkey.settings.BiometricSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapSettingsData
 import com.automatethethings.xkey.settings.BootstrapSettingsRepository
 import com.automatethethings.xkey.settings.BootstrapTimeout
+import com.automatethethings.xkey.settings.NameLookupChoice
+import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
 import com.automatethethings.xkey.settings.forcesAttestation
@@ -84,20 +89,28 @@ import com.automatethethings.xkey.settings.MediaSigningSettingsData
 import com.automatethethings.xkey.settings.MediaSigningSettingsRepository
 import com.automatethethings.xkey.settings.PinSettingsRepository
 import com.automatethethings.xkey.settings.SessionLength
+import com.automatethethings.xkey.usb.UsbHsmSettingsData
 import com.automatethethings.xkey.usb.UsbHsmSettingsRepository
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.CircularProgressIndicator
 import com.google.android.material.snackbar.Snackbar
+import java.io.IOException
 import java.security.cert.X509Certificate
 import java.text.DateFormat
 import java.util.Date
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** What the line under the Auto-Sign Media switch tells the user. */
@@ -140,6 +153,7 @@ internal fun mediaSigningStatus(
  */
 class SettingsActivity : AppCompatActivity() {
 
+    private val messages = HeldMessages()
     private lateinit var binding: ActivitySettingsBinding
     private lateinit var settingsRepository: BiometricSettingsRepository
     private lateinit var credentialProviderSettingsRepository: CredentialProviderSettingsRepository
@@ -155,10 +169,11 @@ class SettingsActivity : AppCompatActivity() {
      * Every listener on this screen returns early while this is true, because
      * populating a control programmatically fires its listener and would write
      * back the value that was just read. The flag therefore has to cover the
-     * *whole* of a population pass, and two independent passes populate this
-     * screen: the one-shot repositories read in [loadOneShotSettings], and every
-     * emission of [BiometricSettingsRepository.settingsFlow]. They overlap, so
-     * the flag is driven by [populateUi] rather than assigned at either site.
+     * *whole* of a population pass, and three independent passes populate this
+     * screen: the one-shot repositories read in [loadOneShotSettings], every
+     * emission of [BiometricSettingsRepository.settingsFlow], and every value
+     * [followPolicySwitches] shows. They overlap, so the flag is driven by
+     * [populateUi] rather than assigned at any of these sites.
      *
      * A dropped input must not look accepted, so the [guardedControls] are
      * disabled until the initial load ends.
@@ -185,6 +200,9 @@ class SettingsActivity : AppCompatActivity() {
 
     /** True once the stored values are shown and the [guardedControls] take input. */
     private var initialLoadEnded: Boolean = false
+
+    /** True once [followPolicySwitches] has shown values: the initial load must not put older ones back. */
+    private var policySwitchesFollowed: Boolean = false
 
     /** Cached time window values for spinner selection mapping. */
     private val timeWindowValues: List<AuthTimeWindow> = listOf(
@@ -251,6 +269,22 @@ class SettingsActivity : AppCompatActivity() {
     private var editTextCACountry: EditText? = null
     private var editTextCACN: EditText? = null
 
+    /** The subject the store holds: the one last loaded or stored. Null before the load. */
+    private var caSubjectStored: CASubject? = null
+
+    /** The subject last given to the store, whose write may still be under way; [caSubjectStored] once it failed. */
+    private var caSubjectEntered: CASubject? = null
+
+    // How long the certificates of a desktop's TPM keys are valid
+    private var editTextTpmCertificateDays: EditText? = null
+    private var tpmCertificateDaysError: TextView? = null
+
+    /** The number of days the field stands for: the last one accepted, its write possibly still under way. */
+    private var tpmCertificateDaysInForce = CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS
+
+    /** The number of days as the settings last reported or stored it: what a failed write leaves in force. */
+    private var tpmCertificateDaysStored = CertificateProfile.DEFAULT_TPM_CERTIFICATE_DAYS
+
     // CA Status/Generation
     private var caGenerationContainer: LinearLayout? = null
     private var caStatusContainer: LinearLayout? = null
@@ -281,8 +315,6 @@ class SettingsActivity : AppCompatActivity() {
     private var checkboxDane: CheckBox? = null
     private var daneConfigContainer: LinearLayout? = null
     private var editTextDaneServerUrl: EditText? = null
-    private var editTextDaneDnsServer: EditText? = null
-    private var switchDaneDot: MaterialSwitch? = null
     private var switchDaneDnssec: MaterialSwitch? = null
     private var checkboxNoise: CheckBox? = null
     private var noiseConfigContainer: LinearLayout? = null
@@ -296,6 +328,11 @@ class SettingsActivity : AppCompatActivity() {
     private var directConfigContainer: LinearLayout? = null
     private var editTextDirectServerUrl: EditText? = null
     private var spinnerBootstrapTimeout: Spinner? = null
+    private var spinnerNameLookup: Spinner? = null
+    private var nameLookupText: TextView? = null
+    private var shownNameLookup = NameLookupChoice.TLS
+    private var dnsServersContainer: LinearLayout? = null
+    private var editTextDnsServers: EditText? = null
 
     // PIN Management UI elements
     private var soPinStatusText: TextView? = null
@@ -324,7 +361,7 @@ class SettingsActivity : AppCompatActivity() {
         trustStoreRepository = TrustStoreRepository(this)
         bootstrapSettingsRepository = BootstrapSettingsRepository(this)
         pinSettingsRepository = PinSettingsRepository(this)
-        androidCA = AndroidCA(this)
+        androidCA = AppAuthority.of(this)
         androidCA.certificateDao = XKeyDatabase.getInstance(this).certificateDao()
 
         setupActionBar()
@@ -384,7 +421,8 @@ class SettingsActivity : AppCompatActivity() {
         buildConnectivitySection(rootLinearLayout)
         buildPinManagementSection(rootLinearLayout)
         buildAppLockSection(rootLinearLayout)
-        buildEnterprisePolicySection(rootLinearLayout)
+        buildEnterprisePolicySection(rootLinearLayout, messages)
+        buildLicencesSection(rootLinearLayout)
     }
 
     /** Removes [view] from its parent, if it still has one. */
@@ -522,7 +560,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorOnSurfaceVariant))
         })
 
-        val timeSpinner = Spinner(this).apply {
+        val timeSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -811,6 +849,8 @@ class SettingsActivity : AppCompatActivity() {
         editTextCACN = createCASubjectField(getString(R.string.ca_subject_cn), getString(R.string.ca_subject_cn_hint))
         subjectContainer.addView(editTextCACN!!)
 
+        subjectContainer.addView(createTpmCertificateDaysSection())
+
         contentPadding.addView(subjectContainer)
 
         // ---- CA Generation / Status (shown when acting as CA) ----
@@ -982,27 +1022,6 @@ class SettingsActivity : AppCompatActivity() {
                 }
             })
 
-            container.addView(createLabeledEditText(
-                label = getString(R.string.bootstrap_dns_server_hint),
-                hint = "8.8.8.8:53"
-            ).also { edit ->
-                editTextDaneDnsServer = edit
-                edit.setOnFocusChangeListener { _, hasFocus ->
-                    if (!hasFocus && !isInitializing) saveCurrentDaneConfig()
-                }
-            })
-
-            container.addView(createSettingRowWithSwitch(
-                title = getString(R.string.bootstrap_dane_dot),
-                description = null,
-                compact = true
-            ).also { (_, switch) ->
-                switchDaneDot = switch
-                switch.setOnCheckedChangeListener { _, _ ->
-                    if (!isInitializing) saveCurrentDaneConfig()
-                }
-            }.first)
-
             container.addView(createSettingRowWithSwitch(
                 title = getString(R.string.bootstrap_dane_dnssec),
                 description = null,
@@ -1138,7 +1157,7 @@ class SettingsActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
 
-        val timeoutSpinner = Spinner(this).apply {
+        val timeoutSpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1166,6 +1185,7 @@ class SettingsActivity : AppCompatActivity() {
 
         timeoutRow.addView(timeoutSpinner)
         methodsContainer.addView(timeoutRow)
+        addNameLookupSettings(methodsContainer)
 
         // Run Bootstrap Now button with progress indicator
         val bootstrapActionContainer = LinearLayout(this).apply {
@@ -1206,54 +1226,66 @@ class SettingsActivity : AppCompatActivity() {
                     try {
                         val settings = bootstrapSettingsRepository.getSettings()
                         if (!settings.hasConfiguredMethod()) {
-                            Snackbar.make(
+                            messages.show(Snackbar.make(
                                 card,
                                 "No bootstrap methods configured. Enable at least one method above.",
                                 Snackbar.LENGTH_LONG
-                            ).show()
+                            ))
                             return@launch
                         }
 
-                        val client = BootstrapClient(settings)
+                        val client = BootstrapClient(settings, this@SettingsActivity)
                         val result = client.fetchCABundle()
 
                         val outcome = trustStoreRepository.importAll(
                             result.certificates,
-                            "Bootstrap (${result.method.displayName})"
+                            "Bootstrap (${result.method.displayName})",
+                            result.malformed
                         )
                         val message = importOutcomeMessage(
                             outcome,
                             successSuffix = " via ${result.method.displayName}"
                         )
 
-                        Snackbar.make(
+                        messages.show(Snackbar.make(
                             card,
                             message,
                             Snackbar.LENGTH_LONG
-                        ).show()
+                        ))
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: NoMethodsConfiguredException) {
-                        Snackbar.make(
+                        messages.show(Snackbar.make(
                             card,
                             "No bootstrap methods configured. Enable at least one method above.",
                             Snackbar.LENGTH_LONG
-                        ).show()
+                        ))
                     } catch (e: BootstrapFailedException) {
                         val methodErrors = e.attempts.joinToString("\n") {
                             "${it.method.displayName}: ${it.error.message}"
                         }
-                        Snackbar.make(
-                            card,
-                            "Bootstrap failed: $methodErrors",
-                            Snackbar.LENGTH_LONG
-                        ).show()
+                        if (e.lookupEndedDownload) {
+                            messages.show(
+                                Snackbar.make(
+                                    card,
+                                    getString(R.string.bootstrap_lookup_stopped) + "\n" + methodErrors,
+                                    Snackbar.LENGTH_LONG
+                                )
+                                    // The name of the DNS server does not fit the usual two lines.
+                                    .setTextMaxLines(Int.MAX_VALUE)
+                            )
+                        } else {
+                            messages.show(
+                                Snackbar.make(card, "Bootstrap failed: $methodErrors", Snackbar.LENGTH_LONG)
+                                    .setTextMaxLines(Int.MAX_VALUE)
+                            )
+                        }
                     } catch (e: Exception) {
-                        Snackbar.make(
+                        messages.show(Snackbar.make(
                             card,
                             "Bootstrap failed: ${e.message}",
                             Snackbar.LENGTH_LONG
-                        ).show()
+                        ))
                     } finally {
                         bootstrapProgress.visibility = View.GONE
                         isEnabled = true
@@ -1270,6 +1302,85 @@ class SettingsActivity : AppCompatActivity() {
         cardContent.addView(contentPadding)
         card.addView(cardContent)
         parent.addView(card)
+    }
+
+    /** Adds how the server of a CA download is looked up, for all bootstrap methods, and the DNS servers to ask. */
+    private fun addNameLookupSettings(parent: LinearLayout) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        row.addView(TextView(this).apply {
+            text = getString(R.string.bootstrap_name_lookup_label)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        row.addView(CountedSpinner(this).apply {
+            spinnerNameLookup = this
+            contentDescription = getString(R.string.bootstrap_name_lookup_label)
+            adapter = ArrayAdapter(
+                this@SettingsActivity,
+                android.R.layout.simple_spinner_item,
+                NameLookupChoice.entries.map { getString(nameLookupLabel(it)) }
+            ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    if (isInitializing) return
+                    val choice = NameLookupChoice.entries[position]
+                    // The selection made while loading is reported after it, and is no choice of the user.
+                    if (choice == shownNameLookup) return
+                    showNameLookup(choice)
+                    lifecycleScope.launch {
+                        bootstrapSettingsRepository.updateNameLookupSettings(nameLookup = choice)
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
+            }
+        })
+        parent.addView(row)
+        parent.addView(createExplanationText("").also { nameLookupText = it })
+
+        val servers = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        dnsServersContainer = servers
+        servers.addView(TextView(this).apply {
+            text = getString(R.string.bootstrap_dns_servers_label)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodyMedium)
+        })
+        servers.addView(createExplanationText(getString(R.string.bootstrap_dns_servers_desc)))
+        servers.addView(createLabeledEditText(
+            label = getString(R.string.bootstrap_dns_servers_label),
+            hint = getString(R.string.bootstrap_dns_servers_hint)
+        ).also { edit ->
+            editTextDnsServers = edit
+            edit.setSingleLine(false)
+            edit.inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or
+                android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            edit.setOnFocusChangeListener { _, hasFocus ->
+                if (!hasFocus && !isInitializing) saveCurrentDnsServers()
+            }
+        })
+        parent.addView(servers)
+        showNameLookup(shownNameLookup)
+    }
+
+    private fun nameLookupLabel(choice: NameLookupChoice): Int = when (choice) {
+        NameLookupChoice.TLS -> R.string.bootstrap_name_lookup_tls
+        NameLookupChoice.PLAIN -> R.string.bootstrap_name_lookup_plain
+        NameLookupChoice.PHONE -> R.string.bootstrap_name_lookup_phone
+    }
+
+    /** Shows what [choice] means, and the DNS servers where they are asked. */
+    private fun showNameLookup(choice: NameLookupChoice) {
+        shownNameLookup = choice
+        val text = when (choice) {
+            NameLookupChoice.TLS -> R.string.bootstrap_name_lookup_tls_desc
+            NameLookupChoice.PLAIN -> R.string.bootstrap_name_lookup_plain_desc
+            NameLookupChoice.PHONE -> R.string.bootstrap_name_lookup_phone_desc
+        }
+        nameLookupText?.text = getString(text) + " " + getString(R.string.bootstrap_name_lookup_proxy_desc)
+        dnsServersContainer?.visibility = if (choice == NameLookupChoice.PHONE) View.GONE else View.VISIBLE
     }
 
     // -------------------------------------------------------------------------
@@ -1333,7 +1444,7 @@ class SettingsActivity : AppCompatActivity() {
         }
         trustedComputingConditionalContainer = conditionalContainer
 
-        // Require Trusted IDevID
+        // Require the device identity certificate (LDevID) this phone issued
         conditionalContainer.addView(createSettingRowWithSwitch(
             title = getString(R.string.settings_trusted_computing_require_idevid),
             description = getString(R.string.settings_trusted_computing_require_idevid_desc)
@@ -1424,7 +1535,7 @@ class SettingsActivity : AppCompatActivity() {
         button.setOnClickListener {
             val url = editTextCAUrl?.text?.toString()?.trim() ?: ""
             if (url.isBlank()) {
-                Snackbar.make(card, "Please enter a CA server URL", Snackbar.LENGTH_SHORT).show()
+                messages.show(Snackbar.make(card, "Please enter a CA server URL", Snackbar.LENGTH_SHORT))
                 return@setOnClickListener
             }
 
@@ -1434,33 +1545,39 @@ class SettingsActivity : AppCompatActivity() {
                 try {
                     val settings = bootstrapSettingsRepository.deriveSettingsFromUrl(url)
                     if (settings == null) {
-                        Snackbar.make(card, getString(R.string.bootstrap_ca_url_refused), Snackbar.LENGTH_LONG).show()
+                        messages.show(Snackbar.make(card, getString(R.string.bootstrap_ca_url_refused), Snackbar.LENGTH_LONG))
                         return@launch
                     }
                     trustedComputingSettingsRepository.updateXkmsEndpoint(url)
 
-                    val client = BootstrapClient(settings)
+                    val client = BootstrapClient(settings, this@SettingsActivity)
                     val result = client.fetchCABundle()
 
                     val outcome = trustStoreRepository.importAll(
                         result.certificates,
-                        "Bootstrap (${result.method.displayName})"
+                        "Bootstrap (${result.method.displayName})",
+                        result.malformed
                     )
                     val message = importOutcomeMessage(
                         outcome,
                         successSuffix = " via ${result.method.displayName}"
                     )
 
-                    Snackbar.make(
+                    messages.show(Snackbar.make(
                         card,
                         message,
                         Snackbar.LENGTH_LONG
-                    ).show()
+                    ))
 
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: BootstrapFailedException) {
-                    val details = StringBuilder("All bootstrap methods failed:\n\n")
+                    val summary = if (e.lookupEndedDownload) {
+                        getString(R.string.bootstrap_lookup_stopped)
+                    } else {
+                        "All bootstrap methods failed:"
+                    }
+                    val details = StringBuilder(summary).append("\n\n")
                     for (attempt in e.attempts) {
                         details.append("${attempt.method.displayName}: ${attempt.error.message}\n\n")
                     }
@@ -1468,15 +1585,15 @@ class SettingsActivity : AppCompatActivity() {
                         .setTitle("Bootstrap Failed")
                         .setMessage(details.toString().trim())
                         .setPositiveButton("OK", null)
-                        .show()
+                        .showCounted()
                 } catch (e: NoMethodsConfiguredException) {
                     MaterialAlertDialogBuilder(this@SettingsActivity)
                         .setTitle("Bootstrap Failed")
                         .setMessage("No bootstrap methods are configured. Please enable at least one method in the Bootstrap Settings section.")
                         .setPositiveButton("OK", null)
-                        .show()
+                        .showCounted()
                 } catch (e: Exception) {
-                    Snackbar.make(card, "Failed: ${e.message}", Snackbar.LENGTH_LONG).show()
+                    messages.show(Snackbar.make(card, "Failed: ${e.message}", Snackbar.LENGTH_LONG))
                 } finally {
                     button.isEnabled = true
                 }
@@ -1572,7 +1689,7 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        val keySpinner = Spinner(this).apply {
+        val keySpinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -1826,7 +1943,7 @@ class SettingsActivity : AppCompatActivity() {
                 )
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /** Shows the [mediaSigningStatus] line, from the store and the access as they are now. */
@@ -2226,7 +2343,7 @@ class SettingsActivity : AppCompatActivity() {
                 lifecycleScope.launch { repository.updateSealTimeout(hours) }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     /**
@@ -2249,7 +2366,7 @@ class SettingsActivity : AppCompatActivity() {
                 lifecycleScope.launch { repository.updateIdleTimeout(minutes) }
             }
             .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            .showCounted()
     }
 
     // -------------------------------------------------------------------------
@@ -2627,6 +2744,100 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     /**
+     * The number of days the certificates of a desktop's TPM keys are valid:
+     * the label, the field, a helper line and the text shown after a refused
+     * entry. The field has a parent of its own, so the "Set by your
+     * organisation" line lands directly under it.
+     */
+    private fun createTpmCertificateDaysSection(): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(0, dp(12), 0, 0)
+        val title = getString(R.string.settings_tpm_certificate_days_title)
+        addView(createSubsectionLabel(title))
+        addView(EditText(this@SettingsActivity).apply {
+            hint = title
+            // A number keyboard without its filter: the filter would turn a
+            // pasted "1.5" into 15, which must be refused instead.
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            setRawInputType(android.text.InputType.TYPE_CLASS_NUMBER)
+            setSingleLine(true)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+            setOnEditorActionListener { _, _, _ ->
+                if (!isInitializing) saveTpmCertificateDays()
+                false
+            }
+            setOnFocusChangeListener { _, hasFocus ->
+                when {
+                    isInitializing -> Unit
+                    hasFocus -> tpmCertificateDaysError?.visibility = View.GONE
+                    else -> saveTpmCertificateDays()
+                }
+            }
+            editTextTpmCertificateDays = this
+        })
+        addView(TextView(this@SettingsActivity).apply {
+            text = getString(R.string.settings_tpm_certificate_days_error)
+            setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_BodySmall)
+            setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, androidx.appcompat.R.attr.colorError))
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+            tpmCertificateDaysError = this
+        })
+        addView(createExplanationText(getString(R.string.settings_tpm_certificate_days_desc)))
+    }
+
+    /**
+     * Stores the number of days the user entered. An empty entry and one that
+     * is not a whole number from 1 to [Int.MAX_VALUE] store nothing, and the
+     * field shows the value in force again; only the second is an error.
+     */
+    private fun saveTpmCertificateDays() {
+        val field = editTextTpmCertificateDays ?: return
+        val entry = field.text.toString().trim()
+        // Nothing entered. An error stays: the refused entry was replaced by this value.
+        if (entry == tpmCertificateDaysInForce.toString()) return
+        val days = entry.toIntOrNull()?.takeIf { it >= 1 }
+        tpmCertificateDaysError?.visibility =
+            if (days == null && entry.isNotEmpty()) View.VISIBLE else View.GONE
+        if (days != null && days != tpmCertificateDaysInForce) {
+            tpmCertificateDaysInForce = days
+            val repository = trustedComputingSettingsRepository
+            storeEntry(
+                write = {
+                    try {
+                        repository.updateTpmCertificateDays(days)
+                        days
+                    } catch (e: PolicyLockedException) {
+                        // Refused and audited: the policy's value is the one in force.
+                        repository.getSettings().tpmCertificateDays
+                    }
+                },
+                stored = { inForce ->
+                    tpmCertificateDaysStored = inForce
+                    if (inForce != days) showTpmCertificateDays(inForce)
+                },
+                // A later entry has a write of its own, which decides what is shown.
+                failed = {
+                    if (tpmCertificateDaysInForce == days) showTpmCertificateDays(tpmCertificateDaysStored)
+                }
+            )
+        }
+        field.setText(tpmCertificateDaysInForce.toString())
+    }
+
+    /**
+     * Shows [days] as the number of days in force. What the user is typing
+     * stays, unless the policy locks the field.
+     */
+    private fun showTpmCertificateDays(days: Int) {
+        val field = editTextTpmCertificateDays ?: return
+        val typing = field.hasFocus() && field.text.toString() != tpmCertificateDaysInForce.toString()
+        tpmCertificateDaysInForce = days
+        tpmCertificateDaysStored = days
+        if (!typing || field in policyLockedViews) field.setText(days.toString())
+    }
+
+    /**
      * Converts dp to pixels.
      */
     private fun dp(value: Int): Int = UIHelpers.dpToPxInt(this, value)
@@ -2659,14 +2870,16 @@ class SettingsActivity : AppCompatActivity() {
             when (result) {
                 is CAInitResult.Success -> {
                     importCACertToTrustStore(androidCA.getRootCertificate(), "xKey Root CA")
-                    Snackbar.make(binding.root, getString(R.string.ca_generated_success), Snackbar.LENGTH_SHORT).show()
+                    messages.show(Snackbar.make(binding.root, getString(R.string.ca_generated_success), Snackbar.LENGTH_SHORT))
                     updateCAStatus()
                 }
                 is CAInitResult.AlreadyInitialized -> {
                     updateCAStatus()
                 }
                 is CAInitResult.Error -> {
-                    Snackbar.make(binding.root, getString(R.string.ca_generated_error, result.message), Snackbar.LENGTH_LONG).show()
+                    messages.show(
+                        Snackbar.make(binding.root, getString(R.string.ca_generated_error, result.message), Snackbar.LENGTH_LONG)
+                    )
                     buttonGenerateRoot?.isEnabled = true
                     buttonGenerateRoot?.text = getString(R.string.ca_generate_root)
                 }
@@ -2676,7 +2889,7 @@ class SettingsActivity : AppCompatActivity() {
 
     private fun onGenerateIntermediateCA() {
         if (!androidCA.isRootCAGenerated()) {
-            Snackbar.make(binding.root, getString(R.string.ca_root_required), Snackbar.LENGTH_SHORT).show()
+            messages.show(Snackbar.make(binding.root, getString(R.string.ca_root_required), Snackbar.LENGTH_SHORT))
             return
         }
 
@@ -2691,14 +2904,16 @@ class SettingsActivity : AppCompatActivity() {
             when (result) {
                 is CAInitResult.Success -> {
                     importCACertToTrustStore(androidCA.getIntermediateCertificate(), "xKey Intermediate CA")
-                    Snackbar.make(binding.root, getString(R.string.ca_generated_success), Snackbar.LENGTH_SHORT).show()
+                    messages.show(Snackbar.make(binding.root, getString(R.string.ca_generated_success), Snackbar.LENGTH_SHORT))
                     updateCAStatus()
                 }
                 is CAInitResult.AlreadyInitialized -> {
                     updateCAStatus()
                 }
                 is CAInitResult.Error -> {
-                    Snackbar.make(binding.root, getString(R.string.ca_generated_error, result.message), Snackbar.LENGTH_LONG).show()
+                    messages.show(
+                        Snackbar.make(binding.root, getString(R.string.ca_generated_error, result.message), Snackbar.LENGTH_LONG)
+                    )
                     buttonGenerateIntermediate?.isEnabled = true
                     buttonGenerateIntermediate?.text = getString(R.string.ca_generate_intermediate)
                 }
@@ -2722,10 +2937,10 @@ class SettingsActivity : AppCompatActivity() {
                     }
                     updateCAStatus()
                     val message = if (reset) "CA reset complete" else getString(R.string.ca_reset_failed)
-                    Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG).show()
+                    messages.show(Snackbar.make(binding.root, message, Snackbar.LENGTH_LONG))
                 }
             }
-            .show()
+            .showCounted()
     }
 
     private suspend fun importCACertToTrustStore(cert: X509Certificate, label: String) {
@@ -2770,17 +2985,85 @@ class SettingsActivity : AppCompatActivity() {
     // Config Save Methods
     // -------------------------------------------------------------------------
 
-    private fun saveCurrentCASubjectConfig() {
-        lifecycleScope.launch {
-            trustedComputingSettingsRepository.updateCASubject(
-                org = editTextCAOrg?.text?.toString()?.trim() ?: "",
-                ou = editTextCAOU?.text?.toString()?.trim() ?: "",
-                locality = editTextCALocality?.text?.toString()?.trim() ?: "",
-                province = editTextCAProvince?.text?.toString()?.trim() ?: "",
-                country = editTextCACountry?.text?.toString()?.trim() ?: "",
-                cn = editTextCACN?.text?.toString()?.trim() ?: ""
-            )
+    /**
+     * Stores what the user entered into a field: [write] stores it, and
+     * [stored] gets its result on the main thread. When the settings cannot be
+     * written, [failed] runs there instead and the user is told.
+     *
+     * The write outlives this screen, so an entry made just before the user
+     * leaves it is kept. Once the screen is destroyed neither [stored] nor
+     * [failed] runs, but the user is still told of a failure.
+     *
+     * Entries are stored in the order they were made:
+     * [CoroutineStart.UNDISPATCHED] queues this one before the call returns.
+     * The next one is written only after the result of this one was handed
+     * over, so the results arrive in that order too.
+     */
+    private fun <T> storeEntry(write: suspend () -> T, stored: (T) -> Unit = {}, failed: () -> Unit = {}) {
+        enteredWrites.launch(start = CoroutineStart.UNDISPATCHED) {
+            enteredInOrder.withLock {
+                try {
+                    val result = write()
+                    withContext(Dispatchers.Main) { if (!isDestroyed) stored(result) }
+                } catch (e: IOException) {
+                    Log.e(TAG, "A setting the user entered could not be stored", e)
+                    withContext(Dispatchers.Main) {
+                        if (!isDestroyed) failed()
+                        showNotSaved()
+                    }
+                }
+            }
         }
+    }
+
+    /** Tells the user that an entry was not stored, also when this screen is no longer in front. */
+    private fun showNotSaved() {
+        val text = getString(R.string.settings_not_saved)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            messages.show(Snackbar.make(binding.root, text, Snackbar.LENGTH_LONG))
+        } else {
+            Toast.makeText(applicationContext, text, Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /**
+     * Stores the entry of a field that still has the focus: leaving the screen
+     * does not take the focus away, so the field's own listener stays silent.
+     * A subject that could not be written is tried again here.
+     * Before the load ends there is no entry, only fields not yet filled.
+     */
+    override fun onPause() {
+        super.onPause()
+        if (!oneShotSettingsLoaded) return
+        saveTpmCertificateDays()
+        saveCurrentCASubjectConfig()
+    }
+
+    /**
+     * Stores the subject in the fields when it differs from the one last given
+     * to the store. One that could not be written counts as not given, so it
+     * is written again the next time the user leaves a field or the screen.
+     */
+    private fun saveCurrentCASubjectConfig() {
+        val repository = trustedComputingSettingsRepository
+        val subject = buildCASubjectFromFields()
+        if (subject == caSubjectEntered) return
+        caSubjectEntered = subject
+        storeEntry(
+            write = {
+                repository.updateCASubject(
+                    org = subject.org,
+                    ou = subject.ou,
+                    locality = subject.locality,
+                    province = subject.province,
+                    country = subject.country,
+                    cn = subject.cn
+                )
+            },
+            stored = { caSubjectStored = subject },
+            // Not for a later entry, even an equal one: that has a write of its own.
+            failed = { if (caSubjectEntered === subject) caSubjectEntered = caSubjectStored }
+        )
     }
 
     /**
@@ -2800,8 +3083,6 @@ class SettingsActivity : AppCompatActivity() {
         lifecycleScope.launch {
             bootstrapSettingsRepository.updateDaneSettings(
                 serverUrl = editTextDaneServerUrl?.text?.toString()?.trim(),
-                dnsServer = editTextDaneDnsServer?.text?.toString()?.trim()?.ifBlank { BootstrapSettingsData.DEFAULT_DNS_SERVER },
-                dnsOverTls = switchDaneDot?.isChecked,
                 requireDnssec = switchDaneDnssec?.isChecked
             )
         }
@@ -2815,7 +3096,7 @@ class SettingsActivity : AppCompatActivity() {
             )
             // A refused key writes nothing; the typed text stays so the user can correct it.
             if (!saved) {
-                Snackbar.make(binding.root, getString(R.string.bootstrap_noise_key_refused), Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(binding.root, getString(R.string.bootstrap_noise_key_refused), Snackbar.LENGTH_LONG))
             }
         }
     }
@@ -2828,7 +3109,17 @@ class SettingsActivity : AppCompatActivity() {
             )
             // A refused pin writes nothing; the typed text stays so the user can correct it.
             if (!saved) {
-                Snackbar.make(binding.root, getString(R.string.bootstrap_spki_pin_refused), Snackbar.LENGTH_LONG).show()
+                messages.show(Snackbar.make(binding.root, getString(R.string.bootstrap_spki_pin_refused), Snackbar.LENGTH_LONG))
+            }
+        }
+    }
+
+    private fun saveCurrentDnsServers() {
+        val servers = BootstrapSettingsData.dnsServersFrom(editTextDnsServers?.text?.toString().orEmpty())
+        lifecycleScope.launch {
+            // A refused entry writes nothing; the typed text stays so the user can correct it.
+            if (!bootstrapSettingsRepository.updateNameLookupSettings(dnsServers = servers)) {
+                messages.show(Snackbar.make(binding.root, getString(R.string.bootstrap_dns_servers_refused), Snackbar.LENGTH_LONG))
             }
         }
     }
@@ -2859,6 +3150,10 @@ class SettingsActivity : AppCompatActivity() {
      * once. Both passes run under [populateUi], and the listener guard is not
      * released until both have landed. The [guardedControls] are disabled
      * before this is called and enabled when the guard is first released.
+     *
+     * The enterprise policy can change while the screen is open. It locks its
+     * controls, and the switches it decides follow it in
+     * [followPolicySwitches]; neither is part of the initial load.
      */
     private fun loadSettings() {
         lifecycleScope.launch {
@@ -2870,7 +3165,10 @@ class SettingsActivity : AppCompatActivity() {
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 com.automatethethings.xkey.enterprise.enterprisePolicyFlow(this@SettingsActivity)
-                    .collect { applyPolicyLocks(it) }
+                    .collectLatest {
+                        applyPolicyLocks(it)
+                        followPolicySwitches()
+                    }
             }
         }
         lifecycleScope.launch {
@@ -2901,6 +3199,7 @@ class SettingsActivity : AppCompatActivity() {
             PolicyLockedControl.REQUIRE_IDEVID -> switchRequireIDevID
             PolicyLockedControl.FULL_ATTESTATION -> switchFullAttestation
             PolicyLockedControl.TRUST_NEW_DEVICES -> switchTrustNewDevices
+            PolicyLockedControl.TPM_CERTIFICATE_DAYS -> editTextTpmCertificateDays
             PolicyLockedControl.NATIVE_USB -> switchUsbNative
             PolicyLockedControl.TCP_HSM -> switchTcpHsm
         }
@@ -3004,6 +3303,7 @@ class SettingsActivity : AppCompatActivity() {
         editTextCAProvince,
         editTextCACountry,
         editTextCACN,
+        editTextTpmCertificateDays,
         platformCARadioGroup,
         switchRequireIDevID,
         switchFullAttestation,
@@ -3018,16 +3318,16 @@ class SettingsActivity : AppCompatActivity() {
         checkboxNoise,
         checkboxSpki,
         checkboxDirect,
-        switchDaneDot,
         switchDaneDnssec,
         editTextDaneServerUrl,
-        editTextDaneDnsServer,
         editTextNoiseServerAddress,
         editTextNoiseStaticKey,
         editTextSpkiServerUrl,
         editTextSpkiPinSha256,
         editTextDirectServerUrl,
-        spinnerBootstrapTimeout
+        spinnerBootstrapTimeout,
+        spinnerNameLookup,
+        editTextDnsServers
     )
 
     /**
@@ -3054,13 +3354,14 @@ class SettingsActivity : AppCompatActivity() {
             buttonOpenSystemSettings?.visibility = if (credSettings.isEnabled) View.VISIBLE else View.GONE
         }
 
-        // Load USB settings
+        // Load USB and Trusted Computing settings. What followPolicySwitches
+        // has shown is at least as new as these values.
+        // An entry made on this screen before it was opened again may still be
+        // on its way to the store.
+        awaitEnteredWrites()
         val usbHsmSettings = usbHsmSettingsRepository.getSettings()
-        switchUsbNative?.isChecked = usbHsmSettings.nativeUsbEnabled
-        switchTcpHsm?.isChecked = usbHsmSettings.tcpHsmEnabled
-
-        // Load Trusted Computing settings
         val tcSettings = trustedComputingSettingsRepository.getSettings()
+        if (!policySwitchesFollowed) showPolicySwitches(usbHsmSettings, tcSettings)
         switchTrustedComputing?.isChecked = tcSettings.enabled
         trustedComputingConditionalContainer?.visibility = if (tcSettings.enabled) View.VISIBLE else View.GONE
         when (tcSettings.caSource) {
@@ -3070,9 +3371,6 @@ class SettingsActivity : AppCompatActivity() {
         }
         applyCASourceVisibility(tcSettings.caSource)
         editTextCAUrl?.setText(tcSettings.xkmsEndpoint ?: "")
-        switchRequireIDevID?.isChecked = tcSettings.requireTrustedIDevID
-        switchFullAttestation?.isChecked = tcSettings.requireFullAttestation
-        switchTrustNewDevices?.isChecked = tcSettings.trustNewDevices
 
         // Load CA subject fields
         editTextCAOrg?.setText(tcSettings.caSubjectOrganization)
@@ -3081,6 +3379,9 @@ class SettingsActivity : AppCompatActivity() {
         editTextCAProvince?.setText(tcSettings.caSubjectProvince)
         editTextCACountry?.setText(tcSettings.caSubjectCountry)
         editTextCACN?.setText(tcSettings.caSubjectCommonName)
+        // As the fields give it back, so that fields nobody changed are no entry.
+        caSubjectStored = buildCASubjectFromFields()
+        caSubjectEntered = caSubjectStored
 
         // Load CA status
         updateCAStatus()
@@ -3106,8 +3407,6 @@ class SettingsActivity : AppCompatActivity() {
         checkboxDane?.isChecked = bootstrapSettings.daneEnabled
         daneConfigContainer?.visibility = if (bootstrapSettings.daneEnabled) View.VISIBLE else View.GONE
         editTextDaneServerUrl?.setText(bootstrapSettings.daneServerUrl)
-        editTextDaneDnsServer?.setText(bootstrapSettings.daneDnsServer)
-        switchDaneDot?.isChecked = bootstrapSettings.daneDnsOverTls
         switchDaneDnssec?.isChecked = bootstrapSettings.daneRequireDnssec
 
         checkboxNoise?.isChecked = bootstrapSettings.noiseEnabled
@@ -3128,11 +3427,55 @@ class SettingsActivity : AppCompatActivity() {
         if (timeoutIndex >= 0) {
             spinnerBootstrapTimeout?.setSelection(timeoutIndex)
         }
+        showNameLookup(bootstrapSettings.nameLookup)
+        spinnerNameLookup?.setSelection(bootstrapSettings.nameLookup.ordinal)
+        editTextDnsServers?.setText(bootstrapSettings.dnsServers.joinToString("\n"))
 
         // Load PIN Management status
         val pinSettings = pinSettingsRepository.getSettings()
         soPinStatusText?.text = "SO PIN: ${if (pinSettings.soPinSet) "Set" else "Not Set"}"
         userPinStatusText?.text = "User PIN: ${if (pinSettings.userPinSet) "Set" else "Not Set"}"
+    }
+
+    /**
+     * Keeps the switches the enterprise policy decides at the value in force
+     * until cancelled.
+     *
+     * It collects the repositories' own flows, which apply the policy, instead
+     * of reading them once per policy: a value read while a write of the user
+     * is still under way is replaced as soon as that write is stored. A failed
+     * read leaves the switches as they are until the next policy, or until the
+     * screen is started again.
+     */
+    private suspend fun followPolicySwitches() {
+        try {
+            combine(
+                usbHsmSettingsRepository.settingsFlow,
+                trustedComputingSettingsRepository.settingsFlow,
+                ::Pair
+            ).collect { (usb, trustedComputing) ->
+                populateUi { showPolicySwitches(usb, trustedComputing) }
+                policySwitchesFollowed = true
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Settings unreadable; the switches the policy decides stay as shown", e)
+        }
+    }
+
+    /**
+     * Sets the controls the enterprise policy decides, and nothing else,
+     * without suspending; call it inside [populateUi], so their listeners do
+     * not store the value.
+     */
+    private fun showPolicySwitches(usb: UsbHsmSettingsData, trustedComputing: TrustedComputingSettingsData) {
+        switchUsbNative?.isChecked = usb.nativeUsbEnabled
+        switchTcpHsm?.isChecked = usb.tcpHsmEnabled
+        switchRequireIDevID?.isChecked = trustedComputing.requireTrustedIDevID
+        switchFullAttestation?.isChecked = trustedComputing.requireFullAttestation
+        switchTrustNewDevices?.isChecked = trustedComputing.trustNewDevices
+        showTpmCertificateDays(trustedComputing.tpmCertificateDays)
     }
 
     /**
@@ -3161,7 +3504,7 @@ class SettingsActivity : AppCompatActivity() {
             setTextColor(UIHelpers.resolveThemeColor(this@SettingsActivity, com.google.android.material.R.attr.colorOnSurfaceVariant))
         })
 
-        val spinner = Spinner(this).apply {
+        val spinner = CountedSpinner(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -3290,6 +3633,24 @@ class SettingsActivity : AppCompatActivity() {
             else -> super.onOptionsItemSelected(item)
         }
     }
+
+    internal companion object {
+        /** Outlives every screen: an entry the user made is stored after its screen is gone. */
+        private val enteredWrites = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+        /**
+         * Held while an entry is stored and its result is handed to the
+         * screen; it serves those who wait in the order they came.
+         */
+        private val enteredInOrder = Mutex()
+
+        /**
+         * Returns once every entry made so far is stored, or has failed to be,
+         * and its screen has the result. That needs the main thread: never
+         * block it to wait here.
+         */
+        suspend fun awaitEnteredWrites() = enteredInOrder.withLock { }
+    }
 }
 
 /** The keys the media-signing picker offers: signing and FIDO2 keys MediaSigningService signs with and SignatureVerifier verifies. */
@@ -3317,6 +3678,8 @@ internal fun keysUnderGeneralAlias(keys: List<KeyEntity>, aliasOf: (KeyEntity) -
 /** The line under a setting the enterprise policy decides. */
 internal const val POLICY_LOCK_SUMMARY = "Set by your organisation"
 
+private const val TAG = "SettingsActivity"
+
 /** The banner shown while the enterprise policy cannot be read. */
 internal const val POLICY_UNREADABLE_MESSAGE =
     "Your organisation's policy cannot be read, so its settings are at their strictest. " +
@@ -3329,6 +3692,7 @@ internal enum class PolicyLockedControl {
     REQUIRE_IDEVID,
     FULL_ATTESTATION,
     TRUST_NEW_DEVICES,
+    TPM_CERTIFICATE_DAYS,
     NATIVE_USB,
     TCP_HSM,
 }
@@ -3336,8 +3700,8 @@ internal enum class PolicyLockedControl {
 /**
  * The controls [policy] locks, by the same rules the settings repositories
  * use to refuse a write: `fido2_always_uv`, `phone_attestation_biometric_policy`,
- * a forcing `attestation_mode`, `pairing_allow_unattestable_devices = false`
- * and the transport fields set false. An unreadable policy locks them all;
+ * a forcing `attestation_mode`, `pairing_allow_unattestable_devices = false`,
+ * `phone_tpm_certificate_validity` and the transport fields set false. An unreadable policy locks them all;
  * no policy locks none. The time-window cap only bounds the choice, so it
  * locks nothing here.
  */
@@ -3353,6 +3717,7 @@ internal fun policyLockedControls(policy: EffectivePolicy): Set<PolicyLockedCont
             add(PolicyLockedControl.FULL_ATTESTATION)
         }
         if (phone.pairingAllowUnattestableDevices == false) add(PolicyLockedControl.TRUST_NEW_DEVICES)
+        if (phone.phoneTpmCertificateDays != null) add(PolicyLockedControl.TPM_CERTIFICATE_DAYS)
         if (phone.phoneAllowNativeUsb == false) add(PolicyLockedControl.NATIVE_USB)
         if (phone.phoneAllowTcpTransport == false) add(PolicyLockedControl.TCP_HSM)
     }

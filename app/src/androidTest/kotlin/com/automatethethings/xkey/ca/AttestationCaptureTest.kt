@@ -22,6 +22,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.util.Base64
+import java.util.UUID
 
 /**
  * Captures a genuine Keystore attestation chain to a file the desktop
@@ -33,16 +34,21 @@ import java.util.Base64
  * lenient enough to accept that would also accept a neighbouring SEQUENCE that
  * merely happened to decode, so the fixtures could not tell a correct parser
  * from an over-permissive one. Only bytes from a real device can.
+ *
+ * The identity is one of the test's own: its keys and preferences carry an id
+ * made for this run, so [tearDown] deletes nothing the app holds.
  */
 @RunWith(AndroidJUnit4::class)
 class AttestationCaptureTest {
 
     private val context: Context = ApplicationProvider.getApplicationContext()
-    private val identity = DeviceIdentity(context)
+    private val ownName = "identity_capture_test_${UUID.randomUUID()}"
+    private val identity = DeviceIdentity(context, aliasPrefix = "${ownName}_", prefsName = ownName)
 
     @After
     fun tearDown() {
         identity.reset()
+        context.deleteSharedPreferences(ownName)
     }
 
     @Test

@@ -97,7 +97,7 @@ internal fun otpauthUri(
 
 /**
  * Uses the charset-name overload: `URLEncoder.encode(String, Charset)` is
- * API 33, above minSdk 28, and throws NoSuchMethodError below it.
+ * API 33, above minSdk 31, and throws NoSuchMethodError below it.
  */
 private fun percentEncode(value: String): String =
     URLEncoder.encode(value, Charsets.UTF_8.name()).replace("+", "%20")

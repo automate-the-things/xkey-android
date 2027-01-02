@@ -1,11 +1,11 @@
 # xKey Android Makefile
 
-.PHONY: help build clean test test-shard unit-shard-weights coverage-merge integration-test install \
+.PHONY: help build clean test test-shard unit-shard-weights coverage-merge integration-test protocol-test webauthn-test install \
 	lint lint-gates android-lint actionlint closing-links-test security trivy-fs ci ci-fast install-tools \
-	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle \
-	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test docker-build docker-build-toolchain docker-build-it \
+	tools-check tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native \
+	deps-check deps-check-test sbom sbom-check-test licence-check licence-check-test notices-fetch-test notices docker-build docker-build-toolchain docker-build-it \
 	docker-run toolchain-image it-image toolchain-image-id it-image-id image-history-check device-check coverage it-jvm-test it-jvm-test-shard \
-	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test store-graphics test-pkgs-test tlsproof
+	reaper-test revert-red-main-test code-review-test runner-select-test ci-tier-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test codeql-sources-test fetch-test e2eprobe-args-test goxkey-layout e2e-setup e2e-setup-usb e2e-device e2e-device-usb apt-retry-test in-toolchain-image-test gradle-retry-test ci-verify-signatures-test release-check release-version-test release-bundle-verify-test argon2-reference-kat store-graphics test-pkgs-test tlsproof
 
 .DEFAULT_GOAL := help
 
@@ -40,15 +40,25 @@ GRADLEW ?= ./gradlew
 # image's read-only cache, nothing downloads at run time.
 GRADLE := $(GRADLEW)$(if $(filter true,$(GRADLE_OFFLINE)), --offline)
 # The go-xkey desktop checkout the developer scripts build the conformance probe from.
-GOXKMS ?= $(HOME)/sources/go-xkey
-# A command-line GOXKMS=... is a recursively expanded variable: make would
+# The default is the checkout next to this repository: make runs in the
+# Makefile's own directory (the include above fails anywhere else), and CURDIR
+# is that directory whatever the caller's is (make -C).
+GOXKEY_DIR ?= $(CURDIR)/../go-xkey
+# A command-line GOXKEY_DIR=... is a recursively expanded variable: make would
 # expand any $(...) or $$ in the path before exporting it. Keep it literal.
-ifeq ($(origin GOXKMS),command line)
-override GOXKMS := $(value GOXKMS)
+ifeq ($(origin GOXKEY_DIR),command line)
+override GOXKEY_DIR := $(value GOXKEY_DIR)
 endif
-# Recipes read the checkout path as $$GOXKMS, a quoted shell variable, never as
-# $(GOXKMS) pasted into recipe text: see goxkey-layout.
-export GOXKMS
+# The same for the go-xkms checkout of webauthn-test. Without one on the
+# command line, scripts/webauthn-backend.sh reads the environment's or takes its
+# own default.
+ifeq ($(origin GOXKMS_DIR),command line)
+override GOXKMS_DIR := $(value GOXKMS_DIR)
+export GOXKMS_DIR
+endif
+# Recipes read the checkout path as $$GOXKEY_DIR, a quoted shell variable, never as
+# $(GOXKEY_DIR) pasted into recipe text: see goxkey-layout.
+export GOXKEY_DIR
 TRIVY ?= trivy
 TOOLS_BIN ?= $(HOME)/.local/bin
 
@@ -74,6 +84,12 @@ IMAGE_NAMESPACE ?= trusted
 # make leaves IMAGE_FRESH false and reuses tags as before.
 IMAGE_FRESH ?= false
 IMAGE_ID_DIR ?= build/image-ids
+# The toolchain image a job has pulled and checked (scripts/ci-image-cache.sh
+# pull), by its local tag; empty by default. The integration build then takes
+# the Android SDK, Gradle, the JDK and the warmed dependency cache from it, in
+# place of the Dockerfile's `fetch` and `warm` stages, and downloads none of
+# them. IMAGE_FRESH=true ignores it. Never set it from an unchecked name.
+SDK_IMAGE ?=
 # The run's trust class, read as scripts/ci-image-cache.sh reads it:
 # CI_CACHE_CLASS, else main for a push or schedule, mq for a merge queue run,
 # pr for the rest (a developer's make included). A main or mq run never keeps
@@ -103,7 +119,7 @@ help: ## Show this help
 	@echo ""
 	@echo "Usage: make [target]"
 	@echo ""
-	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(firstword $(MAKEFILE_LIST)) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(firstword $(MAKEFILE_LIST)) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2}'
 	@echo ""
 	@echo "Output:"
 	@echo "  Debug APK: $(DEBUG_APK)"
@@ -129,8 +145,10 @@ tlsproof: ## Build the TLS proof test app (tlsproof/README.md), never part of a 
 # so the target fails: the script exits 1 when the release guard refuses the
 # build with its own message and left no release artifact it should have
 # refused (make reports Error 1), 2 with GUARD BROKEN when it does not (Error 2).
-release-check: ## Build a release APK and App Bundle signed with a throwaway key; verify the signer (apksigner, jarsigner), bundletool validate and the bundle's versionCode
+# Then scripts/native-lib-check.sh looks at the native library in the APK.
+release-check: ## Build a release APK and App Bundle signed with a throwaway key; verify the signer (apksigner, jarsigner), bundletool validate, the bundle's versionCode and the native library
 	GRADLE="$(GRADLE)" ./scripts/release-check.sh
+	scripts/native-lib-check.sh app/build/outputs/apk/release/app-release.apk
 
 # build/docker/ is tracked source (the devcontainer image), so the root build/
 # is emptied around it, never removed. Gradle's clean is app:clean and
@@ -224,7 +242,14 @@ lint: android-lint ## Android lint on the debug variant (the repository's own ga
 # of lint: CI's lint-gates job runs `make lint-gates` in parallel with the
 # image job's `make lint`, so nothing runs twice there. It runs without -k,
 # so the first failing gate ends the run.
-lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals
+lint-gates: actionlint closing-links-test revert-red-main-test runner-select-test ci-tier-test reaper-test build-image-test image-build-args-test image-tag-test ci-android-sdk-test codeql-sources-test fetch-test apt-retry-test in-toolchain-image-test gradle-retry-test deps-check-test sbom-check-test licence-check-test notices-fetch-test code-review-test ci-verify-signatures-test e2eprobe-args-test test-pkgs-test release-version-test release-bundle-verify-test argon2-reference-kat ## actionlint over .github/workflows + GO_TEST_PKGS's narrowing of test and it-jvm-test + the signature check's fixtures + the revert workflow's closing-link and resume fixtures + the review workflow's fixtures + the reaper's fixtures + the concurrent image build fixtures + the image build-argument guard + the image tag's index sums + the CodeQL job's Android SDK + the CodeQL database's C files and ABIs + deps-check's fixtures (offline) + the SBOM check's and the licence check's fixtures + the fetch of the notices' files + the image download helper's fixtures + the image builds' apt retries + the toolchain image's Gradle download retry + the toolchain launcher's cgroup parent and CPU cap + the desktop probe's arguments in the developer scripts + the release tag's versionCode mapping + the App Bundle verifier's refusals + the Argon2 source against its known answers
+
+# The Argon2 reference implementation of app/src/main/cpp, compiled for this
+# host with gcc: SHA256SUMS, the pin and passphrase records of
+# app/src/test/resources/argon2-kat/vectors.json, and the JNI function, called
+# by a host JVM and with memory and threads that cannot be had.
+argon2-reference-kat: ## Compile the app's Argon2 C source for this host and check it against the known answers (needs gcc, jq and a JDK)
+	scripts/argon2-kat/reference-kat.sh
 
 android-lint: ## Android lint on the debug variant (abortOnError, see app/build.gradle.kts)
 	$(GRADLE) lintDebug
@@ -277,10 +302,16 @@ image-build-args-test: ## Test that no Dockerfile ARG/ENV, Makefile or script bu
 image-tag-test: ## Test that the package index sums move the integration image tag and never the toolchain's, and scripts/apt-index-sum.sh against a stubbed docker (bash)
 	./scripts/image-tag-test.sh
 
+ci-android-sdk-test: ## Test that a CI job takes the Android SDK out of the published toolchain image, or from archives checked against scripts/tool-pins.sh, against a stubbed docker (bash)
+	./scripts/ci-android-sdk-test.sh
+
+codeql-sources-test: ## Test that scripts/codeql-sources.sh refuses a CodeQL database without one of the app's C files and a native build without one of its ABIs, against made-up ones, and that codeql.yml runs it (bash, git, jq and the JDK's jar; offline)
+	./scripts/codeql-sources-test.sh
+
 fetch-test: ## Test build/docker/devcontainer/fetch.sh, the image download helper, against a stubbed curl: the primary path, the GitHub API asset fallback among several assets, bad release JSON, API failures, checksum rejection, and redirects to a GitHub release (bash, offline)
 	./scripts/fetch-test.sh
 
-e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both, running each against the default go-xkey checkout and a GOXKMS override, and the setup targets against a stubbed Gradle and adb under -j, with a GOXKMS holding shell syntax, and without a checkout (bash, offline)
+e2eprobe-args-test: ## Test scripts/e2eprobe-args.sh, the desktop probe's arguments, against old and new probe sources, scripts/goxkey-layout.sh against fake go-xkey and go-xkms trees, and that dev-interactive.sh and e2e-setup use both, running each against the go-xkey checkout next to the repository and a GOXKEY_DIR override, the setup targets against a stubbed Gradle and adb under -j, with a GOXKEY_DIR holding shell syntax, and without a checkout, webauthn-backend.sh's go-xkms checkout, also through webauthn-test, and that make help lists every described target (bash, offline)
 	./scripts/e2eprobe-args-test.sh
 
 apt-retry-test: ## Test that every Dockerfile stage running apt-get has build/docker/devcontainer/apt-retries.conf, and that apt-get update with it recovers from HTTP 500s of a loopback stub mirror and still fails on one that always fails (bash, apt-get, java; offline, unprivileged)
@@ -317,7 +348,7 @@ install-tools: ## Install the pinned, checksum-verified trivy into $(TOOLS_BIN)
 	./scripts/install-trivy.sh $(TOOLS_BIN)
 
 # The tool check fails closed when a tool is missing or off its pin.
-tools-check: tools-check-trivy tools-check-actionlint tools-check-gradle ## Fail when a pinned tool is missing or off its pin
+tools-check: tools-check-trivy tools-check-actionlint tools-check-gradle tools-check-native ## Fail when a pinned tool is missing or off its pin
 
 tools-check-trivy:
 	@$(TRIVY) --version 2>/dev/null | grep -qx "Version: $(TRIVY_VERSION)" \
@@ -335,6 +366,14 @@ tools-check-gradle:
 	@v=$$($(GRADLE) --version 2>/dev/null | awk '$$1 == "Gradle" { print $$2; exit }'); \
 		[ -n "$$v" ] || { echo "$(GRADLE) --version failed: no Gradle to run the gates"; exit 1; }; \
 		[ "$$v" = "$(GRADLE_VERSION)" ] || { echo "$(GRADLE) is Gradle $$v, not GRADLE_VERSION=$(GRADLE_VERSION) (scripts/tool-pins.sh)"; exit 1; }
+
+# Gradle takes the NDK and CMake versions from the version catalog, the image
+# installs those of scripts/tool-pins.sh: both must name the same ones.
+tools-check-native:
+	@grep -qxF 'ndk = "$(ANDROID_NDK)"' gradle/libs.versions.toml \
+		|| { echo "gradle/libs.versions.toml is not on ANDROID_NDK=$(ANDROID_NDK) (scripts/tool-pins.sh)"; exit 1; }
+	@grep -qxF 'cmake = "$(ANDROID_CMAKE)"' gradle/libs.versions.toml \
+		|| { echo "gradle/libs.versions.toml is not on ANDROID_CMAKE=$(ANDROID_CMAKE) (scripts/tool-pins.sh)"; exit 1; }
 
 # Fail on a library behind a release older than 7 days, report a younger one. The one stage that needs the network: it runs
 # Gradle without --offline. Exemptions: scripts/deps-check-exempt.txt.
@@ -361,11 +400,23 @@ sbom: ## Write the release APK's CycloneDX JSON SBOM, every dependency on releas
 sbom-check-test: ## Test sbom-check.sh, the SBOM's shape check, against a small SBOM and broken copies of it (bash + jq, offline)
 	./scripts/sbom-check-test.sh
 
-licence-check: sbom ## Generate the release SBOM and fail on a dependency whose licence docs/licence-allowlist does not cover (needs jq)
-	./scripts/licence-check.sh $(SBOM) docs/licence-allowlist
+# The one file of notices: the app's Licences screen reads it and a release
+# publishes it.
+NOTICES := app/src/main/res/raw/third_party_notices.md
+NOTICES_FILES := app/build/reports/sbom/notices-files.tsv
+notices: sbom ## Write the third-party notices from the release SBOM and the files of its parts (needs jq, a JDK and the network); commit the result
+	NOTICES_SBOM=$(CURDIR)/$(SBOM) NOTICES_OUT=$(CURDIR)/$(NOTICES_FILES) \
+	  $(GRADLE) --no-configuration-cache --init-script scripts/notices.init.gradle :app:noticesParts
+	./scripts/notices.sh $(SBOM) $(NOTICES_FILES) $(NOTICES)
 
-licence-check-test: ## Test licence-check.sh, the dependency licence check, against small SBOMs and allowlists (bash + jq, offline)
+licence-check: sbom ## Generate the release SBOM and fail on a dependency whose licence docs/licence-allowlist does not cover or that has no entry in the notices, or one whose licence text is another licence's, cut short or not closed (needs jq)
+	./scripts/licence-check.sh $(SBOM) docs/licence-allowlist $(NOTICES)
+
+licence-check-test: ## Test licence-check.sh, the dependency licence check, and notices.sh, which writes the notices it reads, against small SBOMs and allowlists (bash + jq + jar, offline)
 	./scripts/licence-check-test.sh
+
+notices-fetch-test: ## Test that scripts/notices.init.gradle tells an archive that was never published from one that could not be fetched, with the real Gradle and a small repository on the loopback address (bash + jq + a JDK + Gradle, offline)
+	GRADLEW="$(GRADLEW)" ./scripts/notices-fetch-test.sh
 
 docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and integration images (skips a tag the daemon holds)
 
@@ -390,8 +441,11 @@ docker-build: docker-build-toolchain docker-build-it ## Build the toolchain and 
 # APT_INDEX_SUM (scripts/apt-index-sum.sh), goes to
 # the integration build alone too, whose stage declares it and runs
 # `apt-get upgrade`, so a new sum rebuilds with the fixed packages.
+# With SDK_IMAGE set (above) the integration build takes its `fetch` and `warm`
+# stages from that image; a toolchain build never does, nor a fresh one.
 DOCKER_BUILD_IMAGE = env $(DOCKER_BUILD) --label "ci.image.repository=$${tag%%:*}" --target $(2) \
-	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}")
+	$(if $(filter integration,$(2)),--build-arg "APK_INDEX_SUM=$${APK_INDEX_SUM:-}" --build-arg "APT_INDEX_SUM=$${APT_INDEX_SUM:-}" $(SDK_CONTEXTS))
+SDK_CONTEXTS = $(if $(filter true,$(IMAGE_FRESH)),,$(if $(SDK_IMAGE),--build-context "fetch=docker-image://$(SDK_IMAGE)" --build-context "warm=docker-image://$(SDK_IMAGE)"))
 reuse_or_build = iid="$(IMAGE_ID_DIR)/$(1).iid" id=; mkdir -p "$(IMAGE_ID_DIR)" && rm -f "$$iid" "$(IMAGE_ID_DIR)/$(1).tag" || exit; \
 	if [ "$(IMAGE_FRESH)" = true ]; then \
 		case "$(BASE_IMAGE)" in *@sha256:*) ;; *) echo "BASE_IMAGE=$(BASE_IMAGE) is not pinned by digest (scripts/tool-pins.sh)"; exit 1 ;; esac; \
@@ -512,44 +566,65 @@ webauthn-test: device-check ## Run the WebAuthn E2E against the go-xkms relying 
 	@echo ""
 	@echo "Stop the backend with: ./scripts/webauthn-backend.sh stop"
 
-# goxkey-layout reads the checkout path from the environment ($$GOXKMS, exported
+# goxkey-layout reads the checkout path from the environment ($$GOXKEY_DIR, exported
 # above) as one quoted shell argument: make never pastes it into recipe text,
 # so a quote, $$(...) or backquote in a directory name stays part of the path.
 goxkey-layout:
-	@./scripts/goxkey-layout.sh "$$GOXKMS"
+	@./scripts/goxkey-layout.sh "$$GOXKEY_DIR"
 
 # e2e-device and e2e-device-usb set up the phone only: they need Gradle and adb,
 # not a desktop checkout, so a probe run from go-xkms/xkey uses them directly.
-e2e-device: install ## Configure a connected device/emulator for a conformance probe built elsewhere (TCP pairing on, adb forward :8444; no desktop checkout)
+# e2e-device prints one line "link public key: <base64>", the key a paired
+# desktop stores for the phone. am instrument prints a status only with -r and
+# exits 0 when the test failed, and adb shell may end lines with a carriage
+# return, so the recipe reads the status line itself; a second key brings a
+# newline into the value, which the character check refuses.
+# Both pass "settings app" to the step that sets a setting: by default a test run
+# has settings of its own, which end with it.
+e2e-device: install ## Configure a connected device/emulator for a conformance probe built elsewhere (TCP pairing on, adb forward :8444, prints the phone's link public key; no desktop checkout)
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
+		-e settings app \
 		-e class com.automatethethings.xkey.e2e.TcpHsmSettingEnabler \
 		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
+	@out=$$($(ADB) shell am instrument -w -r \
+		-e class com.automatethethings.xkey.e2e.LinkKeyReporter \
+		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner 2>&1); rc=$$?; \
+	key=$$(printf '%s\n' "$$out" | tr -d '\r' | sed -n 's/^INSTRUMENTATION_STATUS: linkPublicKey=//p'); \
+	[ "$$rc" -eq 0 ] || key=; \
+	case $$key in \
+	'' | *[!A-Za-z0-9+/=]*) \
+		printf '%s\n' "$$out" >&2; \
+		echo "e2e-device: the device did not report exactly one link public key (LinkKeyReporter, adb exit $$rc); its output is above" >&2; \
+		exit 1 ;; \
+	esac; \
+	printf 'link public key: %s\n' "$$key"
 	$(ADB) forward tcp:8444 tcp:8444
 
 e2e-device-usb: install ## Configure a connected test device for a conformance probe built elsewhere, over USB (native USB on, no adb forward; no desktop checkout)
 	$(GRADLE) assembleDebugAndroidTest
 	$(ADB) install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 	$(ADB) shell am instrument -w \
+		-e settings app \
 		-e class com.automatethethings.xkey.e2e.NativeUsbSettingEnabler \
 		com.automatethethings.xkey.debug.test/com.automatethethings.xkey.XKeyTestRunner
 
-# e2e-setup and e2e-setup-usb are for the probe that builds from $$GOXKMS: the
+# e2e-setup and e2e-setup-usb are for the probe that builds from $$GOXKEY_DIR: the
 # layout check is their only prerequisite and the device setup runs in a
 # sub-make from the recipe, so even under make -j (or -j in MAKEFLAGS) Gradle
 # and adb start only after the check has passed. The printed probe command
-# anchors a relative $$GOXKMS to make's working directory, where the check and
+# anchors a relative $$GOXKEY_DIR to make's working directory, where the check and
 # the argument helper resolved it, so the pasted cd neither reads a leading '-'
 # as an option nor follows CDPATH to another checkout. The anchor is make's
 # physical directory, kept whole (a trailing newline in its name survives),
-# and the cd is -P: a 'link/..' in $$GOXKMS resolves through the filesystem,
+# and the cd is -P: a 'link/..' in $$GOXKEY_DIR resolves through the filesystem,
 # as the check and the helper resolved it, not by dropping 'link'.
 e2e-setup: goxkey-layout ## Configure a connected device/emulator for the go-xkey conformance probe
 	@$(MAKE) --no-print-directory e2e-device
 	@echo ""
 	@echo "Now launch the app and switch BLE on, then run:"
-	@printf '  cd -P %s && go run ./cmd/e2eprobe %s\n' "$$(bash -c 'case $$1 in /*) ;; *) d=$$(pwd -P && printf x) && set -- "$${d%?x}/$$1" ;; esac; printf %q "$$1"' goxkms "$$GOXKMS")" "$$(./scripts/e2eprobe-args.sh "$$GOXKMS" localhost:8444)"
+	@printf '  cd -P %s && go run ./cmd/e2eprobe %s\n' "$$(bash -c 'case $$1 in /*) ;; *) d=$$(pwd -P && printf x) && set -- "$${d%?x}/$$1" ;; esac; printf %q "$$1"' goxkey "$$GOXKEY_DIR")" "$$(./scripts/e2eprobe-args.sh "$$GOXKEY_DIR" localhost:8444)"
 	@echo "Approve the pairing dialog on the device when it appears."
 
 e2e-setup-usb: goxkey-layout ## Configure a connected test device for the conformance probe over USB (accessory mode; native USB on, no adb forward)

@@ -28,9 +28,8 @@ import javax.net.ssl.SSLPeerUnverifiedException
  * and the DNS-over-TLS resolver. Connections a third-party library makes for
  * itself do not pass through here and follow the platform's TLS defaults.
  *
- * There is no fallback to TLS 1.2. On a platform without TLS 1.3 (Android 9,
- * API 28, has none in its platform provider) these clients cannot open a TLS
- * connection: OkHttp refuses the socket with an `UnknownServiceException`
+ * There is no fallback to TLS 1.2. On a platform whose provider has no TLS 1.3
+ * these clients cannot open a TLS connection: OkHttp refuses the socket with an `UnknownServiceException`
  * before any handshake, and the DNS-over-TLS resolver throws a
  * [DaneTlsaException]. [failureMessage] turns either, and a server's refusal of
  * TLS 1.3, into words for the user.
@@ -86,22 +85,35 @@ internal object TlsPolicy {
 
     /**
      * [message], with the reason added when [failure] or one of its causes is a
-     * missing or refused TLS 1.3: this Android version, or [server], lacks it.
-     * Any other failure returns [message] unchanged.
+     * failed lookup of a [NameLookup], or a missing or refused TLS 1.3: this
+     * Android version, or [server], lacks it. Any other failure returns [message]
+     * unchanged.
      */
     fun failureMessage(message: String, failure: Throwable, server: String = "the server"): String {
-        val chain = generateSequence(failure) { it.cause }.take(MAX_CAUSE_DEPTH).toList()
         return when {
+            // First, since a failure on the way to the DNS server would otherwise
+            // be told of [server].
+            lookupFailure(failure) != null -> lookupFailureMessage(message, failure)
             // A rejected certificate is no version problem, and its message can
             // quote names the peer chose, so nothing in it is matched.
-            chain.any { it is GeneralSecurityException || it is SSLPeerUnverifiedException } -> message
-            chain.any(::isPlatformWithoutTls13) ->
+            isCertificateFailure(failure) -> message
+            causes(failure).any(::isPlatformWithoutTls13) ->
                 "$message: the connection needs TLS 1.3, which this Android version does not support"
-            chain.any(::isServerWithoutTls13) ->
+            isServerWithoutTls13(failure) ->
                 "$message: the connection needs TLS 1.3, which $server does not offer"
             else -> message
         }
     }
+
+    /** [message], with the reason added when [failure] comes from a failed lookup of a [NameLookup]. */
+    fun lookupFailureMessage(message: String, failure: Throwable): String =
+        lookupFailure(failure)?.let { "$message: ${it.message}" } ?: message
+
+    /** Whether [failure] or one of its causes is a failed lookup of a [NameLookup]. */
+    fun isLookupFailure(failure: Throwable): Boolean = lookupFailure(failure) != null
+
+    private fun lookupFailure(failure: Throwable): NameLookupException? =
+        causes(failure).filterIsInstance<NameLookupException>().firstOrNull()
 
     private fun isPlatformWithoutTls13(failure: Throwable): Boolean {
         val text = failure.message ?: return false
@@ -116,6 +128,15 @@ internal object TlsPolicy {
         }
     }
 
-    private fun isServerWithoutTls13(failure: Throwable): Boolean =
-        failure is SSLException && SERVER_REFUSALS.any { it in failure.message.orEmpty() }
+    /** Whether [failure] or one of its causes is a certificate that was not accepted. */
+    fun isCertificateFailure(failure: Throwable): Boolean =
+        causes(failure).any { it is GeneralSecurityException || it is SSLPeerUnverifiedException }
+
+    /** Whether [failure] or one of its causes is a server's refusal of TLS 1.3. */
+    fun isServerWithoutTls13(failure: Throwable): Boolean = causes(failure).any { cause ->
+        cause is SSLException && SERVER_REFUSALS.any { it in cause.message.orEmpty() }
+    }
+
+    private fun causes(failure: Throwable): Sequence<Throwable> =
+        generateSequence(failure) { it.cause }.take(MAX_CAUSE_DEPTH)
 }

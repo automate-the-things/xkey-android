@@ -28,8 +28,8 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
-import com.automatethethings.xkey.audit.AuditLogDao
 import com.automatethethings.xkey.audit.AuditOperationType
+import com.automatethethings.xkey.audit.RunAuditRows
 import com.automatethethings.xkey.media.ContentAuthenticityData
 import com.automatethethings.xkey.media.MediaHasher
 import com.automatethethings.xkey.media.SignatureEntry
@@ -96,12 +96,9 @@ class VerifiedMediaViewerFlowTest {
     private val associatedKeyId = "media-flow-assoc-$suffix"
     private val associatedKeyLabel = "Media Flow Assoc Key $suffix"
 
-    /** Only audit rows written after this instant are cleaned up. */
-    private val startedAt = System.currentTimeMillis()
-
     private lateinit var contactDao: ContactDao
     private lateinit var keyDao: KeyDao
-    private lateinit var auditLogDao: AuditLogDao
+    private lateinit var auditRows: RunAuditRows
     private lateinit var signerKeyPair: KeyPair
 
     private lateinit var pngFile: File
@@ -115,7 +112,7 @@ class VerifiedMediaViewerFlowTest {
         val db = XKeyDatabase.getInstance(context)
         contactDao = db.contactDao()
         keyDao = db.keyDao()
-        auditLogDao = db.auditLogDao()
+        auditRows = RunAuditRows(db)
 
         signerKeyPair = KeyPairGenerator.getInstance("EC").apply {
             initialize(ECGenParameterSpec("secp256r1"))
@@ -144,7 +141,7 @@ class VerifiedMediaViewerFlowTest {
             contactDao.deleteByFingerprint(contactFingerprint)
             keyDao.deleteByKeyId(associatedKeyId)
         }
-        deleteVerificationAuditRows()
+        auditRows.removeExpected()
 
         clearPlantedSidecars()
         scratch.forEach { file ->
@@ -176,8 +173,7 @@ class VerifiedMediaViewerFlowTest {
         assertSignerRow(scenario, contactName, VERIFIED_GLYPH)
         assertShownTextInTree(scenario, SignerRole.CREATOR.name)
         awaitCondition("opening signed media should be audited as a verification") {
-            runBlocking { auditLogDao.getByOperationType(AuditOperationType.FILE_VERIFIED) }
-                .any { it.timestamp >= startedAt && it.success }
+            auditRows.rows(AuditOperationType.FILE_VERIFIED, pngFile.name).any { it.success }
         }
     }
 
@@ -399,7 +395,7 @@ class VerifiedMediaViewerFlowTest {
             writeBytes(ByteArray(64) { it.toByte() })
         }
 
-        val scenario = launchView(video, "video/mp4")
+        val scenario = launchView(video, "video/mp4", signed = false)
 
         assertTrue(
             "the player should become visible for video media",
@@ -437,7 +433,7 @@ class VerifiedMediaViewerFlowTest {
             writeText("definitely not an image")
         }
 
-        val scenario = launchView(binary, "application/octet-stream")
+        val scenario = launchView(binary, "application/octet-stream", signed = false)
 
         assertTrue(
             "the image branch should still be selected",
@@ -611,10 +607,16 @@ class VerifiedMediaViewerFlowTest {
     private fun scratchFile(name: String): File =
         File(context.cacheDir, name).also { scratch.add(it) }
 
+    /**
+     * Opens [file] on the screen. Media that carries a signature is audited under
+     * the name of the file, and only that, so [signed] says whether a row is due.
+     */
     private fun launchView(
         file: File,
-        mimeType: String
+        mimeType: String,
+        signed: Boolean = true
     ): ActivityScenario<VerifiedMediaViewerActivity> {
+        if (signed) auditRows.expect(AuditOperationType.FILE_VERIFIED, file.name)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uriFor(file), mimeType)
             setClass(context, VerifiedMediaViewerActivity::class.java)
@@ -629,25 +631,6 @@ class VerifiedMediaViewerFlowTest {
     private fun hexToBytes(hex: String): ByteArray =
         hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
-    /**
-     * Removes the verification audit rows this test method produced.
-     *
-     * `logFileVerified` records no key id, so `AuditLogDao.deleteByKeyId` cannot
-     * reach these rows and the sweep goes through the support database, bounded
-     * by the time the test started. The logger writes on a background
-     * dispatcher, so the sweep runs twice with a short gap to catch a row that
-     * lands while teardown is running.
-     */
-    private fun deleteVerificationAuditRows() {
-        repeat(2) { attempt ->
-            if (attempt > 0) Thread.sleep(AUDIT_SETTLE_MS)
-            XKeyDatabase.getInstance(context).openHelper.writableDatabase.execSQL(
-                "DELETE FROM audit_logs WHERE timestamp >= ? AND operation_type = 'FILE_VERIFIED'",
-                arrayOf<Any>(startedAt)
-            )
-        }
-    }
-
     private companion object {
         /** Fixed name the activity gives its temp copy while reading a sidecar. */
         const val TEMP_BASE = "verify_temp"
@@ -657,8 +640,5 @@ class VerifiedMediaViewerFlowTest {
         const val VERIFIED_GLYPH = "✓"
         const val UNKNOWN_GLYPH = "?"
         const val FAILED_GLYPH = "✗"
-
-        /** Gap between the two audit sweeps in teardown. */
-        const val AUDIT_SETTLE_MS = 150L
     }
 }

@@ -21,22 +21,21 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
-import android.os.Build
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
 import com.automatethethings.xkey.auth.SessionAuthManager
 import com.automatethethings.xkey.ca.AndroidCA
-import com.automatethethings.xkey.ca.CASubject
 import com.automatethethings.xkey.ca.CaTestSupport
 import com.automatethethings.xkey.ca.EnrolledDeviceRepository
+import com.automatethethings.xkey.ca.EnrollmentRefusal
+import com.automatethethings.xkey.ca.RunAuthority
 import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.protocol.ErrorCodes
 import com.automatethethings.xkey.protocol.LocalGenerateIDevIDCSRResult
 import com.automatethethings.xkey.protocol.LocalGetAttestationQuoteResult
 import com.automatethethings.xkey.protocol.LocalGetIAKPublicKeyResult
-import com.automatethethings.xkey.protocol.ProtocolException
 import com.automatethethings.xkey.protocol.RequestHandler
 import com.automatethethings.xkey.protocol.Response
 import com.automatethethings.xkey.protocol.RpcId
@@ -48,7 +47,6 @@ import com.automatethethings.xkey.settings.PairedDeviceRepository
 import com.automatethethings.xkey.settings.TrustedComputingSettingsData
 import com.automatethethings.xkey.settings.TrustedComputingSettingsRepository
 import com.automatethethings.xkey.settings.UserVerificationPolicy
-import com.automatethethings.xkey.storage.XKeyDatabase
 import java.io.ByteArrayInputStream
 import java.io.DataInputStream
 import java.io.IOException
@@ -73,7 +71,6 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
-import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.BeforeClass
 import org.junit.Rule
@@ -106,9 +103,11 @@ import org.junit.runner.RunWith
  * (3_000_000 upwards, in their own range so they cannot collide with the
  * laptop's), which is what makes that possible.
  *
- * Cleanup: the CA hierarchy is generated once and reset in [resetSharedCaState],
- * which also removes the certificate-issuance audit rows; enrolled devices,
- * paired devices and the trusted-computing settings are restored per test.
+ * Cleanup: the authority is the class's own, under names that carry an id of
+ * the run. It is generated once and removed in [removeHierarchy], and the app's
+ * is never touched. No test here issues a certificate, so there is no audit row
+ * to remove. The enrolled and the paired device of the test's random peer key are
+ * removed, and the trusted-computing settings restored, per test.
  */
 @RunWith(AndroidJUnit4::class)
 class GattServerEnrollmentTest {
@@ -142,8 +141,8 @@ class GattServerEnrollmentTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
-        assumeTrue("this device has no Bluetooth adapter", adapter != null)
-        device = adapter!!.getRemoteDevice(DEVICE_ADDRESS)
+            ?: throw AssertionError("this device has no Bluetooth adapter, which these tests need")
+        device = adapter.getRemoteDevice(DEVICE_ADDRESS)
 
         pairedDevices = PairedDeviceRepository(context)
         enrolledDevices = EnrolledDeviceRepository(context)
@@ -245,7 +244,12 @@ class GattServerEnrollmentTest {
         try {
             withTimeout(REPLY_TIMEOUT_MS) { enrollment.await() }
             fail("a remote error must abort enrollment")
-        } catch (expected: ProtocolException) {
+        } catch (expected: EnrollmentRefusedException) {
+            // Raised by name, so the device's screen can say why it was refused.
+            assertTrue(
+                "an error answer is a challenge that could not be completed: ${expected.refusal}",
+                expected.refusal is EnrollmentRefusal.ActivationUnsupported
+            )
             assertTrue(expected.message!!.contains("no TPM present"))
         }
 
@@ -438,7 +442,7 @@ class GattServerEnrollmentTest {
             pairingCallback = null,
             pairedDeviceRepository = pairedDevices,
             trustedComputingSettingsRepository = trustedComputing,
-            androidCA = if (withCA) AndroidCA(context) else null,
+            androidCA = if (withCA) AUTHORITY.open(context) else null,
             enrolledDeviceRepository = if (withCA) enrolledDevices else null
         )
     }
@@ -482,11 +486,10 @@ class GattServerEnrollmentTest {
      * key becomes [peerKeyHex]. Replies still come in through [router].
      */
     private suspend fun connectAndSubscribe(deviceName: String) {
-        assumeTrue(
-            "mocking the final server handle needs API 28",
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+        assertTrue(
+            "the local stack would not open a GATT server: Bluetooth must be on for these tests",
+            server.start()
         )
-        assumeTrue("the local stack would not open a GATT server", server.start())
         probe.gattCallback.onConnectionStateChange(
             device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_CONNECTED
         )
@@ -625,51 +628,22 @@ class GattServerEnrollmentTest {
         /** The MTU the subscribed peer negotiates, as a desktop does. */
         private const val PEER_MTU = 517
 
-        private val ROOT_SUBJECT = CASubject(
-            cn = "xKey Enrollment Test Root CA",
-            org = "Automate The Things",
-            country = "US"
-        )
-        private val INTERMEDIATE_SUBJECT = CASubject(
-            cn = "xKey Enrollment Test Intermediate CA",
-            org = "Automate The Things",
-            country = "US"
-        )
-
-        /** Start of the run, used to purge the audit rows issuance writes. */
-        private var startedAt = 0L
+        /** The authority of this run, which the servers under test issue from. */
+        private val AUTHORITY = RunAuthority("gatt_server_enrollment_test")
 
         @JvmStatic
         @BeforeClass
         fun generateHierarchy() {
-            runBlocking {
-                startedAt = System.currentTimeMillis()
-                val ca = AndroidCA(ApplicationProvider.getApplicationContext<Context>())
-                ca.reset()
-                CaTestSupport.assumeCaGenerated(ca.generateRootCA(ROOT_SUBJECT), "Root CA generation")
-                CaTestSupport.assumeCaGenerated(
-                    ca.generateIntermediateCA(INTERMEDIATE_SUBJECT),
-                    "Intermediate CA generation"
-                )
-            }
+            CaTestSupport.ensureInitialized(
+                AUTHORITY.open(ApplicationProvider.getApplicationContext()),
+                AUTHORITY.subject
+            )
         }
 
         @JvmStatic
         @AfterClass
-        fun resetSharedCaState() {
-            runBlocking {
-                val context = ApplicationProvider.getApplicationContext<Context>()
-                AndroidCA(context).reset()
-                // Issuance audits with a null key id, so the rows cannot be
-                // removed through AuditLogDao; delete exactly what this class
-                // produced.
-                XKeyDatabase.getInstance(context).openHelper.writableDatabase.delete(
-                    "audit_logs",
-                    "timestamp >= ? AND operation_type IN " +
-                        "('CERTIFICATE_ISSUED', 'CERTIFICATE_REVOKED', 'CSR_SIGNED', 'CRL_GENERATED')",
-                    arrayOf(startedAt.toString())
-                )
-            }
+        fun removeHierarchy() {
+            runBlocking { AUTHORITY.remove(ApplicationProvider.getApplicationContext()) }
         }
     }
 }

@@ -1,14 +1,13 @@
 """code-review-v5146-tests.py -- the regression tests for code-review.yml
 v5.14.6: the Codex default is gpt-6.2-sol, and the review tier is picked by
-rule (model-usage.md §4, Review tiers).
+rule.
 
   V. Version: line 1 is v5.14.8 or later (v5.14.7 shipped first), with the
      v5.14.6 and v5.14.8 changelog entries.
   L. DEEP_REVIEW_PATHS parses: every entry is `<repository> <path>`, and
-     every repository and path prefix security-review.md §1 names in its
+     every repository and path prefix the security-review convention names in its
      table is on it.
-  T. REVIEW_TIER (the workflow env's jq), as v5.21.0 has it (ruling 2029:
-     the callers pass the code files only): a code file on the list (per
+  T. REVIEW_TIER (the workflow env's jq), as v5.21.0 has it (the callers pass the code files only): a code file on the list (per
      repository, `*` for every one, `**` for every path; a changed or
      previous path) is deep whatever the labels say; a model: or effort:
      label beats the rest, and model:<deep model> off the list is only
@@ -86,7 +85,7 @@ def env_block(src):
 
 
 def guard_tier_block(src):
-    start = src.find("          # v5.14.6: THE REVIEW TIER (model-usage.md §4, Review tiers; REVIEW_TIER over")
+    start = src.find("          # THE REVIEW TIER.")
     end_marker = '          { echo "tier=$tier_name"; echo "tier_rule=$tier_rule"; } >> "$GITHUB_OUTPUT"\n'
     end = src.find(end_marker, start)
     if start < 0 or end < 0:
@@ -115,7 +114,7 @@ def section_l(env):
     pairs = [tuple(e.split()) for e in entries]
     check(len(entries) > 0 and all(len(p) == 2 for p in pairs), "L1 every DEEP_REVIEW_PATHS entry is <repository> <path>")
     listed = set(pairs)
-    # The §1 table: each `go-<repo>` names the repository its backticked paths
+    # The convention's table: each `go-<repo>` names the repository its backticked paths
     # that follow belong to; {a,b} expands. Rows with no path (a new trust
     # boundary, PIN material in transit) name none.
     text = SECURITY_REVIEW.read_text(encoding="utf-8")
@@ -172,7 +171,7 @@ def section_t(env):
     t = tier(env, ["effort:medium"], files("pkg/acme/x.go"))
     check(t.get("tier") == "deep" and "pkg/acme/x.go" in t["rule"], f"T2 a security path stays deep under an effort: label ({t})")
     t = tier(env, [f"model:{SOL}"], None)
-    # v5.21.0 (ruling 2029 (c)): an unread list is complex (high effort), never the deep model.
+    # v5.21.0: an unread list is complex (high effort), never the deep model.
     check(t.get("tier") == "complex" and "could not be read" in t["rule"], f"T3 an unread file list stays complex under a model: label ({t})")
     t = tier(env, ["effort:low"], files("cmd/main.go"))
     check(t.get("tier") == "labelled", f"T3b off a security path an effort: label decides ({t})")
@@ -264,7 +263,7 @@ def run_guard(env, block, labels, names, mode="ok", agent="codex", model=SOL, ef
                  GITHUB_REPOSITORY=repo, GITHUB_OUTPUT=str(d / "out"),
                  DEEP_REVIEW_PATHS=env["DEEP_REVIEW_PATHS"], REVIEW_TIER=env["REVIEW_TIER"],
                  CODEX_DEEP_MODEL=env["CODEX_DEEP_MODEL"], REVIEW_LARGE_FILES=env["REVIEW_LARGE_FILES"],
-                 # v5.21.0: the code/not-code split (ruling 2029) and the model pin (guard 4) run in the block.
+                 # v5.21.0: the code/not-code split and the model pin (guard 4) run in the block.
                  NOT_CODE_SH=env["NOT_CODE_SH"], NON_CODE_PATHS=env["NON_CODE_PATHS"], CODEX_MODELS=env["CODEX_MODELS"],
                  CODEX_DEFAULT_MODEL=env["CODEX_DEFAULT_MODEL"], BASE_SHA="")
         p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=e)

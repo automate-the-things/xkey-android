@@ -558,6 +558,7 @@ class TpmMakeCredentialTest {
         val cases = listOf(
             TpmTestStructures.generateRsaKeyPair(2048) to (TpmAlg.SHA256 to 128),
             TpmTestStructures.generateRsaKeyPair(3072) to (TpmAlg.SHA384 to 256),
+            rsa4096 to (TpmAlg.SHA384 to 256),
             TpmTestStructures.generateEcKeyPair("secp256r1") to (TpmAlg.SHA256 to 128),
             TpmTestStructures.generateEcKeyPair("secp384r1") to (TpmAlg.SHA384 to 256),
             TpmTestStructures.generateEcKeyPair("secp521r1") to (TpmAlg.SHA512 to 256)
@@ -571,11 +572,15 @@ class TpmMakeCredentialTest {
 
     @Test
     fun `an RSA endorsement key outside the EK templates has no profile`() {
-        for (bits in listOf(1024, 4096)) {
+        // The last two lie between accepted sizes.
+        for (bits in listOf(1024, 2560, 3584)) {
             val e = assertThrows(TpmStructureException::class.java) {
                 TpmMakeCredential.ekProfile(TpmTestStructures.generateRsaKeyPair(bits).public)
             }
-            assertTrue(e.message!!.contains("size $bits"))
+            assertEquals(
+                "unsupported RSA endorsement key size $bits: only 2048, 3072 and 4096 bits are accepted",
+                e.message
+            )
         }
     }
 
@@ -606,6 +611,22 @@ class TpmMakeCredentialTest {
             TpmAlg.SHA384, 256
         )
         assertArrayEquals(credential.secret, recovered)
+        // The outer HMAC is a SHA-384 digest.
+        assertEquals(48, ((credential.credentialBlob[0].toInt() and 0xFF) shl 8) or (credential.credentialBlob[1].toInt() and 0xFF))
+    }
+
+    @Test
+    fun `an RSA 4096 challenge uses SHA-384 and AES-256 by default`() {
+        val name = MessageDigest.getInstance("SHA-384").digest("iak".toByteArray())
+        val credential = TpmMakeCredential.make(rsa4096.public as RSAPublicKey, name)
+
+        val recovered = SoftwareTpm.activateCredential(
+            rsa4096.private as RSAPrivateKey, name, credential.credentialBlob, credential.encryptedSecret,
+            TpmAlg.SHA384, 256
+        )
+        assertArrayEquals(credential.secret, recovered)
+        // The seed is encrypted to a 4096-bit modulus.
+        assertEquals(512, credential.encryptedSecret.size)
         // The outer HMAC is a SHA-384 digest.
         assertEquals(48, ((credential.credentialBlob[0].toInt() and 0xFF) shl 8) or (credential.credentialBlob[1].toInt() and 0xFF))
     }
@@ -657,5 +678,10 @@ class TpmMakeCredentialTest {
         check(buf.remaining() >= 2) { "TPMT_SENSITIVE ends before its scalar" }
         val scalar = ByteArray(buf.short.toInt() and 0xFFFF).also { buf.get(it) }
         return BigInteger(1, scalar)
+    }
+
+    companion object {
+        /** An RSA 4096 endorsement key, made once because it takes seconds. */
+        private val rsa4096: KeyPair by lazy { TpmTestStructures.generateRsaKeyPair(4096) }
     }
 }

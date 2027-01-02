@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.util.Log
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.automatethethings.xkey.util.sha256
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.MessageDigest
@@ -73,7 +74,7 @@ class NoiseSession {
         // Key sizes
         private const val KEY_SIZE = 32
         private const val NONCE_SIZE = 8  // ChaCha20-Poly1305 uses 8-byte counter
-        private const val TAG_SIZE = 16
+        internal const val TAG_SIZE = 16
 
         // Noise reserves counter 2^64-1 (-1 as a signed Long).
         private const val RESERVED_NONCE = -1L
@@ -533,13 +534,6 @@ class NoiseSession {
             Log.e(TAG, "processHandshakeFinal FAILED: ${e.message}", e)
             throw e
         }
-    }
-
-    /**
-     * SHA-256 hash.
-     */
-    private fun sha256(data: ByteArray): ByteArray {
-        return MessageDigest.getInstance("SHA-256").digest(data)
     }
 
     private fun mixHash(data: ByteArray) {

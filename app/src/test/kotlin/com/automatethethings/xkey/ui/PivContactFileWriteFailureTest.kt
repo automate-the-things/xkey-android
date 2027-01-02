@@ -19,6 +19,8 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Looper
+import android.widget.TextView
 import androidx.room.withTransaction
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.audit.AuditLogger
@@ -37,18 +39,23 @@ import com.automatethethings.xkey.storage.KeyPolicyStore
 import com.automatethethings.xkey.storage.dao.ContactDao
 import com.automatethethings.xkey.storage.dao.KeyDao
 import com.automatethethings.xkey.storage.entity.KeyEntity
+import com.automatethethings.xkey.testing.MainLooperWait
 import com.automatethethings.xkey.testing.ReleaseMocks
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockkConstructor
 import io.mockk.mockkObject
 import io.mockk.verify
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -58,10 +65,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.android.controller.ActivityController
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.security.KeyPairGenerator
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /** The PIV, contact and file screens when the database write of an action fails. */
 @RunWith(RobolectricTestRunner::class)
@@ -98,9 +110,13 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
 
     private fun row(slot: PivSlot) = runBlocking { real.pivSlotDao().getBySlotId(slot.hexId) }
 
-    private fun manager(): PivKeyManager = testPivKeyManager(
+    /** [onGenerate] runs just before a key pair is made, on the same thread. */
+    private fun manager(onGenerate: () -> Unit = {}): PivKeyManager = testPivKeyManager(
         database.pivSlotDao(),
-        generateKeyPair = { _, _ -> KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair() }
+        generateKeyPair = { _, _ ->
+            onGenerate()
+            KeyPairGenerator.getInstance("EC").apply { initialize(256) }.generateKeyPair()
+        }
     )
 
     private fun setField(screen: Activity, name: String, value: Any) {
@@ -129,9 +145,9 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
         assertNull("the row is gone", row(slot))
     }
 
-    private fun openPiv(policy: EffectivePolicy): ActivityController<PivActivity> {
+    private fun openPiv(policy: EffectivePolicy, onGenerate: () -> Unit = {}): ActivityController<PivActivity> {
         val controller = open(PivActivity::class.java)
-        setField(controller.get(), "pivKeyManager", manager())
+        setField(controller.get(), "pivKeyManager", manager(onGenerate))
         setField(controller.get(), "policyGate\$delegate", lazyOf(EnterprisePolicyGate(flowOf(policy))))
         return controller
     }
@@ -169,13 +185,156 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
         assertNotShown(controller, text(R.string.piv_generate_incomplete))
     }
 
+    @Test
+    fun `a slot key is generated off the main thread`() {
+        val onMain = CopyOnWriteArrayList<Boolean>()
+        val controller = openPiv(EffectivePolicy.None) { onMain += Looper.myLooper() == Looper.getMainLooper() }
+
+        generate(controller)
+        awaitText(controller, context.getString(R.string.piv_generate_success, emptySlot.hexId))
+
+        assertEquals("one key, not made on the main thread", listOf(false), onMain.toList())
+        assertNotNull("the key is listed", row(emptySlot))
+    }
+
+    /** Counts the key pairs made; the first one is held until [release]. */
+    private class HeldGeneration {
+        private val gate = CountDownLatch(1)
+        private val calls = AtomicInteger()
+
+        val started: Int get() = calls.get()
+
+        fun onGenerate() {
+            if (calls.incrementAndGet() == 1) {
+                check(gate.await(2 * MainLooperWait.DEADLINE_MS, TimeUnit.MILLISECONDS)) { "never released" }
+            }
+        }
+
+        fun release() = gate.countDown()
+    }
+
+    /**
+     * Asks for a key and returns the screen's most recent generation. When the
+     * start is dropped, that is the job of an earlier start on this screen, not
+     * a new one; a screen that has started none has no job, and this fails.
+     */
+    private fun start(controller: ActivityController<PivActivity>, slot: PivSlot, algorithm: PivAlgorithm): Job {
+        call(controller.get(), "generateKey", slot, algorithm, PqcBacking.SOFTWARE)
+        return controller.get().generateJob!!
+    }
+
+    /** Starts an ES256 key in [emptySlot] and runs [block] with its job while that key is being made. */
+    private fun whileHeld(block: (ActivityController<PivActivity>, HeldGeneration, Job) -> Unit) {
+        val held = HeldGeneration()
+        val controller = openPiv(EffectivePolicy.None, held::onGenerate)
+        try {
+            val first = start(controller, emptySlot, PivAlgorithm.ES256)
+            await("the first key is being made") { held.started == 1 }
+            block(controller, held, first)
+        } finally {
+            held.release()
+        }
+    }
+
+    @Test
+    fun `a second start for a slot makes no key while the first one runs`() = whileHeld { controller, held, _ ->
+        start(controller, emptySlot, PivAlgorithm.ES384)
+        awaitText(controller, context.getString(R.string.piv_generate_running, emptySlot.hexId))
+        held.release()
+        // Without the check this is the second generation, so both have ended.
+        await("the generation ends") { controller.get().generateJob!!.isCompleted }
+
+        assertEquals("one key is made", 1, held.started)
+        assertEquals("one row is written", 1, callsOf("upsertSlot"))
+        assertEquals("the first key is kept", PivAlgorithm.ES256.name, row(emptySlot)?.algorithm)
+    }
+
+    @Test
+    fun `a key for another slot is made while the first slot's is held`() = whileHeld { controller, held, first ->
+        val other = start(controller, slot, PivAlgorithm.ES384)
+        await("the other slot's generation ends") { other.isCompleted }
+
+        assertFalse("the first one still runs", first.isCompleted)
+        assertEquals("the other slot has its key", PivAlgorithm.ES384.name, row(slot)?.algorithm)
+        assertNull("the first slot has none yet", row(emptySlot))
+
+        held.release()
+        await("the first generation ends") { first.isCompleted }
+        assertEquals("the first slot has its key", PivAlgorithm.ES256.name, row(emptySlot)?.algorithm)
+    }
+
+    /** A start after the first generation has ended makes a second key, ES384. */
+    private fun assertStartsAgain(controller: ActivityController<PivActivity>, keysMade: () -> Int) {
+        assertEquals("one key was made before", 1, keysMade())
+        val again = start(controller, emptySlot, PivAlgorithm.ES384)
+        await("the new generation ends") { again.isCompleted }
+        assertEquals("a new key is made", 2, keysMade())
+        assertEquals("the new key is listed", PivAlgorithm.ES384.name, row(emptySlot)?.algorithm)
+    }
+
+    @Test
+    fun `a slot takes a new key after a generation that succeeded`() {
+        val made = AtomicInteger()
+        val controller = openPiv(EffectivePolicy.None) { made.incrementAndGet() }
+
+        generate(controller)
+        assertEquals("the first key is listed", PivAlgorithm.ES256.name, row(emptySlot)?.algorithm)
+
+        assertStartsAgain(controller, made::get)
+    }
+
+    @Test
+    fun `a slot takes a new key after a generation that failed`() {
+        val made = AtomicInteger()
+        val controller = openPiv(EffectivePolicy.None) { made.incrementAndGet() }
+        failingWrites = setOf("upsertSlot#1")
+
+        generate(controller)
+        assertNull("the first key is not listed", row(emptySlot))
+
+        assertStartsAgain(controller, made::get)
+    }
+
+    @Test
+    fun `a slot takes a new key once a cancelled generation has ended`() = whileHeld { controller, held, first ->
+        first.cancel()
+        start(controller, emptySlot, PivAlgorithm.ES384)
+        assertSame("nothing starts before it has ended", first, controller.get().generateJob)
+
+        held.release()
+        await("the cancelled generation ends") { first.isCompleted }
+        assertTrue("it was cancelled", first.isCancelled)
+
+        assertStartsAgain(controller) { held.started }
+    }
+
+    @Test
+    fun `a new screen starts no key while one that a destroyed screen started is made`() =
+        whileHeld { controller, held, first ->
+            controller.pause().stop().destroy()
+            assertTrue("the generation is cancelled with its screen", first.isCancelled)
+            assertFalse("its key is still being made", first.isCompleted)
+
+            val second = openPiv(EffectivePolicy.None, held::onGenerate)
+            call(second.get(), "generateKey", emptySlot, PivAlgorithm.ES384, PqcBacking.SOFTWARE)
+            assertNull("the new screen starts nothing", second.get().generateJob)
+            assertEquals("one key pair was started", 1, held.started)
+            awaitText(second, context.getString(R.string.piv_generate_running, emptySlot.hexId))
+
+            held.release()
+            await("the first generation ends") { first.isCompleted }
+
+            assertStartsAgain(second) { held.started }
+        }
+
     // --- Contacts ---
 
-    private fun openAndDeleteContact(): ActivityController<*> {
+    private fun openAndDeleteContact(beforeDelete: () -> Unit = {}): ActivityController<*> {
         store()
         val contact = runBlocking { real.contactDao().getByFingerprint("ab")!! }
         val controller = open(ContactManagementActivity::class.java)
         awaitText(controller, ROW)
+        beforeDelete()
         call(controller.get(), "deleteContact", contact)
         return controller
     }
@@ -193,6 +352,65 @@ class PivContactFileWriteFailureTest : WriteFailureTestBase() {
             controller, text(R.string.contact_deleted), context.getString(R.string.contact_import_error, "")
         )
         assertLoggedByClassName(controller)
+    }
+
+    @Test
+    fun `a contact that is already gone is not reported as deleted now`() {
+        val controller = openAndDeleteContact {
+            runBlocking { assertEquals(1, real.contactDao().deleteByFingerprint("ab")) }
+        }
+        await("the delete is reported") {
+            shownTexts(controller).any { it == text(R.string.contact_deleted) || it == text(R.string.contact_already_deleted) }
+        }
+
+        assertTrue(text(R.string.contact_already_deleted) in shownTexts(controller))
+        assertNotShown(controller, text(R.string.contact_deleted), text(R.string.contact_delete_failed))
+    }
+
+    @Test
+    fun `a QR code that cannot be made is not reported as a failed import`() {
+        val controller = open(ContactManagementActivity::class.java)
+        // More text than the largest QR code holds.
+        val key = Class.forName("${ContactManagementActivity::class.java.name}\$OwnPublicKey")
+            .getDeclaredConstructor(*Array(4) { String::class.java }).apply { isAccessible = true }
+            .newInstance("key-1", "x".repeat(5000), "ES256", "pem")
+
+        call(controller.get(), "showPublicKeyQrDialog", key)
+        awaitText(controller, text(R.string.contact_export_qr_failed))
+
+        assertTrue("the message stands alone", text(R.string.contact_export_qr_failed) in shownTexts(controller))
+        assertNotShown(controller, context.getString(R.string.contact_import_error, "").trim())
+    }
+
+    private fun buttons(controller: ActivityController<*>) =
+        views(controller.get().window.decorView).filterIsInstance<MaterialButton>()
+
+    /** Presses [button], which names importing in general, and finds the file row in the sheet it opens. */
+    private fun assertOpensTheImportSheet(button: MaterialButton) {
+        assertEquals(text(R.string.contact_import), button.text.toString())
+        button.performClick()
+        await("the import sheet") { ShadowDialog.getLatestDialog() != null }
+        val rows = views(ShadowDialog.getLatestDialog().window!!.decorView).filterIsInstance<TextView>()
+            .map { it.text.toString() }
+        assertTrue("the file row keeps its name: $rows", text(R.string.contact_import_file) in rows)
+        assertFalse("no row has the button's name: $rows", text(R.string.contact_import) in rows)
+    }
+
+    @Test
+    fun `the button of the empty contact list names importing in general`() {
+        val controller = open(ContactManagementActivity::class.java)
+        awaitText(controller, text(R.string.contact_empty_title))
+
+        assertOpensTheImportSheet(buttons(controller).single { it.isShown && it !is ExtendedFloatingActionButton })
+    }
+
+    @Test
+    fun `the floating button of the contact list names importing in general`() {
+        store()
+        val controller = open(ContactManagementActivity::class.java)
+        awaitText(controller, ROW)
+
+        assertOpensTheImportSheet(buttons(controller).single { it is ExtendedFloatingActionButton })
     }
 
     // --- Files ---

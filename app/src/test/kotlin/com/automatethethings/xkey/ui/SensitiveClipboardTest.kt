@@ -37,7 +37,7 @@ import java.time.Duration
 
 /**
  * [SensitiveClipboard] clears a copied secret only once it can read the
- * clipboard and finds its own token there. Android 10 and later hide the
+ * clipboard and finds its own token there. Android hides the
  * clipboard from an app without window focus; the injected token reader
  * stands in for that, since a test in the app's own process cannot act as
  * another app.
