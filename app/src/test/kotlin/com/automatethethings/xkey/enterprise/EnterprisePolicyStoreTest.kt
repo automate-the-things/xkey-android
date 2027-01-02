@@ -17,6 +17,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.lang.reflect.Modifier
 import java.nio.ByteBuffer
+import java.nio.file.Path
 import java.security.Key
 import java.security.KeyStoreSpi
 import java.security.Provider
@@ -34,7 +35,6 @@ import java.time.ZoneOffset
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -43,7 +43,6 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -686,27 +685,46 @@ class EnterprisePolicyStoreTest {
     }
 
     @Test
-    fun `a new store waits for an apply of another store on the file`() {
+    fun `a store made during another store's apply does not wait and reads the record at its next use`() {
+        store().applyNow(sign(payload(3), soKey))
         val applying = CountDownLatch(1)
         val finish = CountDownLatch(1)
-        val slowAudit = object : PolicyAuditSink by sink {
-            override fun applied(serial: Long, orgId: String, source: PolicySourceKind, keyId: String, origin: String?) {
+        // The store asks for this path only to move the finished temporary file into place.
+        val slowFile = object : File(file.path) {
+            override fun toPath(): Path {
                 applying.countDown()
                 finish.await()
+                return super.toPath()
             }
         }
-        val first = EnterprisePolicyStore(file, clock, slowAudit)
+        val first = EnterprisePolicyStore(slowFile, clock, sink)
         val threads = Executors.newFixedThreadPool(2)
         try {
-            val apply = threads.submit<ApplyResult> { first.applyNow(sign(payload(3), soKey)) }
+            val apply = threads.submit<ApplyResult> { first.applyNow(sign(payload(4), soKey)) }
             assertTrue(applying.await(30, TimeUnit.SECONDS))
+            val before = file.readBytes()
+            val waiting = tmp.readBytes()
 
-            val second = threads.submit<EnterprisePolicyStore> { store() }
-            assertThrows(TimeoutException::class.java) { second.get(500, TimeUnit.MILLISECONDS) }
+            // Its clock stands still, so no read it makes later can be due to time that passed.
+            val second = threads.submit<EnterprisePolicyStore> {
+                EnterprisePolicyStore(
+                    file, clock, sink, KeystoreAeadCipher.ENTERPRISE_POLICY_ALIAS_PREFIX, elapsedRealtime = { 0L }
+                )
+            }.get(30, TimeUnit.SECONDS)
+            assertFalse("made while the apply still runs", apply.isDone)
+            assertEquals(EffectivePolicy.Unreadable, second.effectivePolicy.value)
+            assertArrayEquals(before, file.readBytes())
+            assertArrayEquals(waiting, tmp.readBytes())
+            assertEquals(setOf(alias(1), alias(2)), storeKeys())
 
             finish.countDown()
-            assertEquals(3L, second.get(30, TimeUnit.SECONDS).serialInForce())
             assertTrue(apply.get(30, TimeUnit.SECONDS) is ApplyResult.Applied)
+            assertEquals(4L, first.serialInForce())
+            assertEquals(setOf(alias(2)), storeKeys())
+            assertEquals(EffectivePolicy.Unreadable, second.effectivePolicy.value)
+
+            second.readAgainIfUnreadable()
+            assertEquals(4L, second.serialInForce())
         } finally {
             finish.countDown()
             threads.shutdown()

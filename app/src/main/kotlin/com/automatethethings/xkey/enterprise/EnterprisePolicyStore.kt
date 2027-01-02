@@ -26,7 +26,6 @@ import javax.crypto.spec.GCMParameterSpec
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -159,30 +158,45 @@ class EnterprisePolicyStore internal constructor(
     /** The Keystore [keyStore] opened; used only under [mutex]. */
     private var openedKeyStore: KeyStore? = null
 
-    /** When the last [load] started, by [elapsedRealtime]; used only under [mutex]. */
-    private var lastLoadAt = 0L
+    /** When the last [load] started, by [elapsedRealtime], or null before the first; used only under [mutex]. */
+    private var lastLoadAt: Long? = null
 
     /** Opened on first use, inside [load], so a Keystore that fails reads as unreadable. */
     private val keyStore: KeyStore
         get() = openedKeyStore
             ?: KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }.also { openedKeyStore = it }
 
-    /** Read under the lock: another store on this file may be writing the record. */
-    private var loaded: Loaded = runBlocking { mutex.withLock { load() } }
+    /**
+     * The result of the last [load]. A new store takes the lock if it is free
+     * and reads the record. It does not wait for another store on this file:
+     * it then starts as [Loaded.Broken] with no read made, so its next use
+     * reads at once ([readAgainIfUnreadable]).
+     */
+    private var loaded: Loaded = if (mutex.tryLock()) {
+        try {
+            load()
+        } finally {
+            mutex.unlock()
+        }
+    } else {
+        Loaded.Broken
+    }
 
     private val state = MutableStateFlow(effectiveOf(loaded))
 
     /**
      * The policy in force: [EffectivePolicy.None] when none was ever applied,
      * [EffectivePolicy.Unreadable] when the record exists but does not open
-     * or parse (fail closed: never [EffectivePolicy.None]). An applied policy
+     * or parse, or was not read yet because another store on the file held the
+     * lock (fail closed: never [EffectivePolicy.None]). An applied policy
      * stays in force after it expires.
      */
     val effectivePolicy: StateFlow<EffectivePolicy> = state.asStateFlow()
 
     /**
      * Reads the record again, with the Keystore opened anew, if the last read
-     * failed and started at least [READ_AGAIN_AFTER_MS] ago: a Keystore that
+     * failed and started at least [READ_AGAIN_AFTER_MS] ago, or for the first
+     * time if this store has not read it yet: a Keystore that
      * failed once must not leave the policy unreadable for the life of the
      * process, and a damaged record, which fails again and stays
      * [EffectivePolicy.Unreadable], must not be read at every use. Never
@@ -192,7 +206,9 @@ class EnterprisePolicyStore internal constructor(
     internal fun readAgainIfUnreadable() {
         if (state.value != EffectivePolicy.Unreadable || !mutex.tryLock()) return
         try {
-            if (loaded != Loaded.Broken || elapsedRealtime() - lastLoadAt < READ_AGAIN_AFTER_MS) return
+            if (loaded != Loaded.Broken) return
+            val last = lastLoadAt
+            if (last != null && elapsedRealtime() - last < READ_AGAIN_AFTER_MS) return
             loaded = load()
             state.value = effectiveOf(loaded)
         } finally {
