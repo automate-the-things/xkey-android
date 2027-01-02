@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v5160-tests.py -- the regression tests for code-review.yml
 v5.16.0: one allowlisted approval of the head is enough (owner ruling 590,
 software/conventions/sdlc.md; Tenant Agent order 2026-12-05 06:58Z).

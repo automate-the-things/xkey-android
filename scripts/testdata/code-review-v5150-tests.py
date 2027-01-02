@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review.yml v5.15.0: the local model's pre-review and fallback review.
 
 Run: python3 -I code-review-v5150-tests.py [path/to/code-review.yml]

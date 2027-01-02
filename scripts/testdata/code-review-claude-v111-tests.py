@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-claude-template v1.1.1 (Tenant Agent order 2026-12-08 05:14Z):
 every run block is shellcheck clean.
 

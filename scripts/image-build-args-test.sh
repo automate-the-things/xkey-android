@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Fails, naming file and line, when a runner-provided value (a proxy, cache, mirror or registry address) could reach an image build as a build argument or ENV: the image history and config record both. Such a value goes in as a BuildKit secret (the header comment of build/docker/devcontainer/Dockerfile). Scans ARG and ENV in every Dockerfile, build arguments on the command lines of the Makefile, scripts/*.sh and the workflows, and the workflows' build-args entries. Runs its own fixtures first, then the repository's files.
 set -euo pipefail
 

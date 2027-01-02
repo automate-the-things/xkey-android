@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 

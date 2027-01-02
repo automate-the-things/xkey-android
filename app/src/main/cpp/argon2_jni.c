@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 /*
  * The JNI function over the unchanged Argon2 reference implementation in
  * argon2/. It computes the one hash this app uses, and takes no cost.

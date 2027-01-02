@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Loopback HTTP server for apt-retry-test.sh: answers the first FAIL_N requests with 500. Usage: java scripts/apt-stub-mirror.java DIR FAIL_N PORT_FILE
 
 import com.sun.net.httpserver.HttpServer;

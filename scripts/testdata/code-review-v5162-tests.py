@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for code-review v5.16.2 (Tenant Agent order 20:52Z, 2026-12-05).
 
 The GPU host went down. The owner's order: no local-model review; Codex, with

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Reproduces the PIN and vault vectors in
 # app/src/test/resources/argon2-kat/vectors.json with Signal's Argon2 Android
 # library 13.1 itself: the unmodified x86_64 libargon2.so from the 13.1 AAR,

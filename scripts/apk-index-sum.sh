@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Prints one sha256 over the Alpine package indexes the devcontainer bases resolve against, or `none`; exits 1 if a base cannot be read. Usage: scripts/apk-index-sum.sh [Dockerfile]
 set -euo pipefail
 

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # scripts/ci-image-history.sh: fail when an image carries a private address,
 # a runner-provided address or a credential (Tenant Agent rulings 888, 901;
 # ci-image-history v2, ci-template v1.85.3). A build takes the runner's

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """Tests for ci-template v1.86.0: scoped pull-request CI.
 
 Selector (ci-affected.py select, a stub in place of `go list` in the

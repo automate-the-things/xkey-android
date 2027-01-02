@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Tests concurrent cold builds of one tag against a stub docker. `make build-image-test`.
 set -euo pipefail
 

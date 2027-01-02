@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Google's Maven Central mirror first: Gradle fails on a 429 but moves on after a 404.
 pluginManagement {
     repositories {

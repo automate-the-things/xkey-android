@@ -1,7 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (c) 2025 Jeremy Hahn
 // Copyright (c) 2025 Automate The Things, LLC
 //
-// Licensed under AGPL-3.0 (see LICENSE) or a commercial license.
+// Licensed under AGPL-3.0-only (version 3 only, see LICENSE) or a commercial license.
 // Contact licensing@automatethethings.com for commercial licensing options.
 
 package com.automatethethings.xkey.crypto

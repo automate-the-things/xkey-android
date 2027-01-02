@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: AGPL-3.0-only
 # Verify a signed Android App Bundle before it is published or checked:
 # bundletool validate passes, its JAR signature verifies and covers every
 # entry, and it has exactly one signer. The signer's certificate may come

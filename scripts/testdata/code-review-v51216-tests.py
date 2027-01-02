@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 """code-review-v51216-tests.py -- the regression tests for code-review.yml
 v5.12.16 (Tenant Agent order 14:05Z 11-27, trusted-firmware #1113): the
 step `Re-arm auto-merge on the approved head` never arms, and never

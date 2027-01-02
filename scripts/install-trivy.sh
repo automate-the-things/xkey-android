@@ -1,4 +1,5 @@
 #!/bin/sh
+# SPDX-License-Identifier: AGPL-3.0-only
 # Install the trivy pinned in scripts/tool-pins.sh, verified against its SHA-256 before anything runs. Usage: scripts/install-trivy.sh <install-dir>
 
 set -eu
