@@ -97,9 +97,8 @@ class AppSealRebootInstrumentedTest {
         check(!runBlocking { settings.getSettings() }.sealOnReboot) {
             "The app already starts sealed. This test would turn that off, so it changed nothing"
         }
-        shell("locksettings set-pin ${AppSealInstrumentedTest.PIN}")
         try {
-            awaitCondition("the test PIN was not set") { keyguard?.isDeviceSecure == true }
+            AppSealInstrumentedTest.setPin()
             seal.create()
             runBlocking { settings.updateSealOnReboot(true) }
             awaitCondition("the app did not take the setting") { AppSeal.sealOnReboot }
@@ -163,18 +162,8 @@ class AppSealRebootInstrumentedTest {
     private fun putBack() {
         AppSealInstrumentedTest.undo(
             { runBlocking { settings.updateSealOnReboot(false) } },
-            {
-                seal.putBack {
-                    if (keyguard?.isDeviceSecure == true) {
-                        shell("locksettings clear --old ${AppSealInstrumentedTest.PIN}")
-                    }
-                }
-            },
+            { seal.putBack(AppSealInstrumentedTest::clearPin) },
         )
-    }
-
-    private fun shell(command: String) {
-        instrumentation.uiAutomation.executeShellCommand(command).close()
     }
 
     private companion object {

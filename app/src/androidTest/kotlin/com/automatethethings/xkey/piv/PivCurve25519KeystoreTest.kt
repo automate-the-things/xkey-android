@@ -184,6 +184,55 @@ class PivCurve25519KeystoreTest {
         assertEquals("the folder of the manager is still there", foldersBefore, foldersOfManagers(context))
     }
 
+    @Test
+    fun aFolderThatCannotBeDeletedLeavesNoRowAndNoKey() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val own = RunPivSlot(slot)
+        val foldersBefore = foldersOfManagers(context)
+        val keyManager = own.manager(context, dao)
+        val folder = File(context.cacheDir, (foldersOfManagers(context) - foldersBefore).single())
+        try {
+            keyManager.generateKey(slot, PivAlgorithm.ES256)
+            assertTrue(File(folder, "file").createNewFile())
+            assertTrue("the folder can still be changed", folder.setWritable(false))
+
+            val error = runCatching { own.remove(dao) }.exceptionOrNull()
+
+            assertTrue("got $error", error is IllegalStateException)
+            assertTrue(error?.message, error?.message.orEmpty().contains(folder.name))
+            assertTrue("the folder went, so this test shows nothing", folder.exists())
+            assertNull("the row is still there", dao.getBySlotId(slot.hexId))
+            assertFalse("the key of the test is still there", own.holdsAKey())
+        } finally {
+            folder.setWritable(true)
+            own.remove(dao)
+        }
+        assertEquals("the folder of the manager is still there", foldersBefore, foldersOfManagers(context))
+    }
+
+    @Test
+    fun aRowThatCannotBeDeletedStopsNeitherTheKeyNorTheFolders() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val own = RunPivSlot(slot)
+        val foldersBefore = foldersOfManagers(context)
+        try {
+            own.manager(context, dao).generateKey(slot, PivAlgorithm.ES256)
+            val cause = IllegalStateException("the database does not open")
+            val closed = object : PivSlotDao by dao {
+                override suspend fun deleteBySlotId(slotId: String): Int = throw cause
+            }
+
+            val error = runCatching { own.remove(closed) }.exceptionOrNull()
+
+            assertEquals(cause, error)
+            assertFalse("the key of the test is still there", own.holdsAKey())
+            assertEquals("the folder of the manager is still there", foldersBefore, foldersOfManagers(context))
+        } finally {
+            own.remove(dao)
+        }
+        assertNull(dao.getBySlotId(slot.hexId))
+    }
+
     private fun foldersOfManagers(context: Context): Set<String> =
         context.cacheDir.list().orEmpty().filter { it.startsWith(RunPivSlot.FOLDER_PREFIX) }.toSet()
 
@@ -317,27 +366,54 @@ internal class RunPivSlot(private val slot: PivSlot) {
     private fun isOwn(key: ByteArray?): Boolean = key != null && own.contentEquals(key)
 
     /**
-     * Deletes the key of the slot when it is still the one the test made, and the
-     * folders of the managers that [manager] made.
+     * Deletes the key of the slot when it is still the one the test made, and then the
+     * folders of the managers that [manager] made. Both are tried; a failure is thrown after that.
      */
     fun remove() {
-        try {
-            if (holdsOwnKey()) keyStore.deleteEntry(slot.keystoreAlias)
-        } finally {
-            val left = folders.filterNot { it.deleteRecursively() }
-            check(left.isEmpty()) { "could not delete $left" }
-        }
+        val failures = mutableListOf<Throwable>()
+        failures.noteFailureOf { deleteOwnKey() }
+        failures.noteFailureOf { deleteFolders() }
+        failures.throwFirst()
     }
 
     /**
-     * [remove], and the row of that key in [dao], under the lock of the slot, so a
-     * key that replaces the test's at this moment stays.
+     * [remove], and the row of that key in [dao]. The key and the row go under the
+     * lock of the slot, so a key that replaces the test's at this moment stays. The
+     * folders go last, because a row that stays makes every later [claim] fail.
      */
     suspend fun remove(dao: PivSlotDao) {
-        PivSlotLocks.withSlot(slot) {
-            remove()
-            if (isOwn(dao.getBySlotId(slot.hexId)?.publicKeyDer)) dao.deleteBySlotId(slot.hexId)
+        val failures = mutableListOf<Throwable>()
+        failures.noteFailureOf {
+            PivSlotLocks.withSlot(slot) {
+                failures.noteFailureOf { deleteOwnKey() }
+                failures.noteFailureOf {
+                    if (isOwn(dao.getBySlotId(slot.hexId)?.publicKeyDer)) dao.deleteBySlotId(slot.hexId)
+                }
+            }
         }
+        failures.noteFailureOf { deleteFolders() }
+        failures.throwFirst()
+    }
+
+    private fun deleteOwnKey() {
+        if (holdsOwnKey()) keyStore.deleteEntry(slot.keystoreAlias)
+    }
+
+    private fun deleteFolders() {
+        val left = folders.filterNot { it.deleteRecursively() }
+        check(left.isEmpty()) { "could not delete $left" }
+    }
+
+    /** Runs [step] and keeps what it throws, so that the next step runs too. */
+    private inline fun MutableList<Throwable>.noteFailureOf(step: () -> Unit) {
+        runCatching(step).onFailure { add(it) }
+    }
+
+    /** Throws the first failure, with the later ones added to it. */
+    private fun List<Throwable>.throwFirst() {
+        val first = firstOrNull() ?: return
+        drop(1).forEach(first::addSuppressed)
+        throw first
     }
 
     private fun publicKey(): ByteArray? = keyStore.getCertificate(slot.keystoreAlias)?.publicKey?.encoded

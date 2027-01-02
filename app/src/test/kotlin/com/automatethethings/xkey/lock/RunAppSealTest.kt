@@ -24,6 +24,7 @@ import java.io.File
 import java.io.IOException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -41,6 +42,7 @@ class RunAppSealTest {
     private val app: Application = RuntimeEnvironment.getApplication()
     private val keyring = File(app.noBackupFilesDir, "app_seal")
     private val mark = File(app.noBackupFilesDir, RunAppSeal.MARK_FILE)
+    private val workshop = File(app.noBackupFilesDir, RunAppSeal.WORKSHOP_DIR)
     private var rows = mapOf("passwords" to 0)
 
     private fun seal(owner: String = "this run") = RunAppSeal(app, owner) { rows }
@@ -156,27 +158,14 @@ class RunAppSealTest {
         assertFalse(mark.exists())
     }
 
-    @Test
-    fun `a keyring the test makes is its own`() {
-        // No application runs here that moves the stores, so each is noted as moved.
-        val seal = RunAppSeal(app, "this run", createAtLaunch = { own ->
-            listOf(
-                KeystoreAeadCipher.SEAL_STORE_ALIAS,
-                KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS,
-                KeystoreAeadCipher.PQC_WRAP_ALIAS_PREFIX,
-                KeystoreAeadCipher.PASSWORD_ALIAS,
-                KeystoreAeadCipher.OATH_SECRET_ALIAS,
-            ).forEach(KeystoreAeadCipher::markMigrated)
-            AppSeal.createAtLaunch(own)
-        }) { rows }
+    /**
+     * Runs [block] with a Keystore. No application runs here that moves the stores,
+     * so each is noted as moved.
+     */
+    private fun withKeystore(block: () -> Unit) {
         FakeAndroidKeyStore.install()
         try {
-            seal.create()
-
-            assertTrue(seal.isOwn())
-            assertTrue(seal.remove())
-            assertFalse(keyring.exists())
-            assertFalse(mark.exists())
+            block()
         } finally {
             AppSealKeyring.uninstallForTest()
             KeystoreAeadCipher.clearMigratedForTest()
@@ -185,20 +174,99 @@ class RunAppSealTest {
         }
     }
 
+    private fun createMoved(own: AppSealKeyring): Boolean {
+        listOf(
+            KeystoreAeadCipher.SEAL_STORE_ALIAS,
+            KeystoreAeadCipher.SOFTWARE_KEY_STORE_ALIAS,
+            KeystoreAeadCipher.PQC_WRAP_ALIAS_PREFIX,
+            KeystoreAeadCipher.PASSWORD_ALIAS,
+            KeystoreAeadCipher.OATH_SECRET_ALIAS,
+        ).forEach(KeystoreAeadCipher::markMigrated)
+        return AppSeal.createAtLaunch(own)
+    }
+
+    /** The keyring the app made stays, and nothing of the one the test made does. */
+    private fun assertOnlyTheKeyringOfTheAppIsLeft(seal: RunAppSeal) {
+        assertFalse("the keyring of the app has the mark of the test", mark.exists())
+        assertFalse(seal.isOwn())
+        assertFalse(seal.remove())
+        assertEquals("of the app", File(keyring, "credential.bin").readText())
+        assertFalse("the keyring of the test is still on disk", workshop.exists())
+        assertNull("the app goes on with a keyring that no file holds", AppSealKeyring.installed())
+    }
+
     @Test
-    fun `a keyring somebody else makes while the test makes its own stays theirs`() {
+    fun `a keyring the test makes is its own`() = withKeystore {
+        val seal = RunAppSeal(app, "this run", createAtLaunch = ::createMoved) { rows }
+
+        seal.create()
+
+        assertTrue(seal.isOwn())
+        val installed = AppSealKeyring.installed()!!
+        assertTrue("the keyring in memory does not find its files", installed.exists())
+        assertTrue(installed.seal())
+        assertFalse("the seal did not reach the keyring of the app", File(keyring, "resume.bin").exists())
+        assertTrue(seal.remove())
+        assertFalse(keyring.exists())
+        assertFalse(mark.exists())
+        assertEquals("a link is left", emptyList<String>(), app.noBackupFilesDir.list().orEmpty().toList())
+    }
+
+    @Test
+    fun `a keyring somebody else makes while the test makes its own stays theirs`() = withKeystore {
         val seal = RunAppSeal(app, "this run", createAtLaunch = { own ->
             makeKeyring("of the app")
-            AppSeal.createAtLaunch(own)
+            createMoved(own)
         }) { rows }
 
         val message = assertThrows(IllegalStateException::class.java) { seal.create() }.message!!
 
         assertTrue(message, "the app has another keyring; a keyring was left in $keyring" in message)
-        assertFalse(mark.exists())
+        assertOnlyTheKeyringOfTheAppIsLeft(seal)
+    }
+
+    @Test
+    fun `a credential that another writer puts there after a successful create gets no mark`() = withKeystore {
+        val seal = RunAppSeal(app, "this run", createAtLaunch = { own ->
+            createMoved(own).also { makeKeyring("of the app") }
+        }) { rows }
+
+        val message = assertThrows(IllegalStateException::class.java) { seal.create() }.message!!
+
+        assertTrue(message, "the app has another keyring; a keyring was left in $keyring" in message)
+        assertOnlyTheKeyringOfTheAppIsLeft(seal)
+    }
+
+    @Test
+    fun `a credential that replaces the one of the test in its place is not the test's`() = withKeystore {
+        val seal = RunAppSeal(app, "this run", createAtLaunch = { own ->
+            // The app has looked and found no keyring, but has written nothing yet.
+            createMoved(own).also { assertTrue(keyring.mkdirs()) }
+        }) { rows }
+        seal.create()
+        assertTrue(seal.isOwn())
+
+        makeKeyring("of the app")
+
         assertFalse(seal.isOwn())
         assertFalse(seal.remove())
         assertEquals("of the app", File(keyring, "credential.bin").readText())
+    }
+
+    @Test
+    fun `a call that fails after it wrote the keyring of the test leaves none`() = withKeystore {
+        val cause = IOException("a listener")
+        val seal = RunAppSeal(app, "this run", createAtLaunch = { own ->
+            createMoved(own)
+            throw cause
+        }) { rows }
+
+        val failure = assertThrows(IllegalStateException::class.java) { seal.create() }
+
+        assertEquals("the keyring could not be made", failure.message)
+        assertSame(cause, failure.cause)
+        assertNull(AppSealKeyring.installed())
+        assertEquals(emptyList<String>(), app.noBackupFilesDir.list().orEmpty().toList())
     }
 
     @Test
