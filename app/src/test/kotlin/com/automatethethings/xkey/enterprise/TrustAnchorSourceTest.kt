@@ -44,7 +44,7 @@ class TrustAnchorSourceTest {
         AppSealKeyring.uninstallForTest()
         val audit = RecordingPolicyAudit()
         store = EnterprisePolicyStore(File(temp.newFolder("policy"), EnterprisePolicyStore.FILE_NAME), clock, audit)
-        intake = PolicyIntake.of(store, audit)
+        intake = PolicyIntake.of(store, NO_MANAGED_KEY, audit)
     }
 
     @After
@@ -68,7 +68,9 @@ class TrustAnchorSourceTest {
 
     @Test
     fun `with a stored pin a higher serial previews accepted without a first pin`() {
-        val first = runBlocking { store.applyPolicy(sign(payload(3), soKey), PolicySourceKind.MANAGED_CONFIGURATION, null, spki(soKey)) }
+        val first = runBlocking {
+            store.applyPolicy(sign(payload(3), soKey), PolicySourceKind.MANAGED_CONFIGURATION, null, NO_MANAGED_KEY, spki(soKey))
+        }
         assertTrue("applied: $first", first is ApplyResult.Applied)
         val preview = runBlocking { intake.previewPolicy(PolicySourceKind.USER_IMPORT, sign(payload(4), soKey)) }
         preview as PolicyPreview.Accepted

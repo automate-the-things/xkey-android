@@ -102,19 +102,12 @@ class ManagedConfigPolicySource(
         fun deliveryFrom(bundle: Bundle): ManagedConfigResult {
             val policy = bundle.getString(KEY_POLICY)
             if (policy.isNullOrBlank()) return ManagedConfigResult.None
-            val pinText = bundle.getString(KEY_PIN)
-            val pin = if (pinText.isNullOrBlank()) {
-                null
-            } else {
-                SoKeyPin.parse(pinText) ?: return ManagedConfigResult.Malformed(RefusalReason.PIN_MISMATCH)
+            return when (val values = ManagedKeyValues.from(bundle)) {
+                is ManagedKeyValues.Malformed -> ManagedConfigResult.Malformed(values.reason)
+                is ManagedKeyValues.Read -> ManagedConfigResult.Deliver(
+                    PolicyDelivery(policy.toByteArray(Charsets.UTF_8), values.pin, values.key)
+                )
             }
-            val keyText = bundle.getString(KEY_KEY)
-            val key = if (keyText.isNullOrBlank()) {
-                null
-            } else {
-                SoKeyPin.parseKey(keyText) ?: return ManagedConfigResult.Malformed(RefusalReason.BAD_FORMAT)
-            }
-            return ManagedConfigResult.Deliver(PolicyDelivery(policy.toByteArray(Charsets.UTF_8), pin, key))
         }
 
         /** The hex SHA-256 of the three values, each written as present, length and UTF-8 bytes. */

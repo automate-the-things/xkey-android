@@ -130,7 +130,7 @@ class AppLockPolicyFromStoreTest {
     )
 
     private fun EnterprisePolicyStore.importNow(bytes: ByteArray): ApplyResult = runBlocking {
-        applyPolicy(bytes, PolicySourceKind.USER_IMPORT, managedPin = null, offeredKey = spki(soKey))
+        applyPolicy(bytes, PolicySourceKind.USER_IMPORT, managedPin = null, managedName = NO_MANAGED_KEY, offeredKey = spki(soKey))
     }
 
     private fun assertApplied(result: ApplyResult) =

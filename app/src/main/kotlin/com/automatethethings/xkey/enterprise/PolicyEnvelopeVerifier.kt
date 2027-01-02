@@ -31,7 +31,10 @@ class PinnedKey(spkiDer: ByteArray) {
 
 /** Why a policy was not applied. */
 enum class RefusalReason {
-    /** Not a policy file, a payload the phone cannot read, or a bad `next_so_key_spki`. */
+    /**
+     * Not a policy file, a payload the phone cannot read, a bad
+     * `next_so_key_spki`, or a malformed `so_key` in the managed configuration.
+     */
     BAD_FORMAT,
 
     /** The file's `alg` is not ES256. */
@@ -55,13 +58,21 @@ enum class RefusalReason {
     /** `expires` has passed. */
     EXPIRED,
 
-    /** The offered key's SHA-256 is not the managed pin. */
+    /**
+     * The offered key's SHA-256 is not the managed pin, or a first import's key
+     * is not the one the managed configuration names. Also a malformed
+     * `so_key_pin`, and for a first import two values that name different keys.
+     */
     PIN_MISMATCH,
 
     /** The signing key, or the next key the policy names, is one the phone has moved away from. */
     RETIRED_KEY,
 
-    /** The store holds a record it cannot open, so the pin and serial cannot be checked. Store only. */
+    /**
+     * The store holds a record it cannot open, so the pin and serial cannot be
+     * checked, or the managed configuration cannot be read on a first import,
+     * so the key it may name cannot be. Store only.
+     */
     STORE_UNREADABLE,
 
     /** The store could not write the new record; the applied policy is unchanged. Store only. */
@@ -130,6 +141,12 @@ object PolicyEnvelopeVerifier {
      * (its `next_so_key_spki`). With neither (first import), the key is
      * [offeredKey].
      *
+     * On a first import [namedKey], what the managed configuration names,
+     * decides before all of this: a name that is not usable refuses, also with
+     * no key offered, and a key other than the named one is refused
+     * [RefusalReason.PIN_MISMATCH] before its signature is checked. With a
+     * stored [pin] it is ignored.
+     *
      * A key in [retiredKeyIds], the [PinnedKey.keyId] of every key the phone
      * has moved away from, does not come back: as the signing key it is refused
      * before the signature is checked, as the policy's next key after it. A
@@ -149,11 +166,14 @@ object PolicyEnvelopeVerifier {
         storedSerial: Long?,
         now: Instant,
         retiredKeyIds: Set<String>,
+        namedKey: NamedKey,
     ): VerifyResult {
         val envelope = when (val parsed = parseEnvelope(bytes)) {
             is Parsed.Ok -> parsed.envelope
             is Parsed.Failed -> return VerifyResult.Refused(parsed.reason)
         }
+        val firstKey = if (pin == null) namedKey else NamedKey.None
+        if (firstKey is NamedKey.Unusable) return VerifyResult.Refused(firstKey.reason)
 
         val key = when {
             managedPin != null -> when {
@@ -165,6 +185,9 @@ object PolicyEnvelopeVerifier {
             pin != null -> pin
             offeredKey == null -> return VerifyResult.Refused(RefusalReason.NO_KEY)
             else -> PinnedKey(offeredKey)
+        }
+        if (firstKey is NamedKey.Key && !matchesPin(firstKey.keyId, key.spkiDer)) {
+            return VerifyResult.Refused(RefusalReason.PIN_MISMATCH)
         }
         if (key.keyId in retiredKeyIds) return VerifyResult.Refused(RefusalReason.RETIRED_KEY, keyId = key.keyId)
         if (envelope.kid != key.keyId) return VerifyResult.Refused(RefusalReason.WRONG_KEY)

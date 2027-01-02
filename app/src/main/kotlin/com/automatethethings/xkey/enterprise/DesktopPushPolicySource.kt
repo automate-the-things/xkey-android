@@ -26,15 +26,20 @@ sealed interface PushResult {
  * not a policy file before the store sees it. This class parses, verifies and
  * stores nothing itself; it reads [store] only for the serial in force. A push
  * never carries a managed pin (that is the managed configuration's value); the
- * key it offers counts only on a first import, when the store has no pin yet.
+ * key it offers counts only on a first import, when the store has no pin yet,
+ * and must then be the key the managed configuration names, if it names one.
  *
  * @param store The policy store, read for the serial in force.
  * @param intake The path to [store] every pushed policy takes.
  */
 class DesktopPushPolicySource(
     private val store: EnterprisePolicyStore,
-    private val intake: PolicyIntake = PolicyIntake.of(store),
+    private val intake: PolicyIntake,
 ) : PolicySource {
+    /** A source in front of [store], with [managedName] as the key a first push must bring. */
+    constructor(store: EnterprisePolicyStore, managedName: ManagedKeyName) :
+        this(store, PolicyIntake.of(store, managedName))
+
     override val kind: PolicySourceKind = PolicySourceKind.DESKTOP_PUSH
 
     private val pushed = MutableSharedFlow<PolicyDelivery>(replay = 0, extraBufferCapacity = 1)

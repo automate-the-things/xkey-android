@@ -28,7 +28,9 @@ class PolicyEnvelopeVerifierTest {
         storedSerial: Long? = null,
         at: Instant = now,
         retired: Set<String> = emptySet(),
-    ): VerifyResult = PolicyEnvelopeVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, at, retired)
+        named: NamedKey = NamedKey.None,
+    ): VerifyResult =
+        PolicyEnvelopeVerifier.verify(bytes, pin, managedPin, offeredKey, storedSerial, at, retired, named)
 
     private fun refusal(result: VerifyResult): RefusalReason? = (result as? VerifyResult.Refused)?.reason
 
@@ -141,6 +143,58 @@ class PolicyEnvelopeVerifierTest {
         )
 
         assertEquals(soPin, result.key)
+    }
+
+    @Test
+    fun `a first import's key must be the named one`() {
+        val named = NamedKey.Key(pinOf(soKey))
+
+        val result = accepted(verify(sign(payload(1), soKey), pin = null, offeredKey = spki(soKey), named = named))
+
+        assertEquals(soPin, result.key)
+        assertEquals(
+            RefusalReason.PIN_MISMATCH,
+            refusal(verify(sign(payload(1), otherKey), pin = null, offeredKey = spki(otherKey), named = named))
+        )
+    }
+
+    @Test
+    fun `a first key that is not the named one is refused before its signature is checked`() {
+        val badSignature = PolicyTestSigner.tampered(payload(2), signedPayload = payload(1), signer = otherKey)
+
+        val result = verify(badSignature, pin = null, offeredKey = spki(otherKey), named = NamedKey.Key(pinOf(soKey)))
+
+        assertEquals(RefusalReason.PIN_MISMATCH, refusal(result))
+    }
+
+    @Test
+    fun `a first import with no key is refused NO_KEY whether or not a key is named`() {
+        for (named in listOf(NamedKey.None, NamedKey.Key(pinOf(soKey)))) {
+            assertEquals(RefusalReason.NO_KEY, refusal(verify(sign(payload(1), soKey), pin = null, named = named)))
+        }
+    }
+
+    @Test
+    fun `an unusable name refuses every first import with its reason and no other policy`() {
+        for (reason in listOf(RefusalReason.PIN_MISMATCH, RefusalReason.BAD_FORMAT, RefusalReason.STORE_UNREADABLE)) {
+            val named = NamedKey.Unusable(reason)
+            val bytes = sign(payload(1), soKey)
+
+            assertEquals(reason, refusal(verify(bytes, pin = null, offeredKey = spki(soKey), named = named)))
+            assertEquals("no key offered", reason, refusal(verify(bytes, pin = null, named = named)))
+            assertEquals("a key pinned", soPin, accepted(verify(bytes, named = named)).key)
+        }
+    }
+
+    @Test
+    fun `with a stored pin another named key changes nothing`() {
+        val named = NamedKey.Key(pinOf(otherKey))
+
+        assertEquals(soPin, accepted(verify(sign(payload(2), soKey), named = named)).key)
+        assertEquals(
+            RefusalReason.WRONG_KEY,
+            refusal(verify(sign(payload(2), otherKey), offeredKey = spki(otherKey), named = named))
+        )
     }
 
     @Test

@@ -266,7 +266,11 @@ class EnterprisePolicyStore internal constructor(
      *
      * A [managedPin], when present, is authoritative and replaces a stored pin
      * that differs from it; without one, [offeredKey] counts only on first
-     * import (no stored pin). Bytes identical to the policy in force are [ApplyResult.Unchanged],
+     * import (no stored pin). Then it must be the key [managedName] names, if
+     * it names one. The name is read only for a first import, under the lock
+     * and after the record, so it is the one that holds when the key is pinned.
+     *
+     * Bytes identical to the policy in force are [ApplyResult.Unchanged],
      * with no write and no audit entry, so a carrier may deliver the same
      * policy at every start. While the store is unreadable every apply is
      * refused ([RefusalReason.STORE_UNREADABLE]) and nothing is written.
@@ -279,6 +283,7 @@ class EnterprisePolicyStore internal constructor(
         bytes: ByteArray,
         source: PolicySourceKind,
         managedPin: ByteArray?,
+        managedName: ManagedKeyName,
         offeredKey: ByteArray? = null,
         origin: String? = null,
     ): ApplyResult = mutex.withLock {
@@ -295,7 +300,7 @@ class EnterprisePolicyStore internal constructor(
 
         val verified = PolicyEnvelopeVerifier.verify(
             bytes, current?.pin, managedPin, offeredKey, current?.serial, clock.instant(),
-            current?.retiredKeyIds.orEmpty(),
+            current?.retiredKeyIds.orEmpty(), namedKeyFor(current, managedName),
         )
         val accepted = when (verified) {
             is VerifyResult.Refused -> return refuse(verified.reason, source, verified.serial, origin, verified.keyId)
@@ -327,10 +332,15 @@ class EnterprisePolicyStore internal constructor(
      * managed pin: the same verification against the stored pin and serial at
      * the clock's now, under the same lock. It writes nothing, changes no
      * state and audits nothing. [offeredKey] counts only when no pin is
-     * stored. Bytes identical to the policy in force are refused
+     * stored, and must then be the key [managedName] names, as for an apply.
+     * Bytes identical to the policy in force are refused
      * [RefusalReason.LOW_SERIAL], since their serial is not above its own.
      */
-    suspend fun previewPolicy(bytes: ByteArray, offeredKey: ByteArray?): PolicyPreview = mutex.withLock {
+    suspend fun previewPolicy(
+        bytes: ByteArray,
+        managedName: ManagedKeyName,
+        offeredKey: ByteArray?,
+    ): PolicyPreview = mutex.withLock {
         val current = when (val now = loaded) {
             Loaded.Broken -> return PolicyPreview.Refused(RefusalReason.STORE_UNREADABLE)
             Loaded.Empty -> null
@@ -341,13 +351,17 @@ class EnterprisePolicyStore internal constructor(
         }
         val verified = PolicyEnvelopeVerifier.verify(
             bytes, current?.pin, null, offeredKey, current?.serial, clock.instant(),
-            current?.retiredKeyIds.orEmpty(),
+            current?.retiredKeyIds.orEmpty(), namedKeyFor(current, managedName),
         )
         when (verified) {
             is VerifyResult.Refused -> PolicyPreview.Refused(verified.reason, verified.serial, verified.keyId)
             is VerifyResult.Accepted -> PolicyPreview.Accepted(verified.policy, verified.key.keyId, firstPin = current == null)
         }
     }
+
+    /** The name that decides on a first key; with a key pinned in [current] it counts for nothing and is not read. */
+    private suspend fun namedKeyFor(current: Record?, managedName: ManagedKeyName): NamedKey =
+        if (current == null) managedName.read() else NamedKey.None
 
     private fun refuse(
         reason: RefusalReason,

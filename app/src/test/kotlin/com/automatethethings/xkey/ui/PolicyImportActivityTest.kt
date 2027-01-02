@@ -12,6 +12,7 @@ import com.automatethethings.xkey.crypto.AppSealKeyring
 import com.automatethethings.xkey.enterprise.ApplyResult
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
+import com.automatethethings.xkey.enterprise.NO_MANAGED_KEY
 import com.automatethethings.xkey.enterprise.PolicyAuditSink
 import com.automatethethings.xkey.enterprise.PolicyIntake
 import com.automatethethings.xkey.enterprise.PolicySourceKind
@@ -93,7 +94,7 @@ class PolicyImportActivityTest {
         AppSealKeyring.uninstallForTest()
         sink = SourceSink()
         store = EnterprisePolicyStore(File(temp.newFolder("policy"), EnterprisePolicyStore.FILE_NAME), clock, sink)
-        PolicyImportActivity.intakeForTest = PolicyIntake.of(store, sink)
+        PolicyImportActivity.intakeForTest = PolicyIntake.of(store, NO_MANAGED_KEY, sink)
     }
 
     @After
@@ -105,7 +106,7 @@ class PolicyImportActivityTest {
     }
 
     private fun pinSerial3() = runBlocking {
-        val result = store.applyPolicy(sign(payload(3), soKey), PolicySourceKind.MANAGED_CONFIGURATION, null, spki(soKey))
+        val result = store.applyPolicy(sign(payload(3), soKey), PolicySourceKind.MANAGED_CONFIGURATION, null, NO_MANAGED_KEY, spki(soKey))
         assertTrue("applied: $result", result is ApplyResult.Applied)
         sink.applied.clear()
     }
@@ -228,7 +229,7 @@ class PolicyImportActivityTest {
         pinSerial3()
         runBlocking {
             val rotation = sign(payload(4, next = spki(otherKey)), soKey)
-            val result = store.applyPolicy(rotation, PolicySourceKind.MANAGED_CONFIGURATION, null)
+            val result = store.applyPolicy(rotation, PolicySourceKind.MANAGED_CONFIGURATION, null, NO_MANAGED_KEY)
             assertTrue("applied: $result", result is ApplyResult.Applied)
         }
         val activity = launch(sharedText(sign(payload(5, next = spki(soKey)), otherKey)))

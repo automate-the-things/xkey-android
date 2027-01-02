@@ -1,6 +1,7 @@
 package com.automatethethings.xkey.tcp
 
 import android.content.Context
+import android.os.Bundle
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.auth.SessionAuthManager
@@ -10,6 +11,7 @@ import com.automatethethings.xkey.e2e.ProtocolTestClient
 import com.automatethethings.xkey.enterprise.AndroidTestPolicySigner
 import com.automatethethings.xkey.enterprise.DesktopPushPolicySource
 import com.automatethethings.xkey.enterprise.EffectivePolicy
+import com.automatethethings.xkey.enterprise.ManagedKeyName
 import com.automatethethings.xkey.enterprise.PolicyAuditSink
 import com.automatethethings.xkey.enterprise.PolicySourceKind
 import com.automatethethings.xkey.enterprise.RefusalReason
@@ -105,7 +107,7 @@ class TcpSetPolicyTest {
             biometricLauncher = null,
             sessionAuthManager = SessionAuthManager(),
             pairedDeviceRepository = pairedDevices,
-            desktopPushPolicySource = DesktopPushPolicySource(store)
+            desktopPushPolicySource = DesktopPushPolicySource(store, ManagedKeyName { Bundle() })
         ).apply {
             // No UI is attached: disable biometric gating like a headless HSM.
             updateSettings(

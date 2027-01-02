@@ -173,7 +173,7 @@ class ManagedConfigPolicySourceTest {
         val clock = Clock.fixed(Instant.parse("2026-06-01T00:00:00Z"), ZoneOffset.UTC)
         val file = File(temp.newFolder("retired"), EnterprisePolicyStore.FILE_NAME)
         fun started() = ManagedConfigPolicySource(
-            PolicyIntake.of(EnterprisePolicyStore(file, clock, audit), audit),
+            PolicyIntake.of(EnterprisePolicyStore(file, clock, audit), NO_MANAGED_KEY, audit),
             ManagedConfigPolicySource.prefs(context),
         )
         fun text(bytes: ByteArray) = String(bytes, Charsets.UTF_8)
@@ -199,7 +199,7 @@ class ManagedConfigPolicySourceTest {
         val clock = Clock.fixed(Instant.parse("2026-06-01T00:00:00Z"), ZoneOffset.UTC)
         val realAudit = RecordingPolicyAudit()
         val real = EnterprisePolicyStore(File(temp.newFolder("a"), EnterprisePolicyStore.FILE_NAME), clock, realAudit)
-        val applying = ManagedConfigPolicySource(PolicyIntake.of(real, realAudit), prefs)
+        val applying = ManagedConfigPolicySource(PolicyIntake.of(real, NO_MANAGED_KEY, realAudit), prefs)
         val result = sync(bundle(policy, pin = pinHex, key = keyB64), applying)
         assertTrue("applied: $result", result is ApplyResult.Applied)
         assertEquals(3L, (real.effectivePolicy.value as EffectivePolicy.Applied).policy.policySerial)
@@ -209,7 +209,7 @@ class ManagedConfigPolicySourceTest {
         FakeAndroidKeyStore.clear()
         val fresh = EnterprisePolicyStore(File(temp.newFolder("b"), EnterprisePolicyStore.FILE_NAME), clock, realAudit)
         val noKey = ManagedConfigPolicySource(
-            PolicyIntake.of(fresh, realAudit),
+            PolicyIntake.of(fresh, NO_MANAGED_KEY, realAudit),
             context.getSharedPreferences("managed-config-no-key", 0),
         )
         assertEquals(ApplyResult.Refused(RefusalReason.NO_KEY), sync(bundle(policy, pin = pinHex), noKey))

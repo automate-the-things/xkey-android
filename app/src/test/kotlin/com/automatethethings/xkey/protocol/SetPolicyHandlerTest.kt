@@ -9,6 +9,7 @@ import com.automatethethings.xkey.crypto.KeystoreManager
 import com.automatethethings.xkey.enterprise.DesktopPushPolicySource
 import com.automatethethings.xkey.enterprise.EffectivePolicy
 import com.automatethethings.xkey.enterprise.EnterprisePolicyStore
+import com.automatethethings.xkey.enterprise.NO_MANAGED_KEY
 import com.automatethethings.xkey.enterprise.PolicyAuditSink
 import com.automatethethings.xkey.enterprise.PolicySourceKind
 import com.automatethethings.xkey.enterprise.PolicyTestSigner.p256
@@ -143,7 +144,7 @@ class SetPolicyHandlerTest {
         pairedDeviceRepository = mockk<PairedDeviceRepository> {
             every { isDeviceKnown(any()) } answers { firstArg<String>() == peer }
         },
-        desktopPushPolicySource = if (withSource) DesktopPushPolicySource(store) else null
+        desktopPushPolicySource = if (withSource) DesktopPushPolicySource(store, NO_MANAGED_KEY) else null
     )
 
     private fun params(envelope: ByteArray, offered: ByteArray? = spki(soKey)): JSONObject =
