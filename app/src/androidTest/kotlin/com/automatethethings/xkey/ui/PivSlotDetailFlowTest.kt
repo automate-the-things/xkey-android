@@ -26,10 +26,10 @@ import androidx.test.espresso.matcher.ViewMatchers.withText
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.automatethethings.xkey.R
 import com.automatethethings.xkey.piv.PivAlgorithm
-import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.piv.PivSlot
 import com.automatethethings.xkey.piv.PivSlotDao
 import com.automatethethings.xkey.piv.PivSlotEntity
+import com.automatethethings.xkey.piv.RunPivRows
 import com.automatethethings.xkey.storage.XKeyDatabase
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -67,13 +67,17 @@ import java.util.Date
  * - Info card omitting the key size for an unmappable algorithm
  * - Delete: cancel keeps the slot, confirm clears it and finishes the screen
  *
- * Every slot row and Keystore alias is removed in @After.
+ * The set-up stops when one of the slots is in use, see [RunPivRows]. Every slot
+ * row, the signing key and every Keystore alias is removed in @After.
  */
 @RunWith(AndroidJUnit4::class)
 class PivSlotDetailFlowTest {
 
     private lateinit var dao: PivSlotDao
-    private lateinit var keyManager: PivKeyManager
+    private val rows = RunPivRows(
+        ApplicationProvider.getApplicationContext(),
+        SIGNING_SLOT, EXPIRED_SLOT, EXPIRING_SLOT, BROKEN_CERT_SLOT, UNKNOWN_ALGORITHM_SLOT
+    )
     private var publicKeyDer: ByteArray = ByteArray(0)
     private var expiredCertificateDer: ByteArray = ByteArray(0)
 
@@ -81,13 +85,12 @@ class PivSlotDetailFlowTest {
     fun setUp() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         dao = XKeyDatabase.getInstance(context).pivSlotDao()
-        keyManager = PivKeyManager(dao)
+        runBlocking { rows.claim() }
 
         // A real Keystore key, so "Sign Test Data" exercises the signing path
         // rather than an error branch.
         runBlocking {
-            keyManager.deleteKey(SIGNING_SLOT)
-            keyManager.generateKey(SIGNING_SLOT, ALGORITHM)
+            rows.manager(SIGNING_SLOT).generateKey(SIGNING_SLOT, ALGORITHM)
             publicKeyDer = requireNotNull(dao.getBySlotId(SIGNING_SLOT.hexId)?.publicKeyDer)
         }
 
@@ -106,7 +109,7 @@ class PivSlotDetailFlowTest {
         )
 
         runBlocking {
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = EXPIRED_SLOT.hexId,
                     algorithm = ALGORITHM.name,
@@ -115,7 +118,7 @@ class PivSlotDetailFlowTest {
                     hasKey = true
                 )
             )
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = EXPIRING_SLOT.hexId,
                     algorithm = ALGORITHM.name,
@@ -124,7 +127,7 @@ class PivSlotDetailFlowTest {
                     hasKey = true
                 )
             )
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = BROKEN_CERT_SLOT.hexId,
                     algorithm = ALGORITHM.name,
@@ -132,7 +135,7 @@ class PivSlotDetailFlowTest {
                     hasKey = true
                 )
             )
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = UNKNOWN_ALGORITHM_SLOT.hexId,
                     algorithm = UNKNOWN_ALGORITHM,
@@ -145,12 +148,11 @@ class PivSlotDetailFlowTest {
 
     @After
     fun tearDown() {
-        runBlocking {
-            keyManager.deleteKey(SIGNING_SLOT)
-            listOf(EXPIRED_SLOT, EXPIRING_SLOT, BROKEN_CERT_SLOT, UNKNOWN_ALGORITHM_SLOT)
-                .forEach { dao.deleteBySlotId(it.hexId) }
+        try {
+            runBlocking { rows.remove() }
+        } finally {
+            listOf(EXPIRED_ALIAS, EXPIRING_ALIAS).forEach { TestCertificates.deleteAlias(it) }
         }
-        listOf(EXPIRED_ALIAS, EXPIRING_ALIAS).forEach { TestCertificates.deleteAlias(it) }
     }
 
     // ---------------------------------------------------------------
@@ -198,8 +200,8 @@ class PivSlotDetailFlowTest {
     // ---------------------------------------------------------------
 
     /**
-     * The emulator has no enrolled biometric, so the key is generated without
-     * an authentication requirement and signing must succeed outright.
+     * The key of the set-up has no authentication requirement, so signing must
+     * succeed outright.
      */
     @Test
     fun signTestData_signsWithTheSlotKeyAndRecordsTheUse() {

@@ -41,6 +41,7 @@ import com.automatethethings.xkey.piv.PivKeyManager
 import com.automatethethings.xkey.piv.PivSlot
 import com.automatethethings.xkey.piv.PivSlotDao
 import com.automatethethings.xkey.piv.PivSlotEntity
+import com.automatethethings.xkey.piv.RunPivRows
 import com.automatethethings.xkey.storage.XKeyDatabase
 import kotlinx.coroutines.runBlocking
 import org.hamcrest.Matchers.allOf
@@ -60,8 +61,10 @@ import org.junit.runner.RunWith
  * time the `piv_slots` Room `Flow` emits: a populated slot gets an algorithm
  * badge, a creation date and a "View Details" action, while an empty slot gets
  * "Generate Key". These tests seed one populated primary slot (9C) and one
- * populated retired slot (82) so both sections can be asserted, and delete both
- * rows in @After. Slot 9A is deliberately left alone because other suites use it.
+ * populated retired slot (82) so both sections can be asserted, and one test lets
+ * the app make a key in a third (9E). The set-up stops when one of the three is in
+ * use, see [RunPivRows]; both rows and that key are deleted in @After. Slot 9A is
+ * deliberately left alone because other suites use it.
  *
  * The hero count is read back from the DAO rather than assumed, since other
  * suites may leave slots populated.
@@ -79,11 +82,18 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class PivActivityUiTest {
 
+    private val rows = RunPivRows(
+        ApplicationProvider.getApplicationContext(),
+        PivSlot.DIGITAL_SIGNATURE, PivSlot.RETIRED_1, GENERATED_SLOT
+    )
     private lateinit var dao: PivSlotDao
+    private var intentsStarted = false
 
     @Before
     fun setUp() {
+        runBlocking { rows.claim() }
         Intents.init()
+        intentsStarted = true
         // Keep "View Details" from actually launching the detail screen.
         intending(hasComponent(PivSlotDetailActivity::class.java.name)).respondWith(
             Instrumentation.ActivityResult(Activity.RESULT_OK, null)
@@ -92,14 +102,14 @@ class PivActivityUiTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         dao = XKeyDatabase.getInstance(context).pivSlotDao()
         runBlocking {
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = PRIMARY_SLOT,
                     algorithm = SEEDED_ALGORITHM.name,
                     hasKey = true
                 )
             )
-            dao.upsert(
+            rows.write(
                 PivSlotEntity(
                     slotId = RETIRED_SLOT,
                     algorithm = SEEDED_ALGORITHM.name,
@@ -111,11 +121,11 @@ class PivActivityUiTest {
 
     @After
     fun tearDown() {
-        runBlocking {
-            dao.deleteBySlotId(PRIMARY_SLOT)
-            dao.deleteBySlotId(RETIRED_SLOT)
+        try {
+            runBlocking { rows.remove() }
+        } finally {
+            if (intentsStarted) Intents.release()
         }
-        Intents.release()
     }
 
     // ---------------------------------------------------------------
@@ -381,7 +391,7 @@ class PivActivityUiTest {
     @Test
     fun generateKeyDialog_honoursASelectedNonDefaultAlgorithm() {
         val scenario = launch()
-        val slot = emptyPrimarySlot()
+        val slot = GENERATED_SLOT
         assertShownTextInTree(scenario, slot.label)
 
         // Anything other than the default ECDSA P-256, which was the only
@@ -389,12 +399,18 @@ class PivActivityUiTest {
         // by position: the list grows, and its tail is now a slow RSA 4096.
         val target = PivAlgorithm.RS2048
 
-        clickSlotAction(scenario, slot, withString(scenario, R.string.piv_generate_key))
-        onView(withText(target.displayName)).inRoot(isDialog()).perform(click())
-        onView(withText(R.string.piv_generate_key)).inRoot(isDialog()).perform(click())
+        try {
+            clickSlotAction(scenario, slot, withString(scenario, R.string.piv_generate_key))
+            onView(withText(target.displayName)).inRoot(isDialog()).perform(click())
+            onView(withText(R.string.piv_generate_key)).inRoot(isDialog()).perform(click())
 
-        awaitCondition("slot ${slot.hexId} should hold the generated key") {
-            runBlocking { dao.getBySlotId(slot.hexId) }?.hasKey == true
+            awaitCondition("slot ${slot.hexId} should hold the generated key") {
+                runBlocking { dao.getBySlotId(slot.hexId) }?.hasKey == true
+            }
+        } finally {
+            // Also after a failure: a key that comes later would stay in the slot.
+            awaitActivity(scenario, GENERATION_TIMEOUT_MS) { it.generateJob?.isCompleted != false }
+            runBlocking { rows.madeByTheApp(slot) }
         }
         val stored = runBlocking { dao.getBySlotId(slot.hexId) }
         // The dialog lists displayName; the store records the enum name.
@@ -531,6 +547,12 @@ class PivActivityUiTest {
 
         /** Retired slot 1; seeded as populated to exercise the retired section. */
         const val RETIRED_SLOT = "82"
+
+        /** Card Authentication slot, where one test lets the app make a key. */
+        val GENERATED_SLOT = PivSlot.CARD_AUTHENTICATION
+
+        /** How long a slow device may take for the RSA key of that test. */
+        const val GENERATION_TIMEOUT_MS = 60_000L
 
         /** Algorithm token stored on the seeded slots. */
         val SEEDED_ALGORITHM = PivAlgorithm.ES256
