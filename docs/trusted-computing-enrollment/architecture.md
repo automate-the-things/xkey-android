@@ -528,9 +528,9 @@ attested. The labels change nothing that is stored or enforced.
 |-------------------|---------------|
 | `MalformedPackage` (`malformed-package`) | Step 1 reply does not parse (for example a missing `csr`); the CSR does not parse, or it or its content has another structure version; a public area beside the CSR differs from the one inside it; the CSR self-signature fails; an EK certificate copy does not parse or the two copies disagree; the IAK's name algorithm has no PCR bank, and no activation was asked for. |
 | `UntrustedEndorsement` (`untrusted-endorsement`) | No EK certificate; it is not currently valid; no `IDevIDVerifier` is configured; the verifier answers self-signed, untrusted, no certificate or error; it is trusted but has no TPM manufacturer of the form `id:` and eight hexadecimal digits, no authority key identifier or no positive serial number. |
-| `ActivationUnsupported` (`activation-unsupported`) | The desktop answers an error, or gives no answer, at step 1, 3, 4 or 7; the step 3 or step 7 reply does not parse; the desktop answers `stored = false` at step 7; the EK's key is outside the EK templates; the challenge cannot be built; with onboarding required, the ceremony fails any other way or cannot run (see Policy). |
+| `ActivationUnsupported` (`activation-unsupported`) | The desktop answers an error, or gives no answer, at step 1, 3, 4 or 7; the step 3 or step 7 reply does not parse; the desktop answers `stored = false` at step 7; the IAK's PCR bank has passed the check in step 2, and the EK's key is outside the EK templates or the challenge cannot be built for another reason; with onboarding required, the ceremony fails any other way or cannot run (see Policy). |
 | `ActivationMismatch` (`activation-mismatch`) | The desktop returns a different secret at step 3: it does not hold the endorsement key it presented. |
-| `QuoteInvalid` (`quote-invalid`) | The step 4 reply does not parse; the quote echoes another nonce, carries no PCR values, omits a requested PCR, or fails verification; or the IAK's PCR bank is not allowed, and no quote was asked for. No activation was asked for either, unless the policy changed after the check in step 2. |
+| `QuoteInvalid` (`quote-invalid`) | The step 4 reply does not parse; the quote echoes another nonce, carries no PCR values, omits a requested PCR, or fails verification; or the IAK's PCR bank is not allowed. In a refusal for the PCR bank, and only in that one, no quote was asked for, and no activation was asked for either unless the policy changed after the check in step 2. |
 | `SigningKeyNotCertified` (`signing-key-not-certified`) | Step 5: the IDevID is not certified by the IAK. |
 
 A desktop error answer or a missing reply reaches `ask` as a
@@ -587,7 +587,10 @@ These are the current behaviour, not plans:
 - An endorsement key outside the TCG EK Credential Profile templates above
   (an RSA key of a size other than 2048, 3072 and 4096 bits, or a curve other
   than P-256, P-384 and P-521) is refused with `ActivationUnsupported` before
-  any challenge is sent.
+  any challenge is sent, but only when the check of the IAK's PCR bank in step 2
+  has passed. That check comes first: when it fails, the desktop is refused for
+  the bank, whatever its endorsement key is (see
+  [The PCR bank of the quote](#the-pcr-bank-of-the-quote)).
 - A TCG-CSR-IDEVID with another structure version than the two in step 2 is
   refused with `MalformedPackage` before any challenge is sent, and the detail
   names the version found. The version is checked before the fields behind it
@@ -638,8 +641,9 @@ Unit tests (JVM, `app/src/test`), run in CI:
   certificates, an EK certificate that cannot give one refused before any
   challenge, and the allowed PCR banks: each bank with no policy; a bank the
   policy does not list, SHA-1 under every policy, a policy that cannot be read
-  and an IAK with no PCR bank, each refused before the activation; and a policy
-  that changes between the activation and the quote.
+  and an IAK with no PCR bank, each refused before the activation; a bank that is
+  not allowed together with a trusted endorsement key that is too small, refused
+  for the bank; and a policy that changes between the activation and the quote.
 - `policy.PolicyPayloadTest` and `enterprise.EnterprisePolicyGateTest`: the field
   `allowed_pcr_banks`, each value it refuses, and the banks each policy allows.
 - `ca.TcgDeviceIdentityNameTest`: the name from EK certificates of each form,
