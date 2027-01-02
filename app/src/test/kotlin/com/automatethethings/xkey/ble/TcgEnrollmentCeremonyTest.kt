@@ -1367,6 +1367,25 @@ class TcgEnrollmentCeremonyTest {
     }
 
     @Test
+    fun `a bank that is not allowed is the refusal also when the trusted endorsement key is too small`() {
+        // The verifier trusts this key's certificate; only its size is outside the EK templates.
+        val refusal = assertRefusedWith(
+            SoftwareTpm(ekRsaBits = 1024),
+            EnrollmentRefusal.QuoteInvalid::class.java,
+            policy = { allowing("sha384") }
+        )
+
+        assertEquals("quote bank sha256 is not allowed by the policy (allowed: sha384)", refusal.detail)
+        assertEquals(
+            "neither the activation nor a quote is asked for",
+            listOf(MethodNames.REMOTE_GET_TCG_CSR_IDEVID),
+            methods
+        )
+        verify(exactly = 1) { enrolledRepo.recordRefusal(any()) }
+        verify(exactly = 1) { enrolledRepo.recordRefusal(match { it.refusal == refusal }) }
+    }
+
+    @Test
     fun `an IDevID certified by a key other than the IAK is refused`() =
         assertRefused(SoftwareTpm(certifiedByStranger = true), EnrollmentRefusal.SigningKeyNotCertified::class.java)
 
