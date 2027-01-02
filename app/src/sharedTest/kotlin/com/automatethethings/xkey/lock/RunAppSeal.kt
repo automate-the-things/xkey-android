@@ -26,6 +26,7 @@ import com.automatethethings.xkey.crypto.AppSealMigration
 import com.automatethethings.xkey.crypto.KeystoreAeadCipher
 import com.automatethethings.xkey.storage.XKeyDatabase
 import java.io.File
+import java.nio.file.Files
 import java.security.MessageDigest
 import kotlinx.coroutines.runBlocking
 
@@ -36,6 +37,11 @@ import kotlinx.coroutines.runBlocking
  * under it, and deleting it loses each record it holds. So a test first asks
  * [requireNothingHeld], makes the keyring with [create], and takes it away with
  * [remove], which deletes only a keyring that the mark beside it says [owner] made.
+ *
+ * The app may make its own keyring in the background at the same moment, and the
+ * last of two writers wins. So the test makes its keyring in a directory that the
+ * app does not know and takes the mark from the file there. Then it puts the whole
+ * directory in the app's place, which fails when another keyring is there by then.
  *
  * @param owner Who makes the keyring. A name with a random part belongs to one run;
  *   a fixed one also to a later run that carries on.
@@ -50,6 +56,12 @@ internal class RunAppSeal(
 ) {
     private val directory = File(context.noBackupFilesDir, XKeyApplication.APP_SEAL_DIR)
     private val credential = File(directory, AppSealKeyring.CREDENTIAL_FILE)
+
+    /**
+     * Where the test makes its keyring. Once that is in the app's place this is a link
+     * to it, because the keyring in memory goes on reading and writing under this name.
+     */
+    private val workshop = File(context.noBackupFilesDir, WORKSHOP_DIR)
 
     /** Beside the keyring, because the app makes and lists the keyring's directory itself. */
     private val mark = File(context.noBackupFilesDir, MARK_FILE)
@@ -74,37 +86,76 @@ internal class RunAppSeal(
     }
 
     /** Whether the keyring on disk is the one [owner] made. */
-    fun isOwn(): Boolean = credential.isFile && mark.isFile && mark.readText() == markOfKeyring()
+    fun isOwn(): Boolean = credential.isFile && mark.isFile && mark.readText() == markOf(credential)
 
     /**
      * Makes the keyring as a start of the app with a screen lock does, and waits
      * until the app has noted every store as moved: a note written after [remove]
      * would make the records a person adds later unreadable.
      *
-     * Only a keyring that this call made gets the mark of [owner]. When the call
-     * fails, what is on disk may be the app's, so it stays without a mark and the
-     * message says so.
+     * Only a keyring that this call made gets the mark of [owner]. When another one
+     * is in the app's place, before or after the test put its own there, that one
+     * stays without a mark and the message says so. The test's own then goes.
      */
     fun create() {
         val bootCount = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
         check(!directory.exists()) { "the app made a keyring after the test had looked for one" }
+        deleteWorkshop()
+        val keyring = AppSealKeyring(workshop, bootCount = { bootCount })
+        try {
+            makeInPlace(keyring)
+        } catch (e: Throwable) {
+            if (!isOwn()) runCatching { discard(keyring) }.onFailure(e::addSuppressed)
+            throw e
+        }
+    }
+
+    private fun makeInPlace(keyring: AppSealKeyring) {
         val made = try {
-            createAtLaunch(AppSealKeyring(directory, bootCount = { bootCount }))
+            createAtLaunch(keyring)
         } catch (e: Exception) {
             throw IllegalStateException("the keyring could not be made${leftUnmarked()}", e)
         }
         check(made) { "the app has another keyring${leftUnmarked()}" }
-        markOwn()
-        val deadline = SystemClock.uptimeMillis() + MOVE_TIMEOUT_MS
-        while (!STORES.all(KeystoreAeadCipher::isMigrated)) {
-            check(SystemClock.uptimeMillis() < deadline) { "the app did not move its stores under the keyring" }
-            SystemClock.sleep(POLL_MS)
-        }
+        markOwn(workshop)
+        // A rename replaces an empty directory and no other.
+        check(workshop.renameTo(directory)) { "the app has another keyring${leftUnmarked()}" }
+        Files.createSymbolicLink(workshop.toPath(), directory.toPath())
+        check(awaitMoved()) { "the app did not move its stores under the keyring" }
+        check(isOwn()) { "the app replaced the keyring of the test${leftUnmarked()}" }
     }
 
-    /** Writes the mark for the keyring on disk, if there is one. */
-    fun markOwn() {
-        if (credential.isFile) mark.writeText(markOfKeyring())
+    /** Waits until the app has noted every store as moved. False when it did not in time. */
+    private fun awaitMoved(): Boolean {
+        val deadline = SystemClock.uptimeMillis() + MOVE_TIMEOUT_MS
+        while (!STORES.all(KeystoreAeadCipher::isMigrated)) {
+            if (SystemClock.uptimeMillis() >= deadline) return false
+            SystemClock.sleep(POLL_MS)
+        }
+        return true
+    }
+
+    /**
+     * Takes back a [keyring] that did not get into the app's place or did not stay
+     * there: the app must not go on with a data key that no file holds.
+     */
+    private fun discard(keyring: AppSealKeyring) {
+        if (AppSealKeyring.installed() === keyring) {
+            // The app notes its stores as moved in the background; a note must not come later.
+            awaitMoved()
+            forgetInstalled()
+        }
+        check(!mark.exists() || mark.delete()) { "could not delete the mark of the test" }
+        deleteWorkshop()
+    }
+
+    /**
+     * Writes the mark for the keyring in [made], if there is one. The caller has to
+     * know that [owner] made it: the mark is what lets [remove] delete it.
+     */
+    fun markOwn(made: File = directory) {
+        val file = File(made, AppSealKeyring.CREDENTIAL_FILE)
+        if (file.isFile) mark.writeText(markOf(file))
     }
 
     /**
@@ -126,11 +177,24 @@ internal class RunAppSeal(
         if (records.isNotEmpty()) return "the app now holds ${records.joinToString()}"
         AppSealKeyring.uninstallForTest()
         check(directory.deleteRecursively()) { "could not delete the keyring of the test" }
+        forgetInstalled()
+        deleteWorkshop()
+        check(mark.delete()) { "could not delete the mark of the test" }
+        return null
+    }
+
+    /** Takes the keyring out of the memory of the app, and the notes of what was moved under it. */
+    private fun forgetInstalled() {
+        AppSealKeyring.uninstallForTest()
         val notes = context.getSharedPreferences(MIGRATION_PREFS, Context.MODE_PRIVATE)
         check(notes.edit().remove(AppSealMigration.KEY_MIGRATED).commit()) { "could not delete the notes of the move" }
         KeystoreAeadCipher.clearMigratedForTest()
-        check(mark.delete()) { "could not delete the mark of the test" }
-        return null
+    }
+
+    /** Deletes what is left under the name of [workshop], and of a link only the link. */
+    private fun deleteWorkshop() {
+        val gone = if (Files.isSymbolicLink(workshop.toPath())) workshop.delete() else workshop.deleteRecursively()
+        check(gone) { "could not delete $workshop" }
     }
 
     /**
@@ -181,7 +245,7 @@ internal class RunAppSeal(
     }
 
     /** Names the keyring too, so the mark of one that is gone fits no later one. */
-    private fun markOfKeyring(): String {
+    private fun markOf(credential: File): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(credential.readBytes())
         return "$owner ${digest.joinToString("") { "%02x".format(it) }}"
     }
@@ -189,6 +253,7 @@ internal class RunAppSeal(
     companion object {
         private const val TAG = "RunAppSeal"
         const val MARK_FILE = "xkey-test-app-seal"
+        const val WORKSHOP_DIR = "xkey-test-app-seal-keyring"
 
         /** The preferences in which the app notes the stores it moved. */
         private const val MIGRATION_PREFS = "app_seal"
